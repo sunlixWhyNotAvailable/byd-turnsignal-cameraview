@@ -436,6 +436,11 @@ final class ShellCameraOverlay implements BlindSpotCameraView.Callback {
         nextRoot.setBackground(background);
 
         BlindSpotCameraView nextPreview = new BlindSpotCameraView(windowContext);
+        int sourceIndex = cameraId < CameraOverlayProfile.BLIND_COUNT ? CameraProfile.of(cameraId).previewIndex
+                : CameraOverlayProfile.isParking(cameraId) ? ParkingCameraProfile.of(
+                        CameraOverlayProfile.parkingIdFor(cameraId)).physicalCameraIndex
+                : spec.dewarp.lens == CameraDewarpConfig.LENS_FRONT ? 4 : 1;
+        nextPreview.bindPanoramaIndex(sourceIndex, null);
         nextPreview.setPreserveInputFrameTimestamp(cameraId < CameraOverlayProfile.BLIND_COUNT);
         nextPreview.setPaneBoundedBuffer(spec.width, spec.height, spec.bufferQuality,
                 spec.dewarp.enabled ? spec.crop() : spec.rawFallbackCrop);

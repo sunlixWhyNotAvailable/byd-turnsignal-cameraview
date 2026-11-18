@@ -96,6 +96,7 @@ final class CameraHelperMain {
         private final CallbackSlot<IBinder> callbacks = new CallbackSlot<>();
         private int cameraId = -1;
         private String cameraTag = "none";
+        private PanoramaSource panorama;
         private String discoveryError;
         private boolean terminalUnsupportedDiscovery;
         private Object camera;
@@ -105,6 +106,8 @@ final class CameraHelperMain {
         private int producerEpoch;
         private int sourceHubGeneration;
         private volatile DirectCameraSourceHub rawSourceHub;
+        private PanoramaOutputProbe outputProbe;
+        private boolean legacyPanoramaSize;
         private boolean unconfirmedOneShotOwner;
         private Surface surface;
         private int previewIndex;
@@ -190,6 +193,7 @@ final class CameraHelperMain {
             emit("reverse_camera_state", "active", activeReverseControllerRequestId > 0,
                     "request_id", activeReverseControllerRequestId);
             discoverCamera();
+            emit("camera_geometry_snapshot", "sizes", PanoramaViewSizes.snapshot());
         }
 
         void startGuardRuntime() {
@@ -621,29 +625,40 @@ final class CameraHelperMain {
                 return cameraRuntime.connect()
                         ? DiscoveryResult.READY : DiscoveryResult.RETRYABLE_FAILURE;
             }
-            cameraId = -1;
-            cameraTag = "none";
-            discoveryError = null;
             try {
+                if (camera != null && panorama != null) {
+                    emit("camera_discovery", "ok", true, "camera_id", cameraId, "camera_tag", cameraTag,
+                            "selection", panorama.basis, "retained", true);
+                    return DiscoveryResult.READY;
+                }
                 exemptHiddenApis();
                 Class<?> info = Class.forName("android.hardware.BmmCameraInfo");
                 int count = (Integer) info.getMethod("getCameraNumbers").invoke(null);
                 Object tags = info.getMethod("getValidCameraTag").invoke(null);
-                JSONObject candidateIds = new JSONObject();
-                for (String candidate : DIRECT_CAMERA_TAGS) {
-                    int id = (Integer) info.getMethod("getCameraId", String.class)
-                            .invoke(null, candidate);
-                    candidateIds.put(candidate, id);
-                    if (id >= 0) {
-                        if (cameraId < 0) {
-                            cameraId = id;
-                            cameraTag = candidate;
-                        }
+                String camSort = systemProperty("vehicle.config.cam_sort");
+                String vendorSort = systemProperty("vendor.vehicle.config.cam_sort");
+                java.util.Map<String, java.util.Set<Integer>> properties =
+                        PanoramaSource.propertyIds(camSort, vendorSort);
+                java.util.Set<String> roles = java.util.Collections.emptySet();
+                java.util.Map<String, Integer> candidateIds = new java.util.LinkedHashMap<>();
+                Method lookup = info.getMethod("getCameraId", String.class);
+                for (String tag : new String[]{PanoramaSource.HIGH, PanoramaSource.LOW}) {
+                    int id = (Integer) lookup.invoke(null, tag);
+                    candidateIds.put(tag, id);
+                    if (id >= 0) break;
+                }
+                if (candidateIds.values().stream().noneMatch(id -> id >= 0)) {
+                    java.util.Set<String> special = new java.util.HashSet<>();
+                    roles = PanoramaSource.panoramaRoles(info, special);
+                    for (String tag : PanoramaSource.candidates(tags, roles, properties.keySet())) {
+                        if (special.contains(tag) && !"apa".equals(tag) && !"byd_apa".equals(tag)) continue;
+                        if (!candidateIds.containsKey(tag)) candidateIds.put(tag, (Integer) lookup.invoke(null, tag));
                     }
                 }
-                if (cameraId < 0) {
-                    throw new IllegalStateException("No pano_h/pano_l/apa/byd_apa camera");
-                }
+                panorama = PanoramaSource.select(candidateIds, roles, properties);
+                cameraId = panorama.id;
+                cameraTag = panorama.tag;
+                discoveryError = null;
                 if (isUnsafeBmmCameraId(cameraId)) {
                     // Leopard 5 / DiLink 5.1 (MT8673, Huawei MDC AVM): pano_h maps to 10000.
                     // bmmcameraserver routes 10000 to NormalHal3CamDevice::open(), which
@@ -657,6 +672,7 @@ final class CameraHelperMain {
                             "Unsupported AVM camera " + rejectedTag
                             + " id " + rejectedId + " (MDC/IP-camera platform; opening it"
                             + " crashes bmmcameraserver)");
+                    panorama = null;
                     terminalUnsupportedDiscovery = true;
                     discoveryError = summary(error);
                     emit("camera_discovery", "ok", false, "error", discoveryError);
@@ -664,18 +680,23 @@ final class CameraHelperMain {
                 }
                 int width = optionalInt(info, "getDefaultPreviewWidth", cameraId);
                 int height = optionalInt(info, "getDefaultPreviewHeight", cameraId);
+                legacyPanoramaSize = PanoramaSource.HIGH.equals(cameraTag) && (width <= 0 || width == 7680)
+                        && (height <= 0 || height == 1300);
                 emit("camera_discovery", "ok", true, "camera_id", cameraId,
                         "camera_tag", cameraTag, "camera_count", count,
                         "valid_tags", String.valueOf(tags),
-                        "candidate_ids", candidateIds.toString(),
+                        "candidate_ids", new JSONObject(candidateIds).toString(), "selection", panorama.basis,
                         "width", width, "height", height,
-                        "cam_sort", systemProperty("vehicle.config.cam_sort"),
+                        "cam_sort", camSort, "vendor_cam_sort", vendorSort,
                         "cam_info_avm", systemProperty("vehicle.config.camInfo.avm"),
                         "vendor_cam_info_avm", systemProperty("vendor.vehicle.config.camInfo.avm"),
                         "autostudy_avm", systemProperty("persist.vendor.camera.autostudy.avm"));
                 return DiscoveryResult.READY;
             } catch (Throwable error) {
-                discoveryError = summary(error);
+                panorama = null;
+                cameraId = -1;
+                cameraTag = "none";
+                discoveryError = Log.getStackTraceString(error);
                 emit("camera_discovery", "ok", false, "error", discoveryError);
                 return DiscoveryResult.RETRYABLE_FAILURE;
             }
@@ -735,6 +756,7 @@ final class CameraHelperMain {
 
         private String openCamera(
                 Surface requestedSurface, int requestedIndex, String requestedView, int requestId) {
+            if (panorama == null && !terminalUnsupportedDiscovery) discoverCameraInternal();
             return openCamera(requestedSurface, requestedIndex, requestedView, true, false,
                     cameraId, cameraTag, CAMERA_OWNER_ACTIVITY, requestId);
         }
@@ -761,7 +783,8 @@ final class CameraHelperMain {
                 requestedSurface.release();
                 throw new IllegalArgumentException("Surface is invalid");
             }
-            if ("pano_h".equals(requestedCameraTag)) {
+            if (panorama != null && panorama.shared() && panorama.id == requestedCameraId
+                    && panorama.tag.equals(requestedCameraTag)) {
                 return attachPersistentGroup(
                         activityGroup, new Surface[]{requestedSurface},
                         new int[]{requestedIndex}, requestId,
@@ -945,11 +968,11 @@ final class CameraHelperMain {
                 releaseSurface(panoOutput);
                 releaseSurfaces(directSurfaces);
                 emit("camera_error", "stage", "reverse_preview_owner_busy",
-                        "camera_tag", "pano_h", "camera_owner", CAMERA_OWNER_ACTIVITY,
+                        "camera_tag", cameraTag, "camera_owner", CAMERA_OWNER_ACTIVITY,
                         "request_id", requestId,
                         "producer_epoch", producerEpoch,
                         "error", "reverse camera owns AVM");
-                return result("camera_busy", "reverse camera owns AVM", -1, "pano_h");
+                return result("camera_busy", "reverse camera owns AVM", -1, cameraTag);
             }
             if (panoOutput == null) {
                 return attachPersistentGroup(
@@ -1063,7 +1086,7 @@ final class CameraHelperMain {
             String attachResult;
             try {
                 boolean attached = persistentSession.attachStockInput(
-                        new ReflectivePersistentCameraPort(camera), activityGroup, inputSurface,
+                        new ReflectivePersistentCameraPort(camera, outputProbe), activityGroup, inputSurface,
                         requestId, this::emit, producerCameraId, producerEpoch);
                 if (!attached) {
                     inputSurface.release();
@@ -1074,7 +1097,7 @@ final class CameraHelperMain {
                 }
                 reverseStockInputAttached = true;
                 reverseStockRetainedCallbackEpoch = 0;
-                attachResult = result("camera_opened", null, activeCameraId, "pano_h");
+                attachResult = result("camera_opened", null, activeCameraId, cameraTag);
                 emit("stock_avm_input_attached", "component", "reverse_preview_background",
                         "camera_owner", CAMERA_OWNER_ACTIVITY,
                         "request_id", requestId, "producer_epoch", producerEpoch,
@@ -1171,10 +1194,10 @@ final class CameraHelperMain {
                         "active_owner", activeCameraOwner,
                         "request_id", requestId);
                 emit("camera_error", "stage", errorStage + "_owner_busy",
-                        "camera_tag", "pano_h", "camera_owner", requestedOwner,
+                        "camera_tag", cameraTag, "camera_owner", requestedOwner,
                         "request_id", requestId,
                         "error", "reverse camera owns AVM");
-                return result("camera_busy", "reverse camera owns AVM", -1, "pano_h");
+                return result("camera_busy", "reverse camera owns AVM", -1, cameraTag);
             }
             if (!closeExisting && camera != null) {
                 releaseSurfaces(requestedSurfaces);
@@ -1186,28 +1209,15 @@ final class CameraHelperMain {
                                 activityPreview.has(), requestedOwner));
             }
 
-            int requestedCameraId;
-            try {
-                Class<?> info = Class.forName("android.hardware.BmmCameraInfo");
-                requestedCameraId = (Integer) info.getMethod("getCameraId", String.class)
-                        .invoke(null, "pano_h");
-            } catch (Throwable error) {
-                releaseSurfaces(requestedSurfaces);
-                String message = summary(error);
-                emit("camera_error", "stage", errorStage + "_discovery",
-                        "camera_tag", "pano_h", "camera_owner", requestedOwner,
-                        "request_id", requestId,
-                        "error", message);
-                return result("camera_error", message, -1, "pano_h");
-            }
+            int requestedCameraId = panoCameraId();
             if (requestedCameraId < 0) {
                 releaseSurfaces(requestedSurfaces);
-                String message = "Camera tag is unavailable: pano_h";
+                String message = panoramaError();
                 emit("camera_error", "stage", errorStage + "_discovery",
-                        "camera_tag", "pano_h", "camera_owner", requestedOwner,
+                        "camera_tag", cameraTag, "camera_owner", requestedOwner,
                         "request_id", requestId,
                         "error", message);
-                return result("camera_error", message, requestedCameraId, "pano_h");
+                return result("camera_error", message, requestedCameraId, cameraTag);
             }
 
             Object opened = null;
@@ -1255,13 +1265,13 @@ final class CameraHelperMain {
                 multiSurfaces = requestedSurfaces;
                 multiPreviewIndexes = indexes.clone();
                 activeCameraId = requestedCameraId;
-                activeCameraTag = "pano_h";
+                activeCameraTag = cameraTag;
                 activeCameraOwner = requestedOwner;
                 activeCameraRequestId = requestId;
                 viewName = requestedView;
                 activityPreview.setAttached(activityAttached);
                 emit("camera_opened", "camera_id", requestedCameraId,
-                        "camera_tag", "pano_h", "camera_owner", requestedOwner,
+                        "camera_tag", cameraTag, "camera_owner", requestedOwner,
                         "request_id", requestId,
                         "view", viewName,
                         "camera_profiles", profileIds == null
@@ -1271,11 +1281,11 @@ final class CameraHelperMain {
                 if (activityAttached) {
                     emit("camera_preview_attached", "camera_owner", CAMERA_OWNER_ACTIVITY,
                             "producer_owner", requestedOwner,
-                            "camera_tag", "pano_h",
+                            "camera_tag", cameraTag,
                             "preview_index", activityPreview.index(),
                             "path", "atomic_multi_surface");
                 }
-                return result("camera_opened", null, requestedCameraId, "pano_h");
+                return result("camera_opened", null, requestedCameraId, cameraTag);
             } catch (Throwable error) {
                 if (opened != null) {
                     try {
@@ -1294,15 +1304,15 @@ final class CameraHelperMain {
                 }
                 releaseSurfaces(requestedSurfaces);
                 String message = summary(error);
-                emit("camera_error", "stage", errorStage,
-                        "camera_id", requestedCameraId, "camera_tag", "pano_h",
+                emit("camera_error", "stage", errorStage, "cause", Log.getStackTraceString(error),
+                        "camera_id", requestedCameraId, "camera_tag", cameraTag,
                         "camera_owner", requestedOwner,
                         "request_id", requestId,
                         "camera_profiles", profileIds == null
                                 ? "[]" : Arrays.toString(profileIds),
                         "preview_indexes", Arrays.toString(indexes),
                         "error", message);
-                return result("camera_error", message, requestedCameraId, "pano_h");
+                return result("camera_error", message, requestedCameraId, cameraTag);
             }
         }
 
@@ -1390,11 +1400,15 @@ final class CameraHelperMain {
 
         private PersistentCameraPort persistentPort() {
             return camera == null || !persistentPanoProducer
-                    ? null : new ReflectivePersistentCameraPort(camera);
+                    ? null : new ReflectivePersistentCameraPort(camera, outputProbe);
         }
 
         synchronized void attachMotionDetector(Surface surface) throws Exception {
-            if (surface == null || !surface.isValid()) throw new IllegalArgumentException("motion Surface missing");
+            if (surface == null) throw new IllegalArgumentException("motion Surface missing");
+            if (!surface.isValid()) {
+                surface.release();
+                throw new IllegalArgumentException("invalid motion Surface");
+            }
             if (persistentSession.motionDetectionSurface != null) {
                 surface.release();
                 throw new IllegalStateException("motion detector already attached");
@@ -1403,15 +1417,24 @@ final class CameraHelperMain {
                 surface.release();
                 throw new IllegalStateException("camera owner busy");
             }
+            if (persistentPanoProducer) {
+                try {
+                    requireMotionDimensions(camera);
+                } catch (Exception failure) {
+                    surface.release();
+                    emit("motion_camera_rejected", "operation", "check_geometry", "camera_id", cameraId,
+                            "camera_tag", cameraTag, "error", android.util.Log.getStackTraceString(failure));
+                    throw failure;
+                }
+            }
             persistentSession.motionDetectionSurface = surface;
             persistentSession.motionDetectionWanted = true;
             try {
                 if (persistentPanoProducer) {
-                    requireMotionDimensions(camera);
                     persistentSession.attachMotionInput(persistentPort());
                 } else {
                     int id = panoCameraId();
-                    if (id < 0) throw new IllegalStateException("pano_h unavailable");
+                    if (id < 0) throw new IllegalStateException(panoramaError());
                     String opened = openPersistentProducer(persistentSession.motionGroup,
                             new Surface[0], new int[0], 1, "motion_monitor", false, false,
                             null, "motion_open", id, false, 0, null);
@@ -1419,8 +1442,13 @@ final class CameraHelperMain {
                 }
                 emit("motion_camera_attached", "preview_index", 4123, "producer_epoch", producerEpoch);
             } catch (Exception failure) {
-                if (persistentPanoProducer) tearDownPersistentProducer("motion_attach_failed", failure);
-                else persistentSession.clearMotionInput();
+                if (persistentPanoProducer && !(failure instanceof MotionInputRejected)) {
+                    tearDownPersistentProducer("motion_attach_failed", failure);
+                } else {
+                    persistentSession.clearMotionInput();
+                }
+                emit("motion_camera_rejected", "operation", "attach", "camera_id", cameraId,
+                        "camera_tag", cameraTag, "error", android.util.Log.getStackTraceString(failure));
                 throw failure;
             }
         }
@@ -1520,18 +1548,18 @@ final class CameraHelperMain {
             // Do not take over an unrelated one-shot owner to start this passive tile.
             if (camera != null && !persistentPanoProducer || unconfirmedOneShotOwner) {
                 releaseSurfaces(new Surface[]{surface});
-                return result("camera_error", "camera owner busy", -1, "pano_h");
+                return result("camera_error", "camera owner busy", -1, cameraTag);
             }
             if (group.has()) {
                 if (group.requestId == requestId) {
                     releaseSurfaces(new Surface[]{surface});
-                    return result("camera_opened", null, activeCameraId, "pano_h");
+                    return result("camera_opened", null, activeCameraId, cameraTag);
                 }
                 closePersistentGroup(group, "motion_preview_replaced", group.requestId);
                 if (group.has()) {
                     releaseSurfaces(new Surface[]{surface});
                     return result("camera_error", "previous motion preview still attached",
-                            activeCameraId, "pano_h");
+                            activeCameraId, cameraTag);
                 }
             }
             String opened = attachPersistentGroup(group, new Surface[]{surface},
@@ -1549,7 +1577,7 @@ final class CameraHelperMain {
             ConsumerGroup group = persistentSession.motionPreviewGroup(direction);
             if (!group.has()) return result("already_closed", null);
             if (group.requestId != requestId) {
-                return result("camera_close_ignored", null, activeCameraId, "pano_h");
+                return result("camera_close_ignored", null, activeCameraId, cameraTag);
             }
             String closed = closePersistentGroup(group, reason, requestId);
             emit("motion_preview_detached", "direction", direction,
@@ -1564,6 +1592,11 @@ final class CameraHelperMain {
                 if (group.has()) closeMotionCompositionPreview(
                         direction, group.requestId, "motion_preview_client_died");
             }
+        }
+
+        private static final class MotionInputRejected extends IllegalStateException {
+            MotionInputRejected(Exception cause) { super("motion attachment rolled back", cause); }
+            MotionInputRejected() { super("motion addPreviewSurface returned false for index 4123"); }
         }
 
         private static void requireMotionDimensions(Object target) throws Exception {
@@ -1835,7 +1868,8 @@ final class CameraHelperMain {
                 requestedSurface.release();
                 throw new IllegalArgumentException("Camera tag is not allowed: " + requestedTag);
             }
-            if ("pano_h".equals(requestedTag)) {
+            if (PanoramaSource.REQUEST.equals(requestedTag) || PanoramaSource.HIGH.equals(requestedTag)
+                    || panorama != null && panorama.shared() && panorama.tag.equals(requestedTag)) {
                 ConsumerGroup group = CAMERA_OWNER_OVERLAY.equals(requestedOwner)
                         ? overlayGroup : activityGroup;
                 return attachPersistentGroup(
@@ -1856,8 +1890,8 @@ final class CameraHelperMain {
                         "camera_owner", requestedOwner,
                         "request_id", requestId,
                         "producer_epoch", producerEpoch,
-                        "error", "persistent pano_h producer active");
-                return result("camera_busy", "persistent pano_h producer active",
+                        "error", "persistent panorama producer active");
+                return result("camera_busy", "persistent panorama producer active",
                         activeCameraId, activeCameraTag);
             }
             int requestedCameraId;
@@ -1924,7 +1958,7 @@ final class CameraHelperMain {
             if (reverseGroup.has()) {
                 requestedSurface.release();
                 emit("camera_error", "stage", "stock_avm_owner_busy",
-                        "camera_tag", "pano_h",
+                        "camera_tag", cameraTag,
                         "camera_owner", CAMERA_OWNER_ACTIVITY,
                         "request_id", requestId,
                         "producer_epoch", producerEpoch,
@@ -1974,6 +2008,7 @@ final class CameraHelperMain {
         }
 
         synchronized void recoverCameraSourceAfterWake() {
+            if (camera == null) panorama = null;
             if (persistentPanoProducer) tearDownPersistentProducer(VEHICLE_WAKE_RECOVERY, null);
         }
 
@@ -2231,7 +2266,7 @@ final class CameraHelperMain {
                     () -> releaseSurfaces(requestedSurfaces), this::emit,
                     target.owner, requestId, requestedIndexes)) {
                 return result("camera_error", "prior camera owner close was not confirmed",
-                        -1, "pano_h");
+                        -1, cameraTag);
             }
             if (camera != null && !persistentPanoProducer) {
                 String closeResult = closeOneShotCamera(
@@ -2242,7 +2277,7 @@ final class CameraHelperMain {
                             () -> releaseSurfaces(requestedSurfaces), this::emit,
                             target.owner, requestId, requestedIndexes);
                     return result("camera_error",
-                            "prior camera owner close was not confirmed", -1, "pano_h");
+                            "prior camera owner close was not confirmed", -1, cameraTag);
                 }
             }
 
@@ -2252,11 +2287,11 @@ final class CameraHelperMain {
             int requestedCameraId = panoCameraId();
             if (requestedCameraId < 0) {
                 releaseSurfaces(requestedSurfaces);
-                String error = "Camera tag is unavailable: pano_h";
+                String error = panoramaError();
                 emit("camera_error", "stage", errorStage + "_discovery",
-                        "camera_tag", "pano_h", "camera_owner", target.owner,
+                        "camera_tag", cameraTag, "camera_owner", target.owner,
                         "request_id", requestId, "error", error);
-                return result("camera_error", error, requestedCameraId, "pano_h");
+                return result("camera_error", error, requestedCameraId, cameraTag);
             }
 
             if (shouldStartPersistentProducer(camera != null)) {
@@ -2273,7 +2308,7 @@ final class CameraHelperMain {
                     rawSourceHub.collectStatsForWindow(0);
                 }
                 persistentSession.attach(
-                        new ReflectivePersistentCameraPort(camera), target,
+                        new ReflectivePersistentCameraPort(camera, outputProbe), target,
                         requestedSurfaces, requestedIndexes, requestId,
                         requestedView, exclusive, shellOwned,
                         this::emit, this::cancelPendingStock,
@@ -2287,7 +2322,7 @@ final class CameraHelperMain {
                     if (shouldPreEmitFatalRequest(error.requestedOwnedBySession)) {
                         emit("camera_error", "stage", error.reason,
                                 "camera_id", requestedCameraId,
-                                "camera_tag", "pano_h", "camera_owner", target.owner,
+                                "camera_tag", cameraTag, "camera_owner", target.owner,
                                 "request_id", requestId,
                                 "preview_indexes", Arrays.toString(requestedIndexes),
                                 "producer_epoch", producerEpoch, "error", message);
@@ -2326,14 +2361,14 @@ final class CameraHelperMain {
                 }
                 emit("camera_error", "stage", errorStage,
                         "camera_id", requestedCameraId,
-                        "camera_tag", "pano_h",
+                        "camera_tag", cameraTag,
                         "camera_owner", target.owner,
                         "request_id", requestId,
                         "preview_indexes", Arrays.toString(requestedIndexes),
                         "producer_epoch", producerEpoch,
                         "restored_cleanup", restoredCleanup == null ? "" : restoredCleanup,
                         "error", message);
-                return result("camera_error", message, requestedCameraId, "pano_h");
+                return result("camera_error", message, requestedCameraId, cameraTag);
             }
             if (isReverseGroup(target, requestedView)) cancelReverseWarmExpiry();
             refreshPersistentLegacyState();
@@ -2396,10 +2431,21 @@ final class CameraHelperMain {
                 Object callbackProxy = Proxy.newProxyInstance(
                         callbackType.getClassLoader(), new Class<?>[]{callbackType}, eventHandler(opened));
                 avm.getMethod("setEventCallback", callbackType).invoke(opened, callbackProxy);
-                PersistentCameraPort port = new ReflectivePersistentCameraPort(opened);
-                openedPort = port;
+                openedPort = new ReflectivePersistentCameraPort(opened);
                 int openedHubGeneration = ++sourceHubGeneration;
-                openedHub = DirectCameraSourceHub.create(renderingContext, new DirectCameraSourceHub.Listener() {
+                boolean legacySize = legacyPanoramaSize;
+                if (legacySize) {
+                    try {
+                        int width = (Integer) avm.getMethod("getPreviewWidth").invoke(opened);
+                        int height = (Integer) avm.getMethod("getPreviewHeight").invoke(opened);
+                        legacySize = (width <= 0 || width == 7680) && (height <= 0 || height == 1300);
+                    } catch (ReflectiveOperationException failure) {
+                        emit("camera_source_metadata_unavailable", "operation", "read_open_dimensions",
+                                "camera_tag", cameraTag, "camera_id", requestedCameraId,
+                                "error", Log.getStackTraceString(failure));
+                    }
+                }
+                openedHub = DirectCameraSourceHub.create(renderingContext, legacySize, new DirectCameraSourceHub.Listener() {
                     @Override
                     public void onWorkerPriority(Object... fields) {
                         callbackHandler.post(() -> emit("camera_worker_priority", fields));
@@ -2719,8 +2765,26 @@ final class CameraHelperMain {
                         });
                     }
                 });
+                persistentSession.cameraTag = cameraTag;
+                persistentSession.boundCameraId = requestedCameraId;
                 rawSourceHub = openedHub;
                 final DirectCameraSourceHub hubForStart = openedHub;
+                resetReportedSizes();
+                if (!legacySize) {
+                    final String tag = cameraTag;
+                    outputProbe = new PanoramaOutputProbe(opened, callbackHandler, new PanoramaOutputProbe.Listener() {
+                        public void measured(int index, int width, int height) {
+                            hubForStart.setSourceSize(index, width, height);
+                            reportSize(index, width, height, tag, requestedCameraId, openedProducerEpoch);
+                        }
+                        public void failed(int index, String operation, Throwable failure) {
+                            emit("camera_source_geometry_error", "camera_tag", tag, "camera_id", requestedCameraId,
+                                    "producer_epoch", openedProducerEpoch, "preview_index", index,
+                                    "operation", operation, "error", android.util.Log.getStackTraceString(failure));
+                        }
+                    });
+                }
+                PersistentCameraPort port = new ReflectivePersistentCameraPort(opened, outputProbe);
                 Runnable beforeStart = () -> hubForStart.collectStatsForWindow(0);
                 persistentSession.startProducer(
                         port, openedHub, target, requestedSurfaces, requestedIndexes,
@@ -2729,6 +2793,7 @@ final class CameraHelperMain {
                         initialActive, beforeStart);
                 if (isReverseGroup(target, requestedView)) cancelReverseWarmExpiry();
 
+                if (outputProbe != null) outputProbe.started();
                 camera = opened;
                 eventCallback = callbackProxy;
                 persistentPanoProducer = true;
@@ -2736,11 +2801,12 @@ final class CameraHelperMain {
                 producerEpoch = openedProducerEpoch;
                 refreshPersistentLegacyState();
                 emit("camera_producer_opened", "camera_id", requestedCameraId,
-                        "camera_tag", "pano_h", "producer_epoch", producerEpoch,
+                        "camera_tag", cameraTag, "producer_epoch", producerEpoch,
                         "start_preview", true);
                 emitConsumerOpened(target, profileIds, true);
-                return result("camera_opened", null, requestedCameraId, "pano_h");
+                return result("camera_opened", null, requestedCameraId, cameraTag);
             } catch (Throwable error) {
+                closeOutputProbe();
                 if (rawSourceHub == openedHub) rawSourceHub = null;
                 if (openedPort != null) {
                     Throwable closeError = closeFailedPersistentProducer(
@@ -2768,14 +2834,14 @@ final class CameraHelperMain {
                     error.addSuppressed(root(cleanupError));
                 }
                 String message = summary(error);
-                emit("camera_error", "stage", errorStage,
+                emit("camera_error", "stage", errorStage, "cause", Log.getStackTraceString(error),
                         "camera_id", requestedCameraId,
-                        "camera_tag", "pano_h", "camera_owner",
+                        "camera_tag", cameraTag, "camera_owner",
                         target == null ? "camera_runtime" : target.owner,
                         "request_id", requestId,
                         "preview_indexes", Arrays.toString(requestedIndexes),
                         "error", message);
-                return result("camera_error", message, requestedCameraId, "pano_h");
+                return result("camera_error", message, requestedCameraId, cameraTag);
             }
         }
 
@@ -2797,7 +2863,7 @@ final class CameraHelperMain {
             boolean[] shellCloseQueued = {false};
             try {
                 handled = persistentSession.failConsumer(
-                        new ReflectivePersistentCameraPort(camera), failedSurface, index,
+                        new ReflectivePersistentCameraPort(camera, outputProbe), failedSurface, index,
                         error, this::emit, (reason, requestId) -> {
                             boolean queued = cancelPendingStock(reason, requestId);
                             shellCloseQueued[0] |= queued;
@@ -2815,7 +2881,7 @@ final class CameraHelperMain {
                         persistentSession.detachedConsumerIdentity(failedSurface, producerEpoch);
                 emit("camera_consumer_event_ignored", "reason", "raw_fanout_consumer_stale",
                         "camera_id", producerCameraId,
-                        "camera_tag", "pano_h",
+                        "camera_tag", cameraTag,
                         "camera_owner", identity == null ? "unknown" : identity.owner,
                         "request_id", identity == null ? 0 : identity.requestId,
                         "index", index, "preview_index", index,
@@ -2853,7 +2919,7 @@ final class CameraHelperMain {
                     && reverseStockCloseProducerEpoch == producerEpoch));
             try {
                 outcome = persistentSession.close(
-                        new ReflectivePersistentCameraPort(camera), group,
+                        new ReflectivePersistentCameraPort(camera, outputProbe), group,
                         reason, expectedRequestId,
                         this::emit, this::cancelPendingStock,
                         producerCameraId, producerEpoch, stockClosePending,
@@ -2873,18 +2939,18 @@ final class CameraHelperMain {
                     Throwable cause = error.getCause() == null ? error : error.getCause();
                     emit("camera_error", "stage", error.reason,
                             "camera_id", producerCameraId,
-                            "camera_tag", "pano_h", "camera_owner", group.owner,
+                            "camera_tag", cameraTag, "camera_owner", group.owner,
                             "request_id", expectedRequestId,
                             "producer_epoch", producerEpoch, "error", message,
                             "error_stack", Log.getStackTraceString(cause));
                 } else {
                     emit("camera_error", "stage", error.reason,
                             "camera_id", producerCameraId,
-                            "camera_tag", "pano_h", "camera_owner", group.owner,
+                            "camera_tag", cameraTag, "camera_owner", group.owner,
                             "request_id", expectedRequestId,
                             "producer_epoch", producerEpoch, "error", message);
                 }
-                return result("camera_error", message, producerCameraId, "pano_h");
+                return result("camera_error", message, producerCameraId, cameraTag);
             }
             if (outcome.decision == PersistentCloseDecision.ALREADY_CLOSED) {
                 return result("already_closed", null);
@@ -2911,7 +2977,7 @@ final class CameraHelperMain {
                     "source_demand_idle", outcome.shellCloseQueued);
             if (idleClose != null) return idleClose;
             return result(persistentCloseResultKind(outcome.shellCloseQueued), null,
-                    activeCameraId, "pano_h");
+                    activeCameraId, cameraTag);
         }
 
         private void scheduleReverseWarmExpiry(
@@ -2991,6 +3057,11 @@ final class CameraHelperMain {
             cancelReverseWarmExpiry();
             Object active = camera;
             int closedEpoch = producerEpoch;
+            closeOutputProbe();
+            if (VEHICLE_WAKE_RECOVERY.equals(reason) || NATIVE_SOURCE_RECOVERY.equals(reason)) {
+                panorama = null;
+                cameraId = -1;
+            }
             boolean closeStock = stockRequest.isActive() || activityGroup.shellOwned;
             int stockRequestId = stockRequest.isActive()
                     ? stockRequest.id()
@@ -3026,7 +3097,7 @@ final class CameraHelperMain {
             clearLegacyCameraState();
             String error = outcome.failure == null ? null : summary(outcome.failure);
             return result(persistentCloseResultKind(outcome.shellCloseQueued),
-                    error, -1, "pano_h");
+                    error, -1, cameraTag);
         }
 
         private static void closeProducerObject(Object active) throws Exception {
@@ -3189,8 +3260,8 @@ final class CameraHelperMain {
                     "exclusive", group.exclusive,
                     "producer_epoch", producerEpoch,
                     "producer_opened", openedProducer);
-            emit("camera_opened", "camera_id", activeCameraId,
-                    "camera_tag", "pano_h", "camera_owner", group.owner,
+            emit("camera_opened", "camera_id", activeCameraId, "panoramic_source", true,
+                    "camera_tag", cameraTag, "camera_owner", group.owner,
                     "request_id", group.requestId,
                     "view", group.view,
                     "camera_profiles", profileIds == null
@@ -3200,39 +3271,9 @@ final class CameraHelperMain {
                     "start_preview", openedProducer);
         }
 
-        static void emitConsumerClosed(
-                PersistentEventSink sink, String owner, int requestId,
-                String view, int[] indexes, String reason,
-                int cameraId, int epoch) {
-            emitConsumerClosed(sink, owner, requestId, view, indexes, reason,
-                    cameraId, epoch, false);
-        }
-
-        static void emitConsumerClosed(
-                PersistentEventSink sink, String owner, int requestId,
-                String view, int[] indexes, String reason,
-                int cameraId, int epoch, boolean stockClosePending) {
-            String closeReason = reason == null ? "unknown" : reason;
-            sink.emit("camera_consumer_detached", "camera_owner", owner,
-                    "request_id", requestId,
-                    "view", view == null ? "unknown" : view,
-                    "preview_indexes", Arrays.toString(indexes),
-                    "reason", closeReason,
-                    "producer_epoch", epoch);
-            sink.emit("camera_closed", "reason", closeReason,
-                    "view", view == null ? "unknown" : view,
-                    "preview_indexes", Arrays.toString(indexes),
-                    "camera_id", cameraId, "camera_tag", "pano_h",
-                    "camera_owner", owner,
-                    "request_id", requestId,
-                    "producer_epoch", epoch,
-                    "stock_close_pending", stockClosePending,
-                    "error", "");
-        }
-
         private void refreshPersistentLegacyState() {
             activeCameraId = producerCameraId;
-            activeCameraTag = "pano_h";
+            activeCameraTag = cameraTag;
             ConsumerGroup active = reverseGroup.has()
                     ? reverseGroup : activityGroup.has() ? activityGroup
                     : overlayGroup.has() ? overlayGroup
@@ -3369,15 +3410,33 @@ final class CameraHelperMain {
             return null;
         }
 
-        private int panoCameraId() {
-            try {
-                Class<?> info = Class.forName("android.hardware.BmmCameraInfo");
-                return (Integer) info.getMethod("getCameraId", String.class)
-                        .invoke(null, "pano_h");
-            } catch (Throwable error) {
-                discoveryError = summary(error);
-                return -1;
+        private void closeOutputProbe() {
+            if (outputProbe != null) outputProbe.close();
+            outputProbe = null;
+            resetReportedSizes();
+        }
+
+        private void resetReportedSizes() {
+            if (PanoramaViewSizes.clear()) {
+                turnController.panoramaSizesChanged();
+                emit("camera_geometry_reset");
             }
+        }
+
+        private void reportSize(int index, int width, int height, String tag, int id, int epoch) {
+            PanoramaViewSizes.update(index, width, height);
+            turnController.panoramaSizesChanged();
+            emit("camera_source_geometry", "preview_index", index, "width", width, "height", height,
+                    "camera_tag", tag, "camera_id", id, "producer_epoch", epoch);
+        }
+
+        private int panoCameraId() {
+            if (panorama == null && !terminalUnsupportedDiscovery) discoverCameraInternal();
+            return panorama != null && panorama.shared() ? panorama.id : -1;
+        }
+
+        private String panoramaError() {
+            return discoveryError != null ? discoveryError : "No shared panoramic source: " + cameraTag;
         }
 
         static boolean persistentAttachBlocked(
@@ -3404,7 +3463,7 @@ final class CameraHelperMain {
                 PersistentEventSink sink, String requestedOwner,
                 int requestId, String stage, int epoch) {
             sink.emit("camera_error", "stage", stage,
-                    "camera_tag", "pano_h",
+                    "camera_request", PanoramaSource.REQUEST,
                     "camera_owner", requestedOwner,
                     "request_id", requestId,
                     "producer_epoch", epoch,
@@ -3468,7 +3527,7 @@ final class CameraHelperMain {
             if (!unconfirmed) return false;
             release.run();
             events.emit("camera_error", "stage", "one_shot_owner_unconfirmed",
-                    "camera_tag", "pano_h", "camera_owner", owner,
+                    "camera_request", PanoramaSource.REQUEST, "camera_owner", owner,
                     "request_id", requestId,
                     "preview_indexes", Arrays.toString(indexes),
                     "error", "prior camera owner close was not confirmed");
@@ -3686,6 +3745,40 @@ final class CameraHelperMain {
         }
 
         static final class PersistentSession {
+            private int boundCameraId = -1;
+            private String cameraTag = "none";
+
+            private void emitConsumerClosed(
+                    PersistentEventSink sink, String owner, int requestId,
+                    String view, int[] indexes, String reason,
+                    int cameraId, int epoch) {
+                emitConsumerClosed(sink, owner, requestId, view, indexes, reason,
+                        cameraId, epoch, false);
+            }
+
+            private void emitConsumerClosed(
+                    PersistentEventSink sink, String owner, int requestId,
+                    String view, int[] indexes, String reason,
+                    int cameraId, int epoch, boolean stockClosePending) {
+                String closeReason = reason == null ? "unknown" : reason;
+                sink.emit("camera_consumer_detached", "camera_owner", owner,
+                        "request_id", requestId,
+                        "view", view == null ? "unknown" : view,
+                        "preview_indexes", Arrays.toString(indexes),
+                        "reason", closeReason,
+                        "producer_epoch", epoch);
+                sink.emit("camera_closed", "reason", closeReason,
+                        "view", view == null ? "unknown" : view,
+                        "preview_indexes", Arrays.toString(indexes),
+                        "camera_id", cameraId >= 0 ? cameraId : boundCameraId, "camera_tag", cameraTag,
+                        "camera_owner", owner,
+                        "request_id", requestId,
+                        "producer_epoch", epoch,
+                        "stock_close_pending", stockClosePending,
+                        "error", "");
+            }
+
+
             final ConsumerGroup activityGroup = new ConsumerGroup(CAMERA_OWNER_ACTIVITY);
             final ConsumerGroup overlayGroup = new ConsumerGroup(CAMERA_OWNER_OVERLAY);
             final ConsumerGroup parkingGroup = new ConsumerGroup(CAMERA_OWNER_PARKING);
@@ -4309,7 +4402,7 @@ final class CameraHelperMain {
                 for (ConsumerGroup.Snapshot consumer : abandoned) {
                     try {
                         events.emit("camera_error", "stage", reason,
-                                "camera_tag", "pano_h", "camera_owner", consumer.owner,
+                                "camera_tag", cameraTag, "camera_owner", consumer.owner,
                                 "request_id", consumer.requestId,
                                 "view", consumer.view == null ? "unknown" : consumer.view,
                                 "preview_indexes", Arrays.toString(consumer.indexes),
@@ -4377,8 +4470,8 @@ final class CameraHelperMain {
                 }
                 String error = first == null ? "" : summary(first);
                 try {
-                    events.emit("camera_producer_closed", "reason", reason,
-                            "camera_tag", "pano_h", "producer_epoch", epoch,
+                    events.emit("camera_producer_closed", "reason", reason, "camera_id", boundCameraId,
+                            "camera_tag", cameraTag, "producer_epoch", epoch,
                             "error", error);
                 } catch (Throwable emitError) {
                     first = mergeFailure(first, emitError);
@@ -4657,7 +4750,7 @@ final class CameraHelperMain {
                     int cameraId, int epoch) {
                 if (failed.shellOwned) shellClose.close(reason, failed.requestId);
                 events.emit("camera_error", "stage", reason,
-                        "camera_tag", "pano_h", "camera_owner", failed.owner,
+                        "camera_tag", cameraTag, "camera_owner", failed.owner,
                         "request_id", failed.requestId,
                         "view", failed.view == null ? "unknown" : failed.view,
                         "preview_indexes", Arrays.toString(failed.indexes),
@@ -4752,7 +4845,7 @@ final class CameraHelperMain {
                 boolean shellCloseQueued = failed.shellOwned
                         && shellClose.close("consumer_render_failed", failed.requestId);
                 events.emit("camera_error", "stage", "raw_fanout_consumer",
-                        "camera_tag", "pano_h", "camera_owner", failed.owner,
+                        "camera_tag", cameraTag, "camera_owner", failed.owner,
                         "request_id", failed.requestId,
                         "view", failed.view == null ? "unknown" : failed.view,
                         "preview_index", failedIndex,
@@ -5182,9 +5275,20 @@ final class CameraHelperMain {
 
             void attachMotionInput(PersistentCameraPort port) throws Exception {
                 if (!motionDetectionWanted || motionDetectionAttached) return;
+                boolean accepted;
+                try {
+                    accepted = port.add(motionDetectionSurface, 4123);
+                } catch (Exception failure) {
+                    boolean rolledBack = false;
+                    try {
+                        rolledBack = port.remove(motionDetectionSurface, 4123);
+                        if (!rolledBack) failure.addSuppressed(new IllegalStateException("motion rollback returned false"));
+                    } catch (Exception cleanup) { failure.addSuppressed(cleanup); }
+                    if (rolledBack) throw new MotionInputRejected(failure);
+                    throw failure;
+                }
+                if (!accepted) throw new MotionInputRejected();
                 motionDetectionAttached = true;
-                if (!port.add(motionDetectionSurface, 4123))
-                    throw new IllegalStateException("motion addPreviewSurface returned false");
             }
 
             void clearMotionInput() {
@@ -5246,7 +5350,12 @@ final class CameraHelperMain {
             private final Object target;
             private final Class<?> type;
 
-            ReflectivePersistentCameraPort(Object target) {
+            private final PanoramaOutputProbe probe;
+
+            ReflectivePersistentCameraPort(Object target) { this(target, null); }
+
+            ReflectivePersistentCameraPort(Object target, PanoramaOutputProbe probe) {
+                this.probe = probe;
                 this.target = target;
                 type = target.getClass();
             }
@@ -5258,6 +5367,7 @@ final class CameraHelperMain {
                 try {
                     added = invokeBoolean(type, target, "addPreviewSurface",
                             new Class<?>[]{Surface.class, int.class}, value, index);
+                    if (added && probe != null) probe.attached(index);
                     return added;
                 } finally {
                     CameraInputQueue.end(value, inputToken, added);
@@ -5268,7 +5378,10 @@ final class CameraHelperMain {
             public boolean remove(Surface value, int index) throws Exception {
                 boolean removed = invokeBoolean(type, target, "rmPreviewSurface",
                         new Class<?>[]{Surface.class, int.class}, value, index);
-                if (removed) CameraInputQueue.detach(value);
+                if (removed) {
+                    CameraInputQueue.detach(value);
+                    if (probe != null) probe.detached(index);
+                }
                 return removed;
             }
 
@@ -5626,7 +5739,11 @@ final class CameraHelperMain {
                                 if (source != camera) return; // Late event from an already replaced source.
                                 if (persistentPanoProducer) tearDownPersistentProducer(
                                         NATIVE_SOURCE_RECOVERY, new IllegalStateException("OEM camera service died"));
-                                else closeOneShotCamera(NATIVE_SOURCE_RECOVERY, false);
+                                else {
+                                    panorama = null;
+                                    cameraId = -1;
+                                    closeOneShotCamera(NATIVE_SOURCE_RECOVERY, false);
+                                }
                             }
                         });
                     }
@@ -5960,7 +6077,7 @@ final class CameraHelperMain {
             }
             try {
                 persistentSession.invalidateStockAvmGroup(
-                        new ReflectivePersistentCameraPort(camera),
+                        new ReflectivePersistentCameraPort(camera, outputProbe),
                         "stock_avm_shell_died", this::emit,
                         producerCameraId, producerEpoch);
                 refreshPersistentLegacyState();
@@ -5980,7 +6097,7 @@ final class CameraHelperMain {
             if (persistentPanoProducer) {
                 try {
                     persistentSession.invalidateCameraShellGroups(
-                            new ReflectivePersistentCameraPort(camera),
+                            new ReflectivePersistentCameraPort(camera, outputProbe),
                             "camera_shell_died", this::emit,
                             producerCameraId, producerEpoch);
                     refreshPersistentLegacyState();
@@ -6004,7 +6121,7 @@ final class CameraHelperMain {
                         || !PersistentSession.isStockAvmGroup(activityGroup)) return;
                 try {
                     persistentSession.invalidateStockAvmGroup(
-                            new ReflectivePersistentCameraPort(camera), reason, this::emit,
+                            new ReflectivePersistentCameraPort(camera, outputProbe), reason, this::emit,
                             producerCameraId, producerEpoch);
                     refreshPersistentLegacyState();
                     closePersistentProducerIfIdle(reason, shellCloseQueued);
@@ -6167,7 +6284,7 @@ final class CameraHelperMain {
                     || !PersistentSession.isReverseStockAvmGroup(activityGroup)) return;
             try {
                 persistentSession.invalidateStockAvmGroup(
-                        new ReflectivePersistentCameraPort(camera), reason, this::emit,
+                        new ReflectivePersistentCameraPort(camera, outputProbe), reason, this::emit,
                         producerCameraId, producerEpoch);
                 refreshPersistentLegacyState();
                 closePersistentProducerIfIdle(reason);
@@ -6354,7 +6471,7 @@ final class CameraHelperMain {
     }
 
     static boolean isAllowedDirectCameraTag(String tag) {
-        if (tag == null) return false;
+        if (PanoramaSource.REQUEST.equals(tag)) return true;
         for (String allowed : DIRECT_CAMERA_TAGS) {
             if (allowed.equals(tag)) return true;
         }

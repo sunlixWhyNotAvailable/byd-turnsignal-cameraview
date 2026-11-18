@@ -8315,6 +8315,7 @@ public final class CameraProbeActivity extends ComponentActivity
         DirectCameraCrop crop = reverseCrop(pane.sourceCrop)
                 .withOutputTransformPreservingGeometry(
                         pane.rotationDegrees, rotationMode, pane.mirrorHorizontally);
+        int physicalIndex = reverseCalibrationFront && reverseCalibrationCameraIndex == 1 ? 4 : reverseCalibrationCameraIndex;
         int sourceWidth = reverseCalibrationCaptureBitmap.getWidth();
         int sourceHeight = reverseCalibrationCaptureBitmap.getHeight();
         Canvas canvas = new Canvas(reverseCalibrationResultBitmap);
@@ -8324,15 +8325,15 @@ public final class CameraProbeActivity extends ComponentActivity
                 transform, pane.sourceCrop.left, pane.sourceCrop.top,
                 pane.sourceCrop.width, pane.sourceCrop.height,
                 new RectF(0, 0, width, height), pane.rotationDegrees,
-                crop.rotationMode, ReverseCameraCompositionView.SOURCE_WIDTH,
-                ReverseCameraCompositionView.SOURCE_HEIGHT, sourceWidth, sourceHeight,
+                crop.rotationMode, PanoramaViewSizes.width(physicalIndex),
+                PanoramaViewSizes.height(physicalIndex), sourceWidth, sourceHeight,
                 pane.mirrorHorizontally);
         float[] visibleCrop = CameraRotation.transformedCropCornersForInput(
                 pane.sourceCrop.left, pane.sourceCrop.top,
                 pane.sourceCrop.width, pane.sourceCrop.height,
                 new RectF(0, 0, width, height), pane.rotationDegrees,
-                crop.rotationMode, ReverseCameraCompositionView.SOURCE_WIDTH,
-                ReverseCameraCompositionView.SOURCE_HEIGHT, sourceWidth, sourceHeight,
+                crop.rotationMode, PanoramaViewSizes.width(physicalIndex),
+                PanoramaViewSizes.height(physicalIndex), sourceWidth, sourceHeight,
                 pane.mirrorHorizontally);
         canvas.save();
         canvas.clipPath(cropPath(visibleCrop));
@@ -8347,8 +8348,8 @@ public final class CameraProbeActivity extends ComponentActivity
         if (active == null || reverseCalibrationCameraIndex <= 0) return 4.0f / 3.0f;
         ReverseCameraLayout.Rect destination = active
                 .pane(reverseCalibrationCameraIndex).destination;
-        float aspect = destination.width * 1920.0f
-                / (destination.height * 990.0f);
+        float aspect = destination.width * PanoramaViewSizes.width(0)
+                / (destination.height * PanoramaViewSizes.height(0));
         return Float.isFinite(aspect) && aspect > 0.0f ? aspect : 4.0f / 3.0f;
     }
 
@@ -8962,7 +8963,7 @@ public final class CameraProbeActivity extends ComponentActivity
             DirectCameraCrop active = dewarp.enabled
                     ? DirectCameraCrop.loadCorrected(preferences, profile, raw) : raw;
             BlindSpotOverlayController.readFrameAspect(
-                    preferences, profile, active.outputAspect());
+                    preferences, profile, active.outputAspect(profile.previewIndex));
         }
     }
 
@@ -9055,7 +9056,9 @@ public final class CameraProbeActivity extends ComponentActivity
                 preferences,
                 calibrationParkingMode,
                 calibrationParkingMode ? calibrationParkingCameraId : calibrationCameraId,
-                currentCalibrationCrop().outputAspect());
+                currentCalibrationCrop().outputAspect(calibrationParkingMode
+                        ? ParkingCameraProfile.of(calibrationParkingCameraId).physicalCameraIndex
+                        : CameraProfile.of(calibrationCameraId).previewIndex));
     }
 
     static float calibrationLiveAspect(
@@ -9120,19 +9123,20 @@ public final class CameraProbeActivity extends ComponentActivity
         if (current == null || !calibrationSurfaceReady || !surface.isValid()
                 || requestedOpen || cameraHandoffPending) {
             record("open_rejected", "renderer", "direct_crop_calibration",
-                    "camera_tag", "pano_h", "preview_index", index,
+                    "camera_request", PanoramaSource.REQUEST, "preview_index", index,
                     "reason", "camera_not_ready");
             return;
         }
+        calibrationPreview.bindPanoramaIndex(index, null);
         activePreview = calibrationPreview;
         activePreviewCover = calibrationPreviewCover;
         activeCameraViewpoint = -1;
         record("camera_preview_attach", "state", "started",
-                "renderer", "direct_crop_calibration", "camera_tag", "pano_h",
+                "renderer", "direct_crop_calibration", "camera_request", PanoramaSource.REQUEST,
                 "preview_index", index, "exclusive", false,
-                "status", "Opening pano_h / index " + index + "...");
+                "status", "Opening panorama / index " + index + "...");
         CameraHelperService.cameraPreviewStarted(this);
-        openDirectCameraNow("pano_h", index, true);
+        openDirectCameraNow(PanoramaSource.REQUEST, index, true);
     }
 
     private void maybeOpenCalibrationCamera() {
@@ -9266,16 +9270,16 @@ public final class CameraProbeActivity extends ComponentActivity
                 new RectF(0.0f, 0.0f, width, height),
                 crop.rotationDegrees,
                 crop.rotationMode,
-                BlindSpotCameraView.BUFFER_WIDTH,
-                BlindSpotCameraView.BUFFER_HEIGHT,
+                PanoramaViewSizes.width(activeDirectCameraIndex),
+                PanoramaViewSizes.height(activeDirectCameraIndex),
                 sourceWidth, sourceHeight,
                 crop.mirrorHorizontally);
         canvas.save();
         canvas.clipPath(cropPath(CameraRotation.transformedCropCornersForInput(
                 crop.left, crop.top, crop.width, crop.height,
                 new RectF(0.0f, 0.0f, width, height), crop.rotationDegrees,
-                crop.rotationMode, BlindSpotCameraView.BUFFER_WIDTH,
-                BlindSpotCameraView.BUFFER_HEIGHT, sourceWidth, sourceHeight,
+                crop.rotationMode, PanoramaViewSizes.width(activeDirectCameraIndex),
+                PanoramaViewSizes.height(activeDirectCameraIndex), sourceWidth, sourceHeight,
                 crop.mirrorHorizontally)));
         canvas.drawBitmap(calibrationCaptureBitmap, transform, calibrationCropPaint);
         canvas.restore();
@@ -9462,7 +9466,7 @@ public final class CameraProbeActivity extends ComponentActivity
         if (current == null || !directCameraSurfaceReady || !surface.isValid()
                 || cameraHandoffPending) {
             record("open_rejected", "renderer", "direct_avm",
-                    "camera_tag", "pano_h", "preview_index", index,
+                    "camera_request", PanoramaSource.REQUEST, "preview_index", index,
                     "reason", "camera_not_ready");
             return;
         }
@@ -9470,7 +9474,7 @@ public final class CameraProbeActivity extends ComponentActivity
                 requestedOpen, activePreview == directCameraPreview,
                 activeActivityCameraOpened)) {
             record("open_rejected", "renderer", "direct_avm",
-                    "camera_tag", "pano_h", "preview_index", index,
+                    "camera_request", PanoramaSource.REQUEST, "preview_index", index,
                     "reason", "camera_busy");
             return;
         }
@@ -9478,7 +9482,7 @@ public final class CameraProbeActivity extends ComponentActivity
             if (activePreview != directCameraPreview || !activeActivityCameraOpened
                     || activeDirectCameraIndex == index) {
                 record("open_rejected", "renderer", "direct_avm",
-                        "camera_tag", "pano_h", "preview_index", index,
+                        "camera_request", PanoramaSource.REQUEST, "preview_index", index,
                         "reason", activePreview == directCameraPreview
                                 && activeActivityCameraOpened
                                 ? "camera_already_selected" : "camera_busy");
@@ -9491,13 +9495,13 @@ public final class CameraProbeActivity extends ComponentActivity
         activePreviewCover = directCameraPreviewCover;
         activeCameraViewpoint = -1;
         publishDiagnosticStatus(true,
-                "Opening pano_h / index " + index + "...",
+                "Opening panorama / index " + index + "...",
                 StatusTone.Warning, true);
         record("camera_preview_attach", "state", "started",
-                "renderer", "direct_avm", "camera_tag", "pano_h",
+                "renderer", "direct_avm", "camera_request", PanoramaSource.REQUEST,
                 "preview_index", index, "exclusive", true);
         CameraHelperService.cameraPreviewStarted(this);
-        openDirectCameraNow("pano_h", index, false);
+        openDirectCameraNow(PanoramaSource.REQUEST, index, false);
     }
 
     private void switchDirectCamera(int index, IBinder current, Surface surface) {
@@ -9506,19 +9510,21 @@ public final class CameraProbeActivity extends ComponentActivity
         activePreview = directCameraPreview;
         activePreviewCover = directCameraPreviewCover;
         activeCameraViewpoint = -1;
+        if (activePreview instanceof BlindSpotCameraView)
+            ((BlindSpotCameraView) activePreview).bindPanoramaIndex(index, null);
         activeDirectCameraIndex = index;
         if (directCameraPreviewCover != null) {
             directCameraPreviewCover.setVisibility(View.VISIBLE);
         }
         publishDiagnosticStatus(true,
-                "Switching pano_h / index " + index + "...",
+                "Switching panorama / index " + index + "...",
                 StatusTone.Warning, true);
         record("camera_preview_switch", "renderer", "direct_avm",
-                "camera_tag", "pano_h", "from_preview_index", previousIndex,
+                "camera_request", PanoramaSource.REQUEST, "from_preview_index", previousIndex,
                 "preview_index", index, "request_id", requestId,
                 "exclusive", true);
         ipcExecutor.execute(() -> transactOpenDirect(
-                current, surface, "pano_h", index, requestId, true));
+                current, surface, PanoramaSource.REQUEST, index, requestId, true));
     }
 
     private void maybeOpenReversePreview() {
@@ -9635,6 +9641,8 @@ public final class CameraProbeActivity extends ComponentActivity
         activePreview = cameraPreview;
         activePreviewCover = cameraPreviewCover;
         activeCameraViewpoint = -1;
+        if (activePreview instanceof BlindSpotCameraView)
+            ((BlindSpotCameraView) activePreview).bindPanoramaIndex(index, null);
         activeDirectCameraIndex = index;
         showPreview(cameraPreview, cameraPreviewCover, false, false);
         int requestId = beginActivityCameraRequest(
@@ -9647,10 +9655,10 @@ public final class CameraProbeActivity extends ComponentActivity
                 StatusTone.Warning, true);
         CameraHelperService.cameraPreviewStarted(this);
         record("open_requested", "renderer", "direct_parking",
-                "camera_tag", "pano_h", "preview_index", index,
+                "camera_request", PanoramaSource.REQUEST, "preview_index", index,
                 "request_id", requestId, "exclusive", false);
         ipcExecutor.execute(() -> transactOpenDirect(
-                current, surface, "pano_h", index, requestId, false));
+                current, surface, PanoramaSource.REQUEST, index, requestId, false));
     }
 
     private void openDirectCameraNow(String cameraTag, int index, boolean calibration) {
@@ -9675,6 +9683,8 @@ public final class CameraProbeActivity extends ComponentActivity
         }
         activePreview = target;
         activePreviewCover = cover;
+        if (activePreview instanceof BlindSpotCameraView)
+            ((BlindSpotCameraView) activePreview).bindPanoramaIndex(index, null);
         activeDirectCameraIndex = index;
         int requestId = beginActivityCameraRequest(
                 calibration, calibration
@@ -9790,7 +9800,7 @@ public final class CameraProbeActivity extends ComponentActivity
             return;
         }
         String viewName = debug ? StockAvmPreview.viewName(viewpoint)
-                : right ? "direct_pano_h_index_3" : "direct_pano_h_index_2";
+                : right ? "direct_panorama_index_3" : "direct_panorama_index_2";
         String renderer = debug ? "stock_avm" : "direct_blind_spot";
         if (helper == null || !surfaceReady || surface == null || !surface.isValid()) {
             record("open_rejected", "renderer", renderer,
@@ -9845,7 +9855,7 @@ public final class CameraProbeActivity extends ComponentActivity
                 : cameraPreview.getCameraSurface();
         boolean right = viewpoint == StockAvmPreview.VIEW_BLIND_SPOT_RIGHT;
         String viewName = debug ? StockAvmPreview.viewName(viewpoint)
-                : right ? "direct_pano_h_index_3" : "direct_pano_h_index_2";
+                : right ? "direct_panorama_index_3" : "direct_panorama_index_2";
         String renderer = debug ? "stock_avm" : "direct_blind_spot";
         if (current == null || !surfaceReady || surface == null || !surface.isValid()) {
             record("open_rejected", "renderer", renderer,
@@ -9874,8 +9884,9 @@ public final class CameraProbeActivity extends ComponentActivity
             publishCameraStatus(activeActivityCameraProfile, null,
                     "Opening " + viewName + "...", StatusTone.Warning, true);
             int previewIndex = right ? 3 : 2;
+            cameraPreview.bindPanoramaIndex(previewIndex, null);
             record("open_requested", "renderer", renderer,
-                    "camera_tag", "pano_h", "preview_index", previewIndex,
+                    "camera_request", PanoramaSource.REQUEST, "preview_index", previewIndex,
                     "camera_owner", CameraHelperMain.CAMERA_OWNER_ACTIVITY,
                     "request_id", requestId, "consumer_generation", 0,
                     "input_generations", java.util.Arrays.toString(
@@ -9885,7 +9896,7 @@ public final class CameraProbeActivity extends ComponentActivity
                     "camera_id", profile.id, "camera", profile.wireName);
             updateControls();
             ipcExecutor.execute(() -> transactOpenDirect(
-                    current, surface, "pano_h", previewIndex, requestId, false));
+                    current, surface, PanoramaSource.REQUEST, previewIndex, requestId, false));
             return;
         }
         applyDebugPreviewMode();
@@ -11542,6 +11553,18 @@ public final class CameraProbeActivity extends ComponentActivity
             try {
                 JSONObject json = parsed;
                 String kind = json.optString("kind");
+                if ("camera_geometry_snapshot".equals(kind)) {
+                    org.json.JSONArray array = json.getJSONArray("sizes");
+                    long[] sizes = new long[5];
+                    for (int i = 0; i < sizes.length; i++) sizes[i] = array.getLong(i);
+                    PanoramaViewSizes.replace(sizes);
+                    return;
+                }
+                if ("camera_geometry_reset".equals(kind)) { PanoramaViewSizes.clear(); return; }
+                if ("camera_source_geometry".equals(kind)) {
+                    PanoramaViewSizes.update(json.getInt("preview_index"), json.getInt("width"), json.getInt("height"));
+                    return;
+                }
                 if ("camera_vehicle_power_gate".equals(kind)) {
                     boolean wasOff = cameraVehiclePowerOff;
                     cameraVehiclePowerOff = json.optBoolean("off");
@@ -11704,7 +11727,7 @@ public final class CameraProbeActivity extends ComponentActivity
                             "candidate_ids", json.optString("candidate_ids"));
                     publishDiagnosticStatus(false, status, tone, false);
                     publishDiagnosticStatus(true, cameraDiscovered
-                            ? "Detected " + json.optString("candidate_ids") : status,
+                            ? "Detected " + json.optString("camera_tag") + " / " + json.optInt("camera_id") : status,
                             tone, false);
                     maybeOpenCalibrationCamera();
                     maybeOpenProductionPreview();

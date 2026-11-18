@@ -62,7 +62,9 @@ final class CameraFramePump {
     private final EGLConfig config;
     private final EGLContext sharedContext;
     private final Object outputSizeLock = new Object();
-    private final int glVersion, sourceWidth, sourceHeight, index;
+    private final int glVersion, index;
+    volatile int sourceWidth, sourceHeight;
+    private int requestedWidth, requestedHeight;
     private final Listener listener;
     private Handler handler;
     private EGLContext context = EGL14.EGL_NO_CONTEXT;
@@ -104,7 +106,7 @@ final class CameraFramePump {
         this.sharedContext = sharedContext;
         this.glVersion = glVersion;
         this.index = index;
-        if (sourceWidth < 2 || sourceHeight < 2)
+        if ((sourceWidth != 0 || sourceHeight != 0) && (sourceWidth < 2 || sourceHeight < 2))
             throw new IllegalArgumentException("camera source dimensions are invalid");
         this.sourceWidth = sourceWidth;
         this.sourceHeight = sourceHeight;
@@ -160,10 +162,23 @@ final class CameraFramePump {
                 "error", com.byd.extend.remote.CameraViewingDiagnostics.describe(failure)});
     }
 
+    void setSourceSize(int width, int height) {
+        synchronized (outputSizeLock) {
+            sourceWidth = width;
+            sourceHeight = height;
+            setOutputSize(requestedWidth, requestedHeight);
+        }
+        handler.post(() -> {
+            if (!closed && input != null) input.setDefaultBufferSize(width, height);
+        });
+    }
+
     void setOutputSize(int width, int height) {
         synchronized (outputSizeLock) {
-            outputSize = ((long) Math.min(sourceWidth, width) << 32)
-                    | (Math.min(sourceHeight, height) & 0xffffffffL);
+            requestedWidth = width;
+            requestedHeight = height;
+            outputSize = ((long) (sourceWidth > 0 ? Math.min(sourceWidth, width) : width) << 32)
+                    | ((sourceHeight > 0 ? Math.min(sourceHeight, height) : height) & 0xffffffffL);
         }
     }
 
@@ -194,7 +209,7 @@ final class CameraFramePump {
         configureTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES);
         if (index == 4123) return; // Motion supplies its original CPU-readable Image.
         input = new SurfaceTexture(externalTexture);
-        input.setDefaultBufferSize(sourceWidth, sourceHeight);
+        if (sourceWidth > 0) input.setDefaultBufferSize(sourceWidth, sourceHeight);
         surface = new Surface(input);
         input.setOnFrameAvailableListener(ignored -> {
             if (closed || failed) return;

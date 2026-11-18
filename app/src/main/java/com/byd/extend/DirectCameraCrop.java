@@ -769,7 +769,11 @@ final class DirectCameraCrop {
     }
 
     float outputAspect() {
-        return width * SOURCE_WIDTH / (height * SOURCE_HEIGHT);
+        return outputAspect(-1);
+    }
+
+    float outputAspect(int index) {
+        return width * PanoramaViewSizes.width(index) / (height * PanoramaViewSizes.height(index));
     }
 
     private static boolean sameGeometry(DirectCameraCrop first, DirectCameraCrop second) {

@@ -3628,7 +3628,32 @@ final class TurnSignalController {
         }
     }
 
+    void panoramaSizesChanged() {
+        if (cameraHelper == null || stopped) return;
+        worker.execute(() -> {
+            IBinder value = cameraHelper;
+            if (value == null) return;
+            try { sendPanoramaSizes(value); }
+            catch (Exception failure) { emit("camera_geometry_delivery_failed", "error",
+                    android.util.Log.getStackTraceString(failure)); }
+        });
+    }
+
+    private void sendPanoramaSizes(IBinder value) throws Exception {
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(CameraShellProtocol.DESCRIPTOR);
+            for (long size : PanoramaViewSizes.snapshot()) data.writeLong(size);
+            requireTransact(value, CameraShellProtocol.TX_PANORAMA_GEOMETRY, data, reply);
+        } finally {
+            data.recycle();
+            reply.recycle();
+        }
+    }
+
     private void transactCameraCallback(IBinder value) throws Exception {
+        if (cameraRuntimeHost) sendPanoramaSizes(value);
         transactLogging(value, CameraShellProtocol.DESCRIPTOR, CameraShellProtocol.TX_CONFIGURE_LOGGING);
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();

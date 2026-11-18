@@ -102,7 +102,7 @@ final class BlindSpotOverlayController {
     private static final int BLINK_OFF = 1;
     private static final int BLINK_LEFT = 2;
     private static final int BLINK_RIGHT = 4;
-    private static final String DIRECT_CAMERA_TAG = "pano_h";
+    private volatile String panoramaTag;
     private static final long STATE_STALE_MS = 750;
     private static final long SURFACE_TIMEOUT_MS = 8_000;
     private static final long FIRST_FRAME_TIMEOUT_MS = 3_000;
@@ -532,7 +532,7 @@ final class BlindSpotOverlayController {
         DirectCameraCrop raw = DirectCameraCrop.load(settings, profile);
         DirectCameraCrop active = CameraDewarpConfig.loadForProfile(settings, profile).enabled
                 ? DirectCameraCrop.loadCorrected(settings, profile, raw) : raw;
-        return readFrameAspect(settings, profile, active.outputAspect());
+        return readFrameAspect(settings, profile, active.outputAspect(profile.previewIndex));
     }
 
     /** Reads the stored aspect or its effective fallback without changing preferences. */
@@ -777,6 +777,7 @@ final class BlindSpotOverlayController {
                 handler.post(() -> acceptBsdState(
                         nextLeftValid, nextLeftRaw, nextRightValid, nextRightRaw));
             } else if ("camera_discovery".equals(kind) && event.optBoolean("ok")) {
+                panoramaTag = event.optString("camera_tag");
                 handler.post(() -> {
                     if (!isHardBlocked()
                             && shouldRebuildAfterCameraDiscovery(hasPreparedOverlay())) {
@@ -787,7 +788,7 @@ final class BlindSpotOverlayController {
                     && "helper".equals(event.optString("source"))
                     && CameraHelperMain.CAMERA_OWNER_OVERLAY.equals(
                             event.optString("camera_owner"))
-                    && DIRECT_CAMERA_TAG.equals(event.optString("camera_tag"))) {
+                    && (event.optBoolean("panoramic_source") || event.optString("camera_tag").equals(panoramaTag))) {
                 int requestId = event.optInt("request_id", -1);
                 handler.post(() -> cameraOpened(requestId));
             } else if ("camera_error".equals(kind)

@@ -18,6 +18,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Refresh
+import com.byd.extend.PanoramaViewSizes
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -330,12 +333,12 @@ internal fun CameraProfilePreview(
         }
         CameraSection.Calibration -> Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             key(CameraHostKind.CalibrationOriginal) {
-                CameraStageFrame(strings.text("Оригінал", "Original"), SOURCE_CAMERA_ASPECT, colors, Modifier.weight(1f)) {
+                CameraStageFrame(strings.text("Оригінал", "Original"), panoramaAspect(sourceIndex), colors, Modifier.weight(1f)) {
                     cameraHost(CameraHostSlot(CameraHostKind.CalibrationOriginal, profile, sourceIndex = sourceIndex))
                 }
             }
             if (state.calibration.correctionEnabled) key(CameraHostKind.CalibrationCorrected) {
-                CameraStageFrame(strings.text("Корекція", "Correction"), SOURCE_CAMERA_ASPECT,
+                CameraStageFrame(strings.text("Корекція", "Correction"), panoramaAspect(sourceIndex),
                     colors, Modifier.weight(1f)) {
                     cameraHost(CameraHostSlot(CameraHostKind.CalibrationCorrected, profile, sourceIndex = sourceIndex))
                 }
@@ -438,7 +441,20 @@ private fun CropControls(
         identitySecond = identityFor(NumberTarget.Profile(profile, heightField)), enabled = enabled)
 }
 
-/** Known direct-camera source geometry (pano_h source). */
+@Composable
+internal fun panoramaAspect(index: Int): Float {
+    fun aspect() = PanoramaViewSizes.width(index).toFloat() / PanoramaViewSizes.height(index)
+    var value by remember(index) { mutableStateOf(aspect()) }
+    DisposableEffect(index) {
+        val listener = Runnable { value = aspect() }
+        PanoramaViewSizes.listen(listener)
+        listener.run()
+        onDispose { PanoramaViewSizes.unlisten(listener) }
+    }
+    return value
+}
+
+/** Fallback before discovery. */
 internal const val SOURCE_CAMERA_ASPECT = 1920f / 1300f
 
 @Composable

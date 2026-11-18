@@ -22,7 +22,6 @@ final class ReverseCameraCompositionView extends FrameLayout {
     private static final String TAG = "ReverseCameraView";
     static final int SOURCE_WIDTH = 1920;
     static final int SOURCE_HEIGHT = 1300;
-    private static final int PREVIEW_BASE_SOURCE_HEIGHT = 990;
     private static final int DEFAULT_CORNER_RADIUS_DP = 8;
 
     static void collectConfiguredMeshRequests(Context context,
@@ -78,11 +77,14 @@ final class ReverseCameraCompositionView extends FrameLayout {
         ReverseCameraLayout.Rect rawCrop = rawLayout.pane(cameraIndex).sourceCrop;
         DirectCameraCrop crop = outputCrop(layout, rawLayout, config, cameraIndex);
         ReverseCameraLayout.Pane calibrated = layout.pane(cameraIndex);
+        int sourceIndex = cameraIndex == ReverseCameraLayout.REAR_CAMERA_INDEX
+                && config.lens == CameraDewarpConfig.LENS_FRONT ? 4 : cameraIndex;
         ReverseCameraLayout.PixelRect fitted = fittedTextureBounds(
                 config.enabled ? calibrated.sourceCrop : rawCrop,
-                pane.width, pane.height, calibrated.rotationDegrees, calibrated.displayMode);
+                pane.width, pane.height, calibrated.rotationDegrees, calibrated.displayMode, sourceIndex);
         int[] size = BlindSpotCameraView.paneBoundedBufferSize(
-                fitted.width, fitted.height, quality, crop);
+                fitted.width, fitted.height, quality, crop,
+                PanoramaViewSizes.width(sourceIndex), PanoramaViewSizes.height(sourceIndex));
         if (size[0] <= 0 || size[1] <= 0) return;
         CameraMeshCache.Request request = CameraMeshPreparation.request(
                 config, rawCrop.left, rawCrop.top, rawCrop.width, rawCrop.height,
@@ -125,10 +127,15 @@ final class ReverseCameraCompositionView extends FrameLayout {
     static ReverseCameraLayout.PixelRect fittedTextureBounds(
             ReverseCameraLayout.Rect sourceCrop, int targetWidth, int targetHeight,
             int rotationDegrees, int displayMode) {
+        return fittedTextureBounds(sourceCrop, targetWidth, targetHeight, rotationDegrees, displayMode, -1);
+    }
+
+    private static ReverseCameraLayout.PixelRect fittedTextureBounds(ReverseCameraLayout.Rect sourceCrop,
+            int targetWidth, int targetHeight, int rotationDegrees, int displayMode, int index) {
         int mode = ReverseCameraLayout.normalizeDisplayMode(displayMode);
         return mode == ReverseCameraLayout.DISPLAY_MODE_FIT
                 ? ReverseCameraLayout.fitSourceCrop(sourceCrop, targetWidth, targetHeight,
-                        SOURCE_WIDTH, SOURCE_HEIGHT, CameraRotation.clamp(rotationDegrees))
+                        PanoramaViewSizes.width(index), PanoramaViewSizes.height(index), CameraRotation.clamp(rotationDegrees))
                 : new ReverseCameraLayout.PixelRect(0, 0, targetWidth, targetHeight);
     }
 
@@ -213,8 +220,18 @@ final class ReverseCameraCompositionView extends FrameLayout {
     private int[] borderDp = new int[CameraShellProtocol.ReverseOverlaySpec.BORDER_COUNT];
     private int[] borderArgb = defaultBorderColors();
 
+    private long baseSourceSize;
+    private final Runnable baseSizeChanged = () -> post(() -> {
+        long size = PanoramaViewSizes.measured(0);
+        if (baseSourceSize == size) return;
+        baseSourceSize = size;
+        previewBaseGeometryReady = false;
+        ensurePreviewBaseGeometry();
+    });
+
     ReverseCameraCompositionView(Context context) {
         super(context);
+        PanoramaViewSizes.listen(baseSizeChanged);
         setBackgroundColor(Color.TRANSPARENT);
         setClipChildren(true);
         backgroundPane = new DirectCameraBackdrop(context);
@@ -850,7 +867,7 @@ final class ReverseCameraCompositionView extends FrameLayout {
         for (int i = 0; i < panes.length; i++) {
             int expectedWidth = bounds[i][0];
             int expectedHeight = bounds[i][1];
-            int[] expected = BlindSpotCameraView.paneBoundedBufferSize(
+            int[] expected = panes[i].texture.captureForPane(
                     expectedWidth, expectedHeight, quality);
             int actualWidth = panes[i].texture.cameraCaptureWidth();
             int actualHeight = panes[i].texture.cameraCaptureHeight();
@@ -866,7 +883,7 @@ final class ReverseCameraCompositionView extends FrameLayout {
         if (centralFrontSourceEnabled && centralFrontPane != null) {
             int expectedWidth = bounds[0][0];
             int expectedHeight = bounds[0][1];
-            int[] expected = BlindSpotCameraView.paneBoundedBufferSize(
+            int[] expected = centralFrontPane.texture.captureForPane(
                     expectedWidth, expectedHeight, quality);
             int actualWidth = centralFrontPane.texture.cameraCaptureWidth();
             int actualHeight = centralFrontPane.texture.cameraCaptureHeight();
@@ -1501,7 +1518,7 @@ final class ReverseCameraCompositionView extends FrameLayout {
         }
         if (previewBaseOutput == null || !previewBaseOutput.refreshGeometry()) {
             int[] size = CameraBufferQuality.bufferSizeForPane(
-                    width, height, SOURCE_WIDTH, PREVIEW_BASE_SOURCE_HEIGHT,
+                    width, height, PanoramaViewSizes.width(0), PanoramaViewSizes.height(0),
                     automaticBufferQuality);
             texture.setDefaultBufferSize(size[0], size[1]);
         }
@@ -2158,6 +2175,7 @@ final class ReverseCameraCompositionView extends FrameLayout {
             texture = new BlindSpotCameraView(context);
             texture.setOpaque(true);
             texture.setExternalTransform(true);
+            texture.bindPanoramaIndex(sourceIndex, () -> applyTransform(crop, rotationDegrees, displayMode, mirrorHorizontally));
             addView(texture, new FrameLayout.LayoutParams(
                     LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
             cropMask = new CropMaskView(context);
@@ -2197,7 +2215,7 @@ final class ReverseCameraCompositionView extends FrameLayout {
 
             int safeMode = ReverseCameraLayout.normalizeDisplayMode(nextDisplayMode);
             ReverseCameraLayout.PixelRect fitted = fittedTextureBounds(
-                    value, width, height, rotationDegrees, safeMode);
+                    value, width, height, rotationDegrees, safeMode, sourceIndex);
             FrameLayout.LayoutParams textureParams =
                     (FrameLayout.LayoutParams) texture.getLayoutParams();
             if (!stagingLayout && (textureParams.width != fitted.width || textureParams.height != fitted.height
@@ -2218,12 +2236,12 @@ final class ReverseCameraCompositionView extends FrameLayout {
             CameraRotation.setSourceCropTransformForInput(
                     transform, value.left, value.top, value.width, value.height,
                     destination, rotationDegrees, cameraMode,
-                    SOURCE_WIDTH, SOURCE_HEIGHT, fitted.width, fitted.height,
+                    texture.sourceWidth(), texture.sourceHeight(), fitted.width, fitted.height,
                     mirrorHorizontally);
             float[] transformed = CameraRotation.transformedCropCornersForInput(
                     value.left, value.top, value.width, value.height,
                     destination, rotationDegrees, cameraMode,
-                    SOURCE_WIDTH, SOURCE_HEIGHT, fitted.width, fitted.height,
+                    texture.sourceWidth(), texture.sourceHeight(), fitted.width, fitted.height,
                     mirrorHorizontally);
             for (int i = 0; i + 1 < transformed.length; i += 2) {
                 transformed[i] += fitted.left;

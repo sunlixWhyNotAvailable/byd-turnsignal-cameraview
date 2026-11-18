@@ -189,6 +189,34 @@ final class BlindSpotCameraView extends FrameLayout
         return cameraSurface != null && cameraSurface.isValid();
     }
 
+    private int panoramaIndex = -1;
+    private long lastGeometry;
+    private Runnable externalGeometryChanged;
+    private final Runnable geometryChanged = () -> mainHandler.post(this::refreshGeometry);
+
+    void bindPanoramaIndex(int index, Runnable onChange) {
+        panoramaIndex = index;
+        externalGeometryChanged = onChange;
+        PanoramaViewSizes.listen(geometryChanged);
+        refreshGeometry();
+    }
+
+    private void refreshGeometry() {
+        long next = PanoramaViewSizes.measured(panoramaIndex);
+        if (lastGeometry == next) return;
+        lastGeometry = next;
+        applyCurrentCrop();
+        if (externalGeometryChanged != null) externalGeometryChanged.run();
+        if (directOutput != null) mainHandler.post(resizeOutput);
+    }
+
+    int sourceWidth() { return PanoramaViewSizes.width(panoramaIndex); }
+    int sourceHeight() { return PanoramaViewSizes.height(panoramaIndex); }
+
+    int[] captureForPane(int width, int height, int quality) {
+        return CameraBufferQuality.bufferSizeForPane(width, height, sourceWidth(), sourceHeight(), quality);
+    }
+
     void setPaneBoundedBuffer(int paneWidth, int paneHeight, int quality) {
         setPaneBoundedBuffer(paneWidth, paneHeight, quality, outputCrop);
     }
@@ -197,7 +225,7 @@ final class BlindSpotCameraView extends FrameLayout
         if (hasCameraInputLifecycle()) {
             throw new IllegalStateException("camera buffer must be sized before attach");
         }
-        int[] capture = paneBoundedBufferSize(paneWidth, paneHeight, quality);
+        int[] capture = captureForPane(paneWidth, paneHeight, quality);
         automaticBufferQuality = -1;
         outputQuality = quality;
         setOutputCrop(crop, paneWidth, paneHeight);
@@ -218,7 +246,7 @@ final class BlindSpotCameraView extends FrameLayout
     }
 
     boolean usesPaneBoundedBuffer(int paneWidth, int paneHeight, int quality) {
-        int[] capture = paneBoundedBufferSize(paneWidth, paneHeight, quality);
+        int[] capture = captureForPane(paneWidth, paneHeight, quality);
         // Final buffers may resize in place; only capture-policy changes need a new input.
         return outputQuality == quality && captureWidth == capture[0] && captureHeight == capture[1];
     }
@@ -237,7 +265,7 @@ final class BlindSpotCameraView extends FrameLayout
     }
 
     private int[] desiredOutputSize() {
-        int[] size = paneBoundedBufferSize(outputPaneWidth, outputPaneHeight, outputQuality, outputCrop);
+        int[] size = paneBoundedBufferSize(outputPaneWidth, outputPaneHeight, outputQuality, outputCrop, sourceWidth(), sourceHeight());
         size[0] = Math.min(size[0], captureWidth);
         size[1] = Math.min(size[1], captureHeight);
         return size;
@@ -273,11 +301,16 @@ final class BlindSpotCameraView extends FrameLayout
     }
 
     static int[] paneBoundedBufferSize(int paneWidth, int paneHeight, int quality, DirectCameraCrop crop) {
+        return paneBoundedBufferSize(paneWidth, paneHeight, quality, crop, BUFFER_WIDTH, BUFFER_HEIGHT);
+    }
+
+    static int[] paneBoundedBufferSize(int paneWidth, int paneHeight, int quality, DirectCameraCrop crop,
+            int sourceWidth, int sourceHeight) {
         if (android.os.Build.VERSION.SDK_INT < 29)
-            return paneBoundedBufferSize(paneWidth, paneHeight, quality);
+            return CameraBufferQuality.bufferSizeForPane(paneWidth, paneHeight, sourceWidth, sourceHeight, quality);
         return CameraBufferQuality.outputSizeForPane(
-                paneWidth, paneHeight, BUFFER_WIDTH, BUFFER_HEIGHT, quality,
-                CameraBufferQuality.cropNativeHeight(BUFFER_WIDTH, BUFFER_HEIGHT,
+                paneWidth, paneHeight, sourceWidth, sourceHeight, quality,
+                CameraBufferQuality.cropNativeHeight(sourceWidth, sourceHeight,
                         crop.width, crop.height, crop.rotationDegrees, crop.rotationMode,
                         paneWidth, paneHeight));
     }
@@ -495,7 +528,7 @@ final class BlindSpotCameraView extends FrameLayout
                 destination,
                 directCrop.rotationDegrees,
                 directCrop.rotationMode,
-                BUFFER_WIDTH, BUFFER_HEIGHT,
+                sourceWidth(), sourceHeight(),
                 width, height,
                 directCrop.mirrorHorizontally);
         setRotation(0.0f);
@@ -507,7 +540,7 @@ final class BlindSpotCameraView extends FrameLayout
                     directCrop.left, directCrop.top,
                     directCrop.width, directCrop.height,
                     destination, directCrop.rotationDegrees, directCrop.rotationMode,
-                    BUFFER_WIDTH, BUFFER_HEIGHT, width, height,
+                    sourceWidth(), sourceHeight(), width, height,
                     directCrop.mirrorHorizontally));
         }
     }
@@ -553,8 +586,8 @@ final class BlindSpotCameraView extends FrameLayout
     }
 
     private void startCameraInput(SurfaceTexture texture, int width, int height) {
-        int[] size = cameraBufferSizeForInput(
-                bufferWidth, bufferHeight, width, height, automaticBufferQuality);
+        int[] size = automaticBufferQuality < 0 ? new int[]{bufferWidth, bufferHeight}
+                : captureForPane(width, height, automaticBufferQuality);
         bufferWidth = size[0];
         bufferHeight = size[1];
         int cameraGeneration = inputGeneration.next();
@@ -726,7 +759,7 @@ final class BlindSpotCameraView extends FrameLayout
     private void startDirectInput() {
         if (directOutput != null || directView == null || !directView.available()) return;
         if (automaticBufferQuality >= 0) {
-            int[] capture = paneBoundedBufferSize(getWidth(), getHeight(), automaticBufferQuality);
+            int[] capture = captureForPane(getWidth(), getHeight(), automaticBufferQuality);
             captureWidth = capture[0]; captureHeight = capture[1];
         }
         if (!externalTransform) setOutputCrop(rawFallbackActive ? rawFallbackCrop : requestedCrop,

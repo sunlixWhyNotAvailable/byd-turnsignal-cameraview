@@ -887,6 +887,17 @@ final class MotionGpuComposer implements AutoCloseable {
 
     private void drawCamera(int direction, int left, int top, int drawWidth, int drawHeight,
             boolean exterior) {
+        CameraFramePump source = pumps[direction];
+        if (exterior && source != null && source.sourceWidth > 0 && source.sourceHeight > 0
+                && (long) source.sourceWidth * 1300 != (long) source.sourceHeight * 1920) {
+            double fit = Math.min((double) drawWidth / source.sourceWidth, (double) drawHeight / source.sourceHeight);
+            int fittedWidth = Math.max(1, (int) Math.round(source.sourceWidth * fit));
+            int fittedHeight = Math.max(1, (int) Math.round(source.sourceHeight * fit));
+            left += (drawWidth - fittedWidth) / 2;
+            top += (drawHeight - fittedHeight) / 2;
+            drawWidth = fittedWidth;
+            drawHeight = fittedHeight;
+        }
         GLES20.glViewport(left, height - top - drawHeight, drawWidth, drawHeight);
         GLES20.glUseProgram(program);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);

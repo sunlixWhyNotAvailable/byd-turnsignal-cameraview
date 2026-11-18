@@ -121,15 +121,29 @@ final class DirectCameraSourceHub
     private volatile boolean closed;
     private volatile FpsMeasurementWindow fpsWindow = new FpsMeasurementWindow(0, 0, 0);
 
-    private DirectCameraSourceHub(android.content.Context renderingContext, Listener listener) {
+    private final boolean legacySize;
+    private final java.util.concurrent.atomic.AtomicLongArray sizes = new java.util.concurrent.atomic.AtomicLongArray(MAX_INDEX + 1);
+
+    void setSourceSize(int index, int width, int height) {
+        sizes.set(index, ((long) width << 32) | (height & 0xffffffffL));
+        coordinatorHandler.post(() -> {
+            SourceWorker worker = workers[index];
+            if (!closed && worker != null) worker.handler.post(() -> {
+                if (worker.pump != null) worker.pump.setSourceSize(width, height);
+            });
+        });
+    }
+
+    private DirectCameraSourceHub(android.content.Context renderingContext, boolean legacySize, Listener listener) {
+        this.legacySize = legacySize;
         this.renderingContext = renderingContext;
         this.meshCache = CameraMeshPreparation.cache(renderingContext);
         this.listener = listener;
         this.commandMetrics = new CameraCommandMetrics(this::publishCommandStats);
     }
 
-    static DirectCameraSourceHub create(android.content.Context context, Listener listener) throws Exception {
-        DirectCameraSourceHub result = new DirectCameraSourceHub(context, listener);
+    static DirectCameraSourceHub create(android.content.Context context, boolean legacySize, Listener listener) throws Exception {
+        DirectCameraSourceHub result = new DirectCameraSourceHub(context, legacySize, listener);
         result.coordinatorThread.start();
         result.coordinatorHandler = new Handler(result.coordinatorThread.getLooper());
         try {
@@ -833,7 +847,10 @@ final class DirectCameraSourceHub
         }
 
         private void createSource() {
+            long measured = sizes.get(index);
             pump = new CameraFramePump(display, config, context, glVersion, index,
+                    legacySize ? 1920 : (int) (measured >>> 32),
+                    legacySize ? (index == 0 ? 990 : 1300) : (int) measured,
                     new CameraFramePump.Listener() {
                         @Override public void available() { signalFrame(); }
                         @Override public void failed(Throwable error) {
@@ -974,11 +991,11 @@ final class DirectCameraSourceHub
                     && started >= measurement.untilNs) {
                 acquisitionWindowFinished = true;
                 Stats tail = acquisitionStats.finish(measurement.untilNs, 0, 0,
-                        null, null, 0, 1920, index == 0 ? 990 : 1300, "camera-acquire-" + index);
+                        null, null, 0, pump.sourceWidth, pump.sourceHeight, "camera-acquire-" + index);
                 publishStats(tail, true, generation);
             }
-            Stats report = acquisitionStats.recordAcquisition(sample, 1920,
-                    index == 0 ? 990 : 1300, "camera-acquire-" + index);
+            Stats report = acquisitionStats.recordAcquisition(sample, pump.sourceWidth,
+                    pump.sourceHeight, "camera-acquire-" + index);
             publishStats(report, window, generation);
         }
 
@@ -987,7 +1004,7 @@ final class DirectCameraSourceHub
             FpsMeasurementWindow measurement = fpsWindow;
             long finishedNs = SystemClock.elapsedRealtimeNanos();
             Stats tail = acquisitionStats.finish(finishedNs, 0, 0,
-                    null, null, 0, 1920, index == 0 ? 990 : 1300,
+                    null, null, 0, pump.sourceWidth, pump.sourceHeight,
                     "camera-acquire-" + index);
             if (tail == null) return;
             tail.sourceClosed = true;
@@ -1006,7 +1023,7 @@ final class DirectCameraSourceHub
                         || fpsWindow != measurement || acquisitionWindowFinished) return;
                 acquisitionWindowFinished = true;
                 publishStats(acquisitionStats.finish(measurement.untilNs, 0, 0,
-                        null, null, 0, 1920, index == 0 ? 990 : 1300,
+                        null, null, 0, pump.sourceWidth, pump.sourceHeight,
                         "camera-acquire-" + index), true, measurement.id);
             });
             handler.post(() -> {
@@ -1015,7 +1032,7 @@ final class DirectCameraSourceHub
                         || fpsWindow != measurement || statsWindowFinished) return;
                 statsWindowFinished = true;
                 publishOutputStats(stats.finish(measurement.untilNs, targets.size(), 0,
-                        targetWidths, targetHeights, 0, 1920, index == 0 ? 990 : 1300,
+                        targetWidths, targetHeights, 0, pump.sourceWidth, pump.sourceHeight,
                         workerThreadName(index)), true, measurement.id);
             });
         }
@@ -1188,7 +1205,7 @@ final class DirectCameraSourceHub
                 // Flush only already collected frames; the current frame is outside the window.
                 Stats tail = stats.finish(measurement.untilNs, targetCount,
                         targetPixelsCurrent, targetWidths, targetHeights, targetDimensionCount,
-                        1920, index == 0 ? 990 : 1300, workerThreadName(index));
+                        pump.sourceWidth, pump.sourceHeight, workerThreadName(index));
                 publishOutputStats(tail, true, windowGeneration);
             }
             if (!collectStats) return;
@@ -1217,8 +1234,8 @@ final class DirectCameraSourceHub
                     targetWidths,
                     targetHeights,
                     targetDimensionCount,
-                    1920,
-                    index == 0 ? 990 : 1300,
+                    pump.sourceWidth,
+                    pump.sourceHeight,
                     workerThreadName(index));
             publishOutputStats(report, fpsWindowActive, windowGeneration);
         }

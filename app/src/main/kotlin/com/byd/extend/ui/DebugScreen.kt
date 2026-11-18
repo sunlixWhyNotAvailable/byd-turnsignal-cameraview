@@ -33,7 +33,7 @@ import androidx.compose.ui.unit.sp
 
 /**
  * Returns the diagnostic preview frame aspect without guessing vendor AVM dimensions.
- * Direct pano_h has a fixed source geometry; AVM uses the resolved production display bounds.
+ * Direct panorama has a fixed source geometry; AVM uses the resolved production display bounds.
  */
 internal fun diagnosticCameraFrameAspect(
     direct: Boolean,
@@ -47,7 +47,7 @@ internal fun diagnosticCameraFrameAspect(
 }
 
 internal fun diagnosticGroupTitle(direct: Boolean, orientation: AvmOrientation): String =
-    if (direct) "pano_h" else if (orientation == AvmOrientation.Horizontal) "VIEW_GROUP_H" else "VIEW_GROUP_V"
+    if (direct) "Panorama" else if (orientation == AvmOrientation.Horizontal) "VIEW_GROUP_H" else "VIEW_GROUP_V"
 
 @Composable
 internal fun DebugScreen(
@@ -187,7 +187,8 @@ private fun CameraDiagnostics(
             trailing = { CameraStatusPill(operation.status, strings, colors) }) {
             if (selection != null) {
                 val frameAspect = if (!direct && state.avmRenderer == "TS") state.displayGeometry.aspect
-                    else diagnosticCameraFrameAspect(direct, state.displayGeometry, state.avmOrientation)
+                    else if (direct) panoramaAspect(selection)
+                    else diagnosticCameraFrameAspect(false, state.displayGeometry, state.avmOrientation)
                 CameraStageFrame(strings.text("Кадр", "Frame"), frameAspect, colors, Modifier.fillMaxSize()) {
                     cameraHost(CameraHostSlot(if (direct) CameraHostKind.Direct else CameraHostKind.Avm,
                         sourceIndex = if (direct) selection else null,

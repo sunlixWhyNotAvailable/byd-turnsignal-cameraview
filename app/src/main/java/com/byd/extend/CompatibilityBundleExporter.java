@@ -70,7 +70,7 @@ final class CompatibilityBundleExporter {
                     + "getprop ro.product.model; getprop ro.product.name"
     };
     private static final String CAMERA_COMMAND =
-            "getprop vehicle.config.cam_sort; getprop vehicle.config.camInfo.avm; "
+            "getprop vehicle.config.cam_sort; getprop vendor.vehicle.config.cam_sort; getprop vehicle.config.camInfo.avm; "
                     + "getprop vendor.vehicle.config.camInfo.avm; "
                     + "getprop persist.vendor.camera.autostudy.avm; "
                     + "getprop persist.vendor.camera.pano; getprop vendor.camera.config";

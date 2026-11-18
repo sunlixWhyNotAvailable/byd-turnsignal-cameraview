@@ -215,6 +215,13 @@ public final class CameraShellMain {
                 return super.onTransact(code, data, reply, flags);
             try {
                 data.enforceInterface(CameraShellProtocol.DESCRIPTOR);
+                if (code == CameraShellProtocol.TX_PANORAMA_GEOMETRY) {
+                    long[] sizes = new long[5];
+                    for (int i = 0; i < sizes.length; i++) sizes[i] = data.readLong();
+                    PanoramaViewSizes.replace(sizes);
+                    reply.writeNoException();
+                    return true;
+                }
                 if (code == CameraShellProtocol.TX_CONFIGURE_LOGGING) {
                     int enabled = data.readInt();
                     if (enabled != 0 && enabled != 1) throw new IllegalArgumentException("invalid logging flag");
