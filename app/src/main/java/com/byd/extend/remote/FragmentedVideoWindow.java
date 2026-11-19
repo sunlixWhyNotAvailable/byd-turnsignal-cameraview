@@ -41,6 +41,9 @@ public final class FragmentedVideoWindow extends OutputStream {
     public String getStreamId() { return streamId; }
     synchronized long selectionRevision() { return selectionRevision; }
     public String getPlaylistPath() { return "/media/" + streamId + "/live.m3u8"; }
+    static boolean isPlaylistResource(String path) {
+        return path.equals("/live.m3u8") || path.matches("/live-[0-9]{1,18}\\.m3u8");
+    }
     public String resourcePath(String path) {
         String prefix = "/media/" + streamId;
         return path.startsWith(prefix + "/") ? path.substring(prefix.length()) : null;
@@ -57,7 +60,10 @@ public final class FragmentedVideoWindow extends OutputStream {
     }
 
     public synchronized void keepSelection(long revision) {
-        if (revision >= selectionRevision) selectionRevision = revision;
+        if (revision <= selectionRevision) return;
+        selectionRevision = revision;
+        if (!segments.isEmpty())
+            selectionAfterUs = Math.max(selectionAfterUs, segments.getLast().firstSampleUs);
     }
 
     public synchronized long selectionSegment(long revision) {

@@ -4,7 +4,7 @@ import org.json.JSONObject;
 
 /** Only bounded browser codes, never messages, media URLs or credentials. */
 public final class ViewerStopReason {
-    public static final int WEB_REVISION = 18;
+    public static final int WEB_REVISION = 19;
     public static final String REVISION_HEADER = "X-Byd-Viewer-Revision";
     private ViewerStopReason() {}
 
@@ -85,7 +85,7 @@ public final class ViewerStopReason {
                 generation = currentPlaylist == null ? "none" : playlist.equals(currentPlaylist) ? "current" : "stale";
             } else generation = "invalid";
         }
-        String kind = resource.equals("/live.m3u8") ? "playlist"
+        String kind = FragmentedVideoWindow.isPlaylistResource(resource) ? "playlist"
                 : resource.equals("/init.mp4") ? "init"
                 : resource.matches("/segment/[0-9]{1,19}\\.m4s") ? "segment" : "other";
         if (generation.equals("unknown") && !kind.equals("other")) generation = "legacy";

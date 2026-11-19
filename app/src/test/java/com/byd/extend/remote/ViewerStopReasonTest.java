@@ -67,6 +67,8 @@ public class ViewerStopReasonTest {
                 ViewerStopReason.mediaRequest("/live.m3u8", playlist, null));
         assertEquals("resource=playlist generation=current clientRevision=2" + serverRevision,
                 ViewerStopReason.mediaRequest(playlist, playlist, "2"));
+        assertEquals("resource=playlist generation=current clientRevision=2" + serverRevision,
+                ViewerStopReason.mediaRequest(playlist.replace("live.m3u8", "live-23.m3u8"), playlist, "2"));
         assertEquals("resource=playlist generation=stale clientRevision=1" + serverRevision,
                 ViewerStopReason.mediaRequest(retired.getPlaylistPath(), playlist, "1"));
         assertEquals("resource=init generation=current clientRevision=2" + serverRevision,

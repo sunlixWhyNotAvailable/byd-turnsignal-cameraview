@@ -99,10 +99,16 @@ public class Media3HlsPlaybackTest {
                     "-allowed_extensions", "ALL", "-show_entries", "stream=nb_read_frames", "-of", "json",
                     dir.resolve("selected.m3u8").toString())).getJSONArray("streams").getJSONObject(0);
             assertEquals(20, result.getInt("nb_read_frames"));
-            window.keepSelection(8); // Archive never makes the previous layout's fragments valid again.
-            assertEquals(2, window.selectionSegment(8));
-            assertEquals(selectionTimeMs, window.selectionProgramTimeMs(8));
+            window.keepSelection(8);
+            assertEquals(3, window.selectionSegment(8));
+            assertEquals(selectionTimeMs + 1000, window.selectionProgramTimeMs(8));
+            String resumed = window.playlist(window.selectionSegment(8));
+            assertTrue(resumed.contains("#EXT-X-MEDIA-SEQUENCE:3\n"));
+            assertFalse(resumed.contains("segment/2.m4s"));
             assertEquals(selectionTimeMs + 1000, window.mirrorProgramTimeMs(1));
+            window.select(9, Long.MAX_VALUE); // No frame from the new layout is ready yet.
+            window.keepSelection(10);
+            assertEquals(-1, window.selectionSegment(10));
             window.clear();
             assertEquals(-1, window.selectionSegment(8));
             assertEquals(-1, window.selectionProgramTimeMs(8));

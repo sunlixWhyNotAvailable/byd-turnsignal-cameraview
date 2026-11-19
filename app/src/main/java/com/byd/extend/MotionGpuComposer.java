@@ -848,18 +848,19 @@ final class MotionGpuComposer implements AutoCloseable {
     }
 
     private void drawRemoteLiveChannels(long nowNs) {
+        long timeoutNs = TimeUnit.MILLISECONDS.toNanos(STARTUP_INPUT_TIMEOUT_MS);
         for (int channel = 0; channel < seen.length; channel++) {
             drawn[channel] = false;
+            RemoteCameraLiveLayout.Rect bounds = RemoteCameraLiveLayout.channelBounds(
+                    liveView, allowedInteriorMask, channel, width, height);
             boolean wasStale = stale[channel];
-            stale[channel] = seen[channel] && !progress[channel].fresh(nowNs,
-                    TimeUnit.MILLISECONDS.toNanos(STARTUP_INPUT_TIMEOUT_MS));
+            stale[channel] = progress[channel].stalledWhileVisible(bounds != null, nowNs, timeoutNs);
+            if (bounds == null) continue;
             if (wasStale != stale[channel] && seen[channel])
                 logDiagnostic(stale[channel] ? "input_stalled" : "input_resumed",
                         "channel=" + directionName(channel) + " " + progress[channel].snapshot(nowNs));
-            RemoteCameraLiveLayout.Rect bounds = RemoteCameraLiveLayout.channelBounds(
-                    liveView, allowedInteriorMask, channel, width, height);
-            if (bounds == null) continue;
-            if (seen[channel] && !stale[channel]) {
+            boolean expired = seen[channel] && !progress[channel].fresh(nowNs, timeoutNs);
+            if (seen[channel] && !expired) {
                 int sourceWidth = channel < 4 ? 1920 : interiorWidths[channel - 4];
                 int sourceHeight = channel < 4 ? 1300 : interiorHeights[channel - 4];
                 RemoteCameraLiveLayout.Rect fitted = RemoteCameraLiveLayout.fit(
@@ -870,7 +871,7 @@ final class MotionGpuComposer implements AutoCloseable {
                     drawn[channel] = true;
                 }
             } else {
-                drawPlaceholder(channel, bounds, stale[channel] || unavailable[channel] || startupMissingReported);
+                drawPlaceholder(channel, bounds, expired || unavailable[channel] || startupMissingReported);
             }
         }
     }
@@ -880,7 +881,7 @@ final class MotionGpuComposer implements AutoCloseable {
         lastProgressLogNs = nowNs;
         StringBuilder detail = new StringBuilder("view=").append(liveView);
         for (int channel = 0; channel < seen.length; channel++) {
-            if (!seen[channel] && !channelExpected(channel)) continue;
+            if (!channelExpected(channel)) continue;
             detail.append(" [channel=").append(directionName(channel))
                     .append(" seen=").append(seen[channel]).append(" stale=").append(stale[channel])
                     .append(" ").append(progress[channel].snapshot(nowNs)).append(']');

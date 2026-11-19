@@ -1530,7 +1530,7 @@ public final class MotionDetectorShellMain {
             clearRemoteViewLeases();
             if (config.motionEnabled()) {
                 try {
-                    if (eligible) setEligibleOnControl(id, false);
+                    if (eligible) setIneligibleOnControl(id, "low_charge");
                     else if (warning) finishWarning(id, false);
                     if (recorder != null && recorder.isRecording() && !recordingTailPending())
                         beginRecordingTail(id);
@@ -2414,7 +2414,7 @@ public final class MotionDetectorShellMain {
                 if (checkLive(check)) startCheckFrames(check);
                 return;
             }
-            else if (sessionRuntime.armed()) setEligibleOnControl(id, true);
+            else if (sessionRuntime.armed()) setEligibleOnControl(id);
             else if (!sessionRuntime.arming()) holdCpu(false);
             updateCameraDemand();
         } catch (Throwable error) {
@@ -2438,53 +2438,55 @@ public final class MotionDetectorShellMain {
         return value / 1_000_000.0;
     }
 
-    private int setEligibleOnControl(String id, boolean next) throws Exception {
+    private void setIneligibleOnControl(String id, String reason) throws Exception {
         requireSession(id);
-        if (next && cameraChargeState.isBlocked()) {
+        if (!prepared) throw new IllegalStateException("detector is not prepared");
+        if (!eligible && !readerAttachPending) return;
+        policy.setEligible(false, SystemClock.elapsedRealtime());
+        eligible = false;
+        control.removeCallbacks(firstInferenceTimeout);
+        screen.setEligible(id, false);
+        if (warning) finishWarning(id, false);
+        if (recorder != null && recorder.isRecording()) {
+            beginRecordingTail(id);
+        } else {
+            boolean recordingStopped = stopRecording(reason, false);
+            boolean readerDetached = composer == null && detachAndCloseReader(false);
+            state = recordingStopped && readerDetached ? "prepared" : "recording_detach_pending";
+            // Completion owns errors and resource disposal; pending is not an apply failure.
+        }
+        sendStatus(id, state, reason);
+        updateCameraDemand();
+    }
+
+    private void setEligibleOnControl(String id) throws Exception {
+        requireSession(id);
+        if (cameraChargeState.isBlocked()) {
             state = "charge_blocked";
             sendStatus(id, state, "fresh charge readings have not cleared every confirmed low cause");
-            return 1;
+            return;
         }
-        if (!config.motionEnabled() && next)
+        if (!config.motionEnabled())
             throw new IllegalStateException("Motion eligibility is disabled for remote-only configuration");
         if (!prepared) throw new IllegalStateException("detector is not prepared");
-        if (eligible == next && !(readerAttachPending && !next)) return 1;
-        if (!next) {
-            policy.setEligible(false, SystemClock.elapsedRealtime());
-            eligible = false;
-            control.removeCallbacks(firstInferenceTimeout);
-            screen.setEligible(id, false);
-            if (warning) finishWarning(id, false);
-            if (recorder != null && recorder.isRecording()) {
-                beginRecordingTail(id);
-            } else {
-                boolean recordingStopped = stopRecording("eligibility_ended", false);
-                boolean readerDetached = composer == null && detachAndCloseReader(false);
-                state = recordingStopped && readerDetached ? "prepared" : "recording_detach_pending";
-                // Completion owns errors and resource disposal; pending is not an apply failure.
-            }
-            sendStatus(id, state, "fresh Motion telemetry no longer meets the configured activation mode");
-            updateCameraDemand();
-            return 1;
-        }
+        if (eligible) return;
         cameraPreparation.start(id);
         if (!cameraPreparation.ready(id)) {
             if (!"camera_preparing".equals(state)) {
                 state = "camera_preparing";
                 sendStatus(id, state, "waiting for IDC online and AVM stream readiness");
             }
-            return 1;
+            return;
         }
-        if (readerAttachPending) return 1;
+        if (readerAttachPending) return;
         if (cameraRecovering) {
-            if (!stopRecording("camera_recovery", false) || !detachAndCloseReader(false)) return 1;
+            if (!stopRecording("camera_recovery", false) || !detachAndCloseReader(false)) return;
         }
         if (attached && reader != null && surface != null) {
             activateEligibleReader(id);
-            return 1;
+            return;
         }
         attachReader(id, null);
-        return 1;
     }
 
     private void activateEligibleReader(String id) {
@@ -3730,7 +3732,7 @@ public final class MotionDetectorShellMain {
         if (!sameSession(id) || shuttingDown || teardownPending || sessionRuntime.suspended()) return;
         try {
             if (change == MotionSessionRuntime.Change.EPOCH_CHANGED) {
-                if (eligible) setEligibleOnControl(id, false);
+                if (eligible) setIneligibleOnControl(id, "telemetry_epoch_changed");
                 eligible = false;
                 control.removeCallbacks(armCheck);
                 sendStatus(id, "telemetry_epoch_changed", "old Power/Lock baselines discarded");
@@ -3745,13 +3747,16 @@ public final class MotionDetectorShellMain {
             if (change == MotionSessionRuntime.Change.ARMED) {
                 holdCpu(true);
                 sendStatus(id, "armed", "2.5-second shell telemetry warm-up completed");
-                if (prepared) setEligibleOnControl(id, true);
-            } else if (change == MotionSessionRuntime.Change.DISARMED) {
+                if (prepared) setEligibleOnControl(id);
+            } else if (change == MotionSessionRuntime.Change.DISARMED
+                    || change == MotionSessionRuntime.Change.SETTINGS_DISABLED) {
+                String reason = change == MotionSessionRuntime.Change.SETTINGS_DISABLED
+                        ? "motion_settings_disabled" : "power_lock_ineligible";
                 control.removeCallbacks(armCheck);
-                if (eligible) setEligibleOnControl(id, false);
+                if (eligible) setIneligibleOnControl(id, reason);
                 eligible = false;
                 if (recorder == null || !recorder.isRecording()) holdCpu(false);
-                sendStatus(id, "disarmed", "Power/Lock telemetry no longer meets Motion mode");
+                sendStatus(id, "disarmed", reason);
             }
             updateCameraDemand();
         } catch (Throwable error) {
@@ -3790,7 +3795,7 @@ public final class MotionDetectorShellMain {
             // Never continue OFF-state requests on unknown/ON power; obtain a fresh shared baseline.
             sessionRuntime.invalidateTelemetry();
             control.removeCallbacks(armCheck);
-            try { if (eligible) setEligibleOnControl(id, false); }
+            try { if (eligible) setIneligibleOnControl(id, "camera_power_not_off"); }
             catch (Throwable failure) { fail(id, "camera_power_lost", failure); return; }
             cameraPreparation.stop();
             if (!warning && (recorder == null || !recorder.isRecording())) holdCpu(false);
@@ -3800,7 +3805,7 @@ public final class MotionDetectorShellMain {
         // A ready flag gates opening. A later flag loss alone is not proof of lost frames.
         if (!cameraChargeState.isBlocked() && prepared && sessionRuntime.armed()
                 && !eligible && cameraPreparation.ready(id)) {
-            try { setEligibleOnControl(id, true); }
+            try { setEligibleOnControl(id); }
             catch (Throwable failure) { fail(id, "camera_prepare_attach", failure); }
         }
     }
@@ -3942,7 +3947,7 @@ public final class MotionDetectorShellMain {
         if (!recordingTailActive) {
             if (!sourceReady || readerDetachPending || composer == null || recorder == null
                     || !recorder.isBuffering() || !activeRecording) return decision;
-            if (eligible) setEligibleOnControl(id, false);
+            if (eligible) setIneligibleOnControl(id, "camera_wake_recovery");
             else beginRecordingTail(id);
         }
 
@@ -4566,7 +4571,7 @@ public final class MotionDetectorShellMain {
                             reconcileRecordingTailState(id, "recording post-roll completed and reader detached");
                         else if (sessionRuntime.armed() && !eligible && prepared
                                 && !cameraChargeState.isBlocked()) {
-                            try { setEligibleOnControl(id, true); }
+                            try { setEligibleOnControl(id); }
                             catch (Throwable error) { fail(id, "camera_reattach", error); }
                         } else if (!eligible && "recording_detach_pending".equals(state)) {
                             state = "prepared";

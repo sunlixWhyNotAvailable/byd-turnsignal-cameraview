@@ -1,5 +1,5 @@
 (() => {
-  const WEB_REVISION = 18;
+  const WEB_REVISION = 19;
   const REVISION_HEADER = 'X-Byd-Viewer-Revision';
   const app = document.getElementById('app');
   // Keep the video on page composition only for desktop Firefox; mobile keeps its existing path.
@@ -852,7 +852,10 @@
     const archive = document.getElementById('archive-panel');
     if (!live || !archive) return;
     if (state.replaced || ['low_battery', 'error', 'ended'].includes(state.status)) stopLiveMedia();
-    if (state.mode === 'archive') suspendLiveMedia();
+    if (state.mode === 'archive') {
+      if (livePlayer || pendingLivePlayer) stopLiveMedia();
+      state.localFirstFrame = false;
+    }
     if (!cabinVisible()) clearMirrorWait();
     live.hidden = state.mode === 'archive';
     archive.hidden = state.mode !== 'archive';
@@ -1332,7 +1335,7 @@
     const video = player.video;
     const displayed = (mediaTime) => {
       if (state.mirrorWait !== wait) return true;
-      if (!cabinVisible() || livePlayer !== player || player.suspended) { clearMirrorWait(); return true; }
+      if (!cabinVisible() || livePlayer !== player) { clearMirrorWait(); return true; }
       if (!video.paused && video.readyState >= 2 && presentedProgramTime(player, mediaTime) >= target) {
         clearMirrorWait();
         return true;
@@ -1348,27 +1351,6 @@
       wait.listener = () => displayed(video.currentTime);
       video.addEventListener('timeupdate', wait.listener);
     }
-  }
-
-  function suspendLiveMedia() {
-    disposeLivePlayer(pendingLivePlayer); pendingLivePlayer = null;
-    const player = livePlayer;
-    if (!player || player.suspended) return;
-    player.suspended = true;
-    clearSelectionWatcher(player);
-    player.video.pause();
-    if (player.hls) player.hls.stopLoad();
-    else { player.video.removeAttribute('src'); player.video.load(); }
-  }
-
-  function resumeLiveMedia(player) {
-    if (!player.suspended) return;
-    player.suspended = false;
-    if (player.hls) {
-      // Rejoin the current playlist instead of resuming an expired pre-archive position.
-      player.hls.loadSource(state.livePlaylist);
-    } else player.video.src = state.livePlaylist;
-    player.video.play().catch((error) => player.fail(error));
   }
 
   function presentedFrame(video, valid, onFrame) {
@@ -1470,7 +1452,7 @@
     const video = player.video;
     const valid = () => livePlayer === player && player.frameToken === token &&
       revision === state.liveSelectionRevision && state.mode === 'live' && state.wantsLive &&
-      state.authenticated && !state.replaced && !player.suspended && !state.selectionFailed;
+      state.authenticated && !state.replaced && !state.selectionFailed;
     if (cutover && provider === 'tailscale') {
       const seekWhenBuffered = () => {
         if (!valid()) { clearSelectionCutover(player); return; }
@@ -1533,7 +1515,6 @@
     const stream = state.liveStreamId;
     const view = state.view;
     if (!force && livePlayer?.stream === stream) {
-      resumeLiveMedia(livePlayer);
       if (livePlayer.revision !== revision) {
         livePlayer.revision = revision;
         livePlayer.view = view;
@@ -1558,7 +1539,7 @@
     pendingLivePlayer = player;
     stage.appendChild(video);
     const current = () => generation === mediaGeneration && video.isConnected && state.authenticated &&
-      !state.replaced && !player.suspended && state.mode === 'live'
+      !state.replaced && state.mode === 'live'
       && (pendingLivePlayer === player || livePlayer === player);
     let lastFragment = null, lastBuffered = null, recovery = null, hasPlayed = false, stallStarted = null, lastStallMs;
     let lastProgressSnapshot = -Infinity;
@@ -1650,8 +1631,7 @@
       video.id = 'live-video';
       watchLiveSelection(player);
     }, { once: true });
-    // Keep the same reader and full-resolution server layout through every camera selection.
-    const playlist = state.livePlaylist;
+    const playlist = `/media/${stream}/live-${state.selectionSegment}.m3u8`;
     try {
       if (video.canPlayType('application/vnd.apple.mpegurl') && typeof video.getStartDate === 'function') {
         let recoveryPending = false, nativeTarget = null;

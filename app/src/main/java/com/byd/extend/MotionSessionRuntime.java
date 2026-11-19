@@ -4,7 +4,7 @@ package com.byd.extend;
 final class MotionSessionRuntime {
     static final long ARM_DELAY_MS = MotionDetectorProtocol.WARMUP_MS;
 
-    enum Change { NONE, ARMING, ARMED, DISARMED, EPOCH_CHANGED }
+    enum Change { NONE, ARMING, ARMED, DISARMED, SETTINGS_DISABLED, EPOCH_CHANGED }
 
     private final MotionTelemetryState telemetry = new MotionTelemetryState();
     private MotionConfig config;
@@ -73,7 +73,7 @@ final class MotionSessionRuntime {
             if (armed || armDeadlineMs != 0L) {
                 armed = false;
                 armDeadlineMs = 0L;
-                return Change.DISARMED;
+                return config != null && !config.motionEnabled() ? Change.SETTINGS_DISABLED : Change.DISARMED;
             }
             return Change.NONE;
         }

@@ -41,7 +41,7 @@ public class MotionSessionRuntimeTest {
         assertEquals(MotionSessionRuntime.Change.ARMED, runtime.advance(3_500));
         long recordingRevision = runtime.recordingRevision();
 
-        assertEquals(MotionSessionRuntime.Change.DISARMED,
+        assertEquals(MotionSessionRuntime.Change.SETTINGS_DISABLED,
                 runtime.updateInPlaceConfig(MotionConfig.parse("{\"remoteViewingEnabled\":true,\"lock\":1}"), 4_000));
         assertFalse(runtime.armed());
         assertTrue(runtime.recordingRevision() > recordingRevision);

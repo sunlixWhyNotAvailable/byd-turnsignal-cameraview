@@ -571,8 +571,7 @@ public final class CameraViewerServer implements AutoCloseable {
         String mediaPath = window == null ? null : window.resourcePath(request.path);
         if (mediaPath != null) {
             reply.trace.revision = window.selectionRevision();
-            if ((mediaPath.equals("/live.m3u8") || mediaPath.matches("/live-[0-9]{1,18}\\.m3u8"))
-                    && isRead(request.method)) {
+            if (FragmentedVideoWindow.isPlaylistResource(mediaPath) && isRead(request.method)) {
                 long from = mediaPath.equals("/live.m3u8") ? 0
                         : Long.parseLong(mediaPath.substring(6, mediaPath.length() - 5));
                 String playlist = window.playlist(from);

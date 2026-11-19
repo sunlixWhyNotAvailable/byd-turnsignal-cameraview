@@ -22,6 +22,20 @@ public class RemoteCameraFrameProgressTest {
         assertTrue(progress.fresh(13, 10));
     }
 
+    @Test public void hiddenTimeDoesNotCountTowardsAVisibleStall() {
+        RemoteCameraFrameProgress input = new RemoteCameraFrameProgress();
+        Object camera = new Object();
+        input.received(camera, 1, 100, 1);
+        assertFalse(input.stalledWhileVisible(true, 1, 10));
+        assertFalse(input.stalledWhileVisible(false, 25, 10));
+        assertFalse(input.fresh(30, 10));
+        assertFalse(input.stalledWhileVisible(true, 30, 10));
+        assertFalse(input.stalledWhileVisible(true, 39, 10));
+        assertTrue(input.stalledWhileVisible(true, 40, 10));
+        input.received(camera, 41, 101, 41);
+        assertFalse(input.stalledWhileVisible(true, 41, 10));
+    }
+
     @Test public void delayedDeliveryRemainsStaleAndSourcesStayIndependent() {
         RemoteCameraFrameProgress exterior = new RemoteCameraFrameProgress();
         RemoteCameraFrameProgress interior = new RemoteCameraFrameProgress();

@@ -6,6 +6,7 @@ final class RemoteCameraFrameProgress {
     private long lastOfferNs = -1, lastReceiveNs = -1, freshNs = -1;
     private long acquiredNs, producerNs;
     private Object source;
+    private long visibleSinceNs = -1;
 
     synchronized void offered(long nowNs) { offered++; lastOfferNs = nowNs; }
 
@@ -24,6 +25,15 @@ final class RemoteCameraFrameProgress {
 
     synchronized boolean fresh(long nowNs, long timeoutNs) {
         return freshNs >= 0 && nowNs >= freshNs && nowNs - freshNs < timeoutNs;
+    }
+
+    synchronized boolean stalledWhileVisible(boolean visible, long nowNs, long timeoutNs) {
+        if (!visible) {
+            visibleSinceNs = -1;
+            return false;
+        }
+        if (visibleSinceNs < 0) visibleSinceNs = nowNs;
+        return freshNs >= 0 && nowNs - Math.max(visibleSinceNs, freshNs) >= timeoutNs;
     }
 
     synchronized void composed() {
