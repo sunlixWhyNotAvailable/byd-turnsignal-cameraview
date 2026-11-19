@@ -229,6 +229,16 @@ public final class StockAvmShellMain {
                                 reply.writeString(errorReference);
                                 return true;
                             }
+                            for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+                                if (cause instanceof StockAvmPreview.StageException
+                                        && "select_renderer".equals(((StockAvmPreview.StageException) cause).stage)) {
+                                    reply.writeNoException();
+                                    reply.writeInt(StockAvmShellProtocol.OPEN_RESULT_RENDERER_CONFIG);
+                                    reply.writeString("select_renderer;uid=" + Process.myUid() + ";pid=" + Process.myPid()
+                                            + ";request_id=" + requestId + ";attempt=" + attempt + ";" + summary(cause));
+                                    return true;
+                                }
+                            }
                             throw error;
                         }
                     } catch (Throwable error) {

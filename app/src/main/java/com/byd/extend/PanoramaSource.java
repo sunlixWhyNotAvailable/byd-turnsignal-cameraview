@@ -23,6 +23,15 @@ final class PanoramaSource {
         this.basis = basis;
     }
 
+    static int directionalWidth(String tag, int width, int height) {
+        if (HIGH.equals(tag) && (width <= 0 || width == 7680) && (height <= 0 || height == 1300)) return 1920;
+        return lowStrip(tag, width, height) ? width / 4 : 0;
+    }
+
+    static boolean lowStrip(String tag, int width, int height) {
+        return LOW.equals(tag) && width == 5120 && height == 960;
+    }
+
     boolean shared() { return !apa(tag); }
 
     private static boolean apa(String tag) {

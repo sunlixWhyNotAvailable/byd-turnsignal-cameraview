@@ -17,7 +17,7 @@ public final class MotionDetectorProtocol {
     static final String CONFIG_PATH = STATE_ROOT + "/config.json";
     static final String ACTION_SHOW_WARNING = "com.byd.extend.action.SHOW_MOTION_WARNING";
     static final String EXTRA_SESSION = "motion_session_id";
-    static final int VERSION = 23;
+    static final int VERSION = 24;
     static final int CONFIG_PENDING = 0;
     static final int CONFIG_APPLIED = 1;
     static final int CONFIG_MODE_ONLY = 2;
@@ -100,11 +100,7 @@ public final class MotionDetectorProtocol {
     static final int CAMERA_BIND_WORKER = 20;
     static final int CAMERA_UNBIND_WORKER = 21;
     static final int CAMERA_SOURCE_FRAME = 28;
-    static final int SURFACE_INDEX = 4123;
-
-    static final int INPUT_WIDTH = 3840;
-    static final int INPUT_HEIGHT = 2600;
-    static final int INPUT_BYTES = INPUT_WIDTH * INPUT_HEIGHT * 3 / 2;
+    static final int CAMERA_LAYOUT = 34;
     static final int PREVIEW_WIDTH = 1920;
     static final int PREVIEW_HEIGHT = 1080;
     static final long WARMUP_MS = 2_500L;

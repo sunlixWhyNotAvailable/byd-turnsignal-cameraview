@@ -106,6 +106,7 @@ final class MotionGpuComposer implements AutoCloseable {
     private boolean closeCallbackDelivered;
     private boolean startupMissingReported;
     private boolean firstCompositionLogged;
+    private MotionInputLayout sharedLayout;
     private final boolean[] firstInputLogged = new boolean[6];
     private final boolean[] firstFrameLogged = new boolean[6];
     private long lastFrameMs;
@@ -222,12 +223,13 @@ final class MotionGpuComposer implements AutoCloseable {
         }
     }
 
-    boolean offerComposition(CameraFramePump pump, int slot) {
+    boolean offerComposition(CameraFramePump pump, int slot, MotionInputLayout layout) {
         synchronized (lifecycleLock) {
             if (closed) return false;
             incoming[0][slot] = pump;
             boolean posted = handler.post(() -> {
                 try {
+                    sharedLayout = layout;
                     receive(0, pump, slot);
                     if (closed) return;
                     for (int direction = 0; direction < 4; direction++) {
@@ -235,6 +237,7 @@ final class MotionGpuComposer implements AutoCloseable {
                         android.opengl.Matrix.setIdentityM(transforms[direction], 0);
                         transforms[direction][0] = .5f;
                         transforms[direction][5] = .5f;
+                        // The negotiated OEM index puts front, rear, left and right into this order.
                         transforms[direction][12] = (direction % 2) * .5f;
                         transforms[direction][13] = direction < 2 ? .5f : 0f;
                         seen[direction] = true;
@@ -888,11 +891,13 @@ final class MotionGpuComposer implements AutoCloseable {
     private void drawCamera(int direction, int left, int top, int drawWidth, int drawHeight,
             boolean exterior) {
         CameraFramePump source = pumps[direction];
-        if (exterior && source != null && source.sourceWidth > 0 && source.sourceHeight > 0
-                && (long) source.sourceWidth * 1300 != (long) source.sourceHeight * 1920) {
-            double fit = Math.min((double) drawWidth / source.sourceWidth, (double) drawHeight / source.sourceHeight);
-            int fittedWidth = Math.max(1, (int) Math.round(source.sourceWidth * fit));
-            int fittedHeight = Math.max(1, (int) Math.round(source.sourceHeight * fit));
+        int sourceWidth = sharedLayout != null ? sharedLayout.width / 2 : source == null ? 0 : source.sourceWidth;
+        int sourceHeight = sharedLayout != null ? sharedLayout.height / 2 : source == null ? 0 : source.sourceHeight;
+        if (exterior && sourceWidth > 0 && sourceHeight > 0
+                && (long) sourceWidth * 1300 != (long) sourceHeight * 1920) {
+            double fit = Math.min((double) drawWidth / sourceWidth, (double) drawHeight / sourceHeight);
+            int fittedWidth = Math.max(1, (int) Math.round(sourceWidth * fit));
+            int fittedHeight = Math.max(1, (int) Math.round(sourceHeight * fit));
             left += (drawWidth - fittedWidth) / 2;
             top += (drawHeight - fittedHeight) / 2;
             drawWidth = fittedWidth;

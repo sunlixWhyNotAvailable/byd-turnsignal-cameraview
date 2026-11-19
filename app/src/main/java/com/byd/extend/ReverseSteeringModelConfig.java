@@ -174,7 +174,7 @@ final class ReverseSteeringModelConfig {
                 + "/configs/vehicle_param.yaml";
     }
 
-    private static RendererMarker readRendererMarkerFromApp() {
+    static RendererMarker readRendererMarkerFromApp() {
         try (InputStream input = Files.newInputStream(Paths.get(OEM_RENDERER_FILE))) {
             return new RendererMarker("ok", readUtf8(input, 4096,
                     "OEM renderer marker is too large"), OEM_RENDERER_FILE, "");

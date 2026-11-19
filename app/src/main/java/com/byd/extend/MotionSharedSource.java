@@ -9,13 +9,16 @@ import java.util.function.Consumer;
 
 /** One OEM YUV source: original planes for detection, owned GPU snapshots for recording. */
 final class MotionSharedSource {
+    final MotionInputLayout layout;
+    boolean firstPackedFrame;
     private EGLDisplay display = EGL14.EGL_NO_DISPLAY;
     private EGLContext root = EGL14.EGL_NO_CONTEXT;
     private CameraFramePump pump;
     private volatile MotionGpuComposer composer;
     private long windowStart, acquiredFrames, copiedFrames;
 
-    MotionSharedSource(Consumer<Throwable> errors) throws Exception {
+    MotionSharedSource(MotionInputLayout layout, Consumer<Throwable> errors) throws Exception {
+        this.layout = layout;
         try {
             display = CameraEglDisplay.acquire();
             int[] count = new int[1];
@@ -29,12 +32,12 @@ final class MotionSharedSource {
             root = EGL14.eglCreateContext(display, configs[0], EGL14.EGL_NO_CONTEXT,
                     new int[]{EGL14.EGL_CONTEXT_CLIENT_VERSION,3,EGL14.EGL_NONE},0);
             require(root != EGL14.EGL_NO_CONTEXT, "Motion EGL context");
-            pump = new CameraFramePump(display, configs[0], root, 3, 4123, new CameraFramePump.Listener() {
+            pump = new CameraFramePump(display, configs[0], root, 3, layout.index, layout.width, layout.height, new CameraFramePump.Listener() {
                 @Override public void available() {
                     MotionGpuComposer target = composer;
                     int slot = pump.mailbox.acquire();
                     if (slot < 0) return;
-                    if (target == null || !target.offerComposition(pump, slot)) pump.releaseRead(slot);
+                    if (target == null || !target.offerComposition(pump, slot, layout)) pump.releaseRead(slot);
                 }
                 @Override public void failed(Throwable error) { errors.accept(error); }
                 @Override public void acquired(CameraFramePump.Acquisition sample) { }

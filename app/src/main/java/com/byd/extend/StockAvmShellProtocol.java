@@ -13,9 +13,14 @@ final class StockAvmShellProtocol {
     static final String CANCELLATION_DESCRIPTOR = "com.byd.extend.IStockAvmCancellation";
     static final String LOCK_PATH = "/data/local/tmp/bydextend_avm.lock";
     static final String LOG_PATH = "/data/local/tmp/bydextend_avm.log";
-    static final int VERSION = 11;
+    static final int VERSION = 12;
     static final int OPEN_RESULT_OK = 0;
     static final int OPEN_RESULT_BYD_CONFIG_EACCES = 1;
+    static final int OPEN_RESULT_RENDERER_CONFIG = 2;
+
+    static final class RendererConfigurationException extends Exception {
+        RendererConfigurationException(String diagnostic) { super(diagnostic); }
+    }
 
     static final int TX_PING = IBinder.FIRST_CALL_TRANSACTION;
     static final int TX_REGISTER_CALLBACK = IBinder.FIRST_CALL_TRANSACTION + 1;

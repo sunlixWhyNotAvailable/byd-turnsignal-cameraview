@@ -93,6 +93,7 @@ final class StockAvmPreview {
     private final BiConsumer<String, String> stageSink;
     private Object panoApi;
     private BydStockAvm byd;
+    private PiStockAvm pi;
     private Surface surface;
     private Surface inputSurface;
     private int viewpoint = -1;
@@ -157,13 +158,14 @@ final class StockAvmPreview {
             Config config = new Config(panoramaState, modelValue, panoWidth, panoHeight,
                     carSeries, carType, subCarType);
             String[] bydAssets = stockContext.getAssets().list("resource_byd/" + carType);
-            if (bydAssets != null && bydAssets.length > 0) {
+            String[] piAssets = stockContext.getAssets().list("resource_pi/" + carType);
+            if ((bydAssets != null && bydAssets.length > 0) || (piAssets != null && piAssets.length > 0)) {
                 // Vehicle-identity validation must stay in the real application, not the shell.
                 try {
                     config.intrinsic = (String) invokeStatic(loader,
                             "com.byd.avc.resources.InternalParameters", "getInCamParam");
                 } catch (Exception unavailable) {
-                    stageSink.accept("config_byd_intrinsic", summary(root(unavailable)));
+                    stageSink.accept("config_avm_intrinsic", StockAvmShellProtocol.diagnostic(unavailable));
                 }
             }
             config.validate();
@@ -187,8 +189,13 @@ final class StockAvmPreview {
             requestedSurface.release();
             throw new IllegalArgumentException("Surface is invalid");
         }
-        if (surface != null && (byd != null || panoApi != null)) {
+        if (surface != null && (byd != null || pi != null || panoApi != null)) {
             try {
+                if (pi != null) {
+                    pi.setViewpoint(requestedViewpoint, horizontal);
+                    viewpoint = requestedViewpoint;
+                    return false;
+                }
                 if (byd != null) {
                     byd.setViewpoint(requestedViewpoint, horizontal);
                     viewpoint = requestedViewpoint;
@@ -248,11 +255,21 @@ final class StockAvmPreview {
                 // Preserve the proven whole-view TS layout without changing steering resource selection.
                 stage(currentStage, "TS;source=legacy_uked_286");
             } else {
+                ReverseSteeringModelConfig.RendererMarker marker = ReverseSteeringModelConfig.readRendererMarkerFromApp();
+                if (config.usesPiRenderer(marker)) {
+                    stage(currentStage, "PI;marker=" + marker.status + ";uid=" + android.os.Process.myUid());
+                    currentStage = "initialize_pi";
+                    pi = new PiStockAvm(stageSink);
+                    inputSurface = pi.open(stockContext, config, requestedSurface, requestedViewpoint, horizontal);
+                    surface = requestedSurface;
+                    viewpoint = requestedViewpoint;
+                    return true;
+                }
                 ReverseSteeringModelConfig.Selection selection = new ReverseSteeringModelConfig.PreparedModel(
                         stockContext, stockContext.getPackageManager().getPackageInfo(STOCK_PACKAGE, 0),
                         config.carType + "/" + config.subCarType, config.modelValue,
                         config.carType, config.subCarType)
-                        .resolveResources();
+                        .resolveResources(marker);
                 stage(currentStage, selection.renderer + ";resource=" + selection.resourceSuffix);
                 if ("BYD".equals(selection.renderer)) {
                     currentStage = "initialize_byd";
@@ -454,6 +471,13 @@ final class StockAvmPreview {
         inputSurface = null;
         viewpoint = -1;
         Throwable failure = terminate(activeApi);
+        if (pi != null) {
+            try { pi.close(); } catch (Throwable error) {
+                if (failure == null) failure = error;
+                else failure.addSuppressed(error);
+            }
+            pi = null;
+        }
         if (byd != null) {
             try { byd.close(); } catch (Throwable error) {
                 if (failure == null) failure = error;
@@ -1065,6 +1089,12 @@ final class StockAvmPreview {
             this.carType = carType;
             this.subCarType = subCarType;
             validate();
+        }
+
+        boolean usesPiRenderer(ReverseSteeringModelConfig.RendererMarker marker) {
+            if ("ok".equals(marker.status)) return "PI".equals(marker.renderer);
+            return ("missing".equals(marker.status) || "denied".equals(marker.status))
+                    && modelValue == 243 && "sa3ev".equals(carType) && "sa3ev".equals(subCarType);
         }
 
         boolean usesLegacyTsRenderer() {

@@ -899,6 +899,7 @@ final class TurnSignalController {
                                 "attempt", attempt + 1, "cancelled", isStockAvmCanceled(openState),
                                 "error", StockAvmShellProtocol.diagnostic(error));
                         if (isStockAvmCanceled(openState)
+                                || error instanceof StockAvmShellProtocol.RendererConfigurationException
                                 || error instanceof StockAvmShellProtocol.BydConfigAccessDeniedException
                                 || !shouldRetryStockAvm(transactionComplete, resetRetried, stopped)) {
                             throw error;
@@ -3715,6 +3716,8 @@ final class TurnSignalController {
                         stage, operation, path, errnoName, sourceErrorType,
                         sourceErrorMessage, errorReference);
             }
+            if (result == StockAvmShellProtocol.OPEN_RESULT_RENDERER_CONFIG)
+                throw new StockAvmShellProtocol.RendererConfigurationException(reply.readString());
             if (result != StockAvmShellProtocol.OPEN_RESULT_OK) {
                 throw new IllegalStateException("unknown stock AVM open result: " + result);
             }

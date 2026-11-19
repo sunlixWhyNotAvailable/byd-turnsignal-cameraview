@@ -93,13 +93,6 @@ final class CameraFramePump {
     private volatile boolean closed;
 
     CameraFramePump(EGLDisplay display, EGLConfig config, EGLContext sharedContext,
-                    int glVersion, int index, Listener listener) {
-        this(display, config, sharedContext, glVersion, index,
-                index == 4123 ? 3840 : 1920, index == 4123 ? 2600 : index == 0 ? 990 : 1300,
-                listener);
-    }
-
-    CameraFramePump(EGLDisplay display, EGLConfig config, EGLContext sharedContext,
                     int glVersion, int index, int sourceWidth, int sourceHeight, Listener listener) {
         this.display = display;
         this.config = config;
@@ -207,7 +200,7 @@ final class CameraFramePump {
         externalTexture = names[0];
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, externalTexture);
         configureTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES);
-        if (index == 4123) return; // Motion supplies its original CPU-readable Image.
+        if (index == 4123 || index == 3124) return; // Motion supplies its original CPU-readable Image.
         input = new SurfaceTexture(externalTexture);
         if (sourceWidth > 0) input.setDefaultBufferSize(sourceWidth, sourceHeight);
         surface = new Surface(input);

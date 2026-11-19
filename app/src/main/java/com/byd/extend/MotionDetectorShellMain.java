@@ -236,6 +236,7 @@ public final class MotionDetectorShellMain {
     private volatile byte[] nativeInput;
     private volatile ImageReader reader;
     private MotionSharedSource sharedSource;
+    private volatile MotionInputLayout inputLayout;
     private long readerSessionGeneration = -1L;
     private String readerSourceEpoch = "";
     private Surface surface;
@@ -452,7 +453,7 @@ public final class MotionDetectorShellMain {
         final IBinder.DeathRecipient death;
         final Runnable timeout;
         volatile boolean cancelled;
-        boolean ownsSession, ownsReader, ownsRecording, ownsNative, finishing, completing;
+        boolean ownsSession, ownsReader, ownsRecording, ownsNative, finishing, completing, firstInferenceLogged;
         boolean waitingForReaderDetach, waitingForRecordingDetach, waitingForNativeDelete;
         boolean waitingForSessionTeardown;
         String previousState;
@@ -2327,7 +2328,6 @@ public final class MotionDetectorShellMain {
                     setup.stage = "native_init";
                     long initStartNs = SystemClock.elapsedRealtimeNanos();
                     nativeApi = new MotionNativeLibrary();
-                    nativeInput = new byte[MotionDetectorProtocol.INPUT_BYTES];
                     logEvent("motion_native_init_begin", id, "operation_id", trace.id,
                             "model_value", setup.modelValue,
                             "mirrors_open", setup.mirrorSetting == 0,
@@ -2531,10 +2531,17 @@ public final class MotionDetectorShellMain {
         framePerformance.reset();
         frameCadence.reset();
         java.util.Arrays.fill(loggedFrameLayout, 0);
-        sharedSource = new MotionSharedSource(error ->
+        if (!cameraOperation(MotionDetectorProtocol.CAMERA_LAYOUT, id, null))
+            throw new IllegalStateException("camera owner rejected Motion layout request");
+        MotionInputLayout layout = inputLayout;
+        logEvent("motion_source_layout", id, "profile", layout.name(), "index", layout.index,
+                "width", layout.width, "height", layout.height);
+        int bytes = layout.width * layout.height * 3 / 2;
+        if (nativeInput == null || nativeInput.length != bytes) nativeInput = new byte[bytes];
+        sharedSource = new MotionSharedSource(layout, error ->
                 control.post(() -> { if (sameSession(id)) fail(id, "shared_source", error); }));
-        reader = ImageReader.newInstance(MotionDetectorProtocol.INPUT_WIDTH,
-                MotionDetectorProtocol.INPUT_HEIGHT, ImageFormat.YUV_420_888, 2);
+        reader = ImageReader.newInstance(layout.width,
+                layout.height, ImageFormat.YUV_420_888, 2);
         readerSessionGeneration = generation;
         readerSourceEpoch = expectedSourceEpoch;
         surface = reader.getSurface();
@@ -2576,7 +2583,7 @@ public final class MotionDetectorShellMain {
                     }
                     if (!result.accepted) {
                         IllegalStateException failure = new IllegalStateException(
-                                "existing camera owner refused Surface index 4123");
+                                "existing camera owner refused Surface index " + layout.index);
                         boolean closed = closeReaderLocally(ownerReader, ownerSource, surface);
                         if (check != null && check.completing) {
                             check.waitingForReaderDetach = false;
@@ -2640,11 +2647,11 @@ public final class MotionDetectorShellMain {
         Throwable closeFailure = null;
         try {
             if (frame.getFormat() != ImageFormat.YUV_420_888
-                    || frame.getWidth() != MotionDetectorProtocol.INPUT_WIDTH
-                    || frame.getHeight() != MotionDetectorProtocol.INPUT_HEIGHT)
+                    || frame.getWidth() != source.layout.width
+                    || frame.getHeight() != source.layout.height)
                 throw new IllegalStateException("composed camera frame mismatch: expected format="
-                        + ImageFormat.YUV_420_888 + " size=" + MotionDetectorProtocol.INPUT_WIDTH + "x"
-                        + MotionDetectorProtocol.INPUT_HEIGHT + " actual format=" + frame.getFormat()
+                        + ImageFormat.YUV_420_888 + " size=" + source.layout.width + "x"
+                        + source.layout.height + " actual format=" + frame.getFormat()
                         + " size=" + frame.getWidth() + "x" + frame.getHeight());
             Rect crop = frame.getCropRect();
             if (crop.left != 0 || crop.top != 0 || crop.right != frame.getWidth()
@@ -2694,6 +2701,12 @@ public final class MotionDetectorShellMain {
             if (closeFailure instanceof RuntimeException) throw (RuntimeException) closeFailure;
             if (closeFailure instanceof Error) throw (Error) closeFailure;
             throw new IllegalStateException("OEM image close failed", closeFailure);
+        }
+        if (reserved && !source.firstPackedFrame) {
+            source.firstPackedFrame = true;
+            logEvent("motion_first_yuv", id, "index", source.layout.index, "width", width, "height", height,
+                    "format", ImageFormat.YUV_420_888, "crop", "full", "y_stride", y.rowStride, "u_stride", u.rowStride,
+                    "v_stride", v.rowStride, "y_step", y.pixelStride, "u_step", u.pixelStride, "v_step", v.pixelStride);
         }
         if (reserved) enqueueNativeDetection(id, generation, ownerReader, check,
                 frameTimeNs, packStartNs, packEndNs, width, height, y, u, v, input,
@@ -2770,8 +2783,8 @@ public final class MotionDetectorShellMain {
                 int nativeState = MotionEventPolicy.ERROR_RESULT;
                 Throwable failure = null;
                 try {
-                    raw = nativeApi.detect(input, MotionDetectorProtocol.INPUT_WIDTH,
-                            MotionDetectorProtocol.INPUT_HEIGHT, frameSensitivity.nativeSensitivity);
+                    raw = nativeApi.detect(input, width,
+                            height, frameSensitivity.nativeSensitivity);
                     if (measureTimings && diagnosticRevision == DiagnosticLogPolicy.revision()
                             && DiagnosticLogPolicy.extended())
                         detectNs = SystemClock.elapsedRealtimeNanos() - startedNs;
@@ -2843,6 +2856,11 @@ public final class MotionDetectorShellMain {
             if (framePerformance.due()) flushFramePerformance();
         } else if (framePerformance.frames != 0) framePerformance.reset();
         if (check != null && check.ownsReader) {
+            if (!check.firstInferenceLogged) {
+                check.firstInferenceLogged = true;
+                logEvent("motion_checkup_first_inference", sessionId, "check_id", check.id,
+                        "raw_result", raw, "native_state", nativeState, "timestamp_ns", frameTimeNs);
+            }
             boolean done = check.frames.observe(frameTimeNs, raw);
             if (DiagnosticLogPolicy.extended())
                 logEvent("motion_checkup_frame", sessionId, "check_id", check.id,
@@ -3027,7 +3045,10 @@ public final class MotionDetectorShellMain {
             data.writeInt(operation);
             data.writeString(id);
             data.writeStrongBinder(binder);
-            if (operation == MotionDetectorProtocol.CAMERA_ATTACH) data.writeTypedObject(detector, 0);
+            if (operation == MotionDetectorProtocol.CAMERA_ATTACH) {
+                data.writeTypedObject(detector, 0);
+                data.writeLong(inputLayout.wireValue());
+            }
             if (operation == MotionDetectorProtocol.CAMERA_RECORD_ATTACH) {
                 data.writeTypedArray(recording, 0);
                 data.writeInt(requestId);
@@ -3041,6 +3062,12 @@ public final class MotionDetectorShellMain {
             }
             reply.readException();
             boolean accepted = reply.readInt() == 1;
+            if (operation == MotionDetectorProtocol.CAMERA_LAYOUT) {
+                if (!accepted || reply.dataAvail() != Long.BYTES)
+                    throw new IllegalStateException("camera runtime did not return a Motion layout");
+                inputLayout = MotionInputLayout.decode(reply.readLong());
+                return true;
+            }
             if (operation == MotionDetectorProtocol.CAMERA_BIND_WORKER) {
                 String epoch = reply.readString();
                 if (!accepted && reply.dataAvail() == 0) {
@@ -3986,7 +4013,7 @@ public final class MotionDetectorShellMain {
             recordingTailActive = false;
             recordingTailDeadlineElapsedMs = 0L;
             deliberatelyDetachedProducerReason = "";
-            sendStatus(id, "recording_buffering", "hardware encoder shares the original OEM 4123 input with detection");
+            sendStatus(id, "recording_buffering", "hardware encoder shares the negotiated OEM input with detection");
         } catch (Throwable error) {
             if (check != null) {
                 completeCheck(check, MotionCheckupClient.ERROR, "check_failed", summary(error), true);

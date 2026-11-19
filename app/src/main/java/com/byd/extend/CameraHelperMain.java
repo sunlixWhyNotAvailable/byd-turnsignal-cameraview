@@ -107,7 +107,7 @@ final class CameraHelperMain {
         private int sourceHubGeneration;
         private volatile DirectCameraSourceHub rawSourceHub;
         private PanoramaOutputProbe outputProbe;
-        private boolean legacyPanoramaSize;
+        private int defaultPanoramaWidth, defaultPanoramaHeight;
         private boolean unconfirmedOneShotOwner;
         private Surface surface;
         private int previewIndex;
@@ -680,8 +680,8 @@ final class CameraHelperMain {
                 }
                 int width = optionalInt(info, "getDefaultPreviewWidth", cameraId);
                 int height = optionalInt(info, "getDefaultPreviewHeight", cameraId);
-                legacyPanoramaSize = PanoramaSource.HIGH.equals(cameraTag) && (width <= 0 || width == 7680)
-                        && (height <= 0 || height == 1300);
+                defaultPanoramaWidth = width;
+                defaultPanoramaHeight = height;
                 emit("camera_discovery", "ok", true, "camera_id", cameraId,
                         "camera_tag", cameraTag, "camera_count", count,
                         "valid_tags", String.valueOf(tags),
@@ -1403,7 +1403,34 @@ final class CameraHelperMain {
                     ? null : new ReflectivePersistentCameraPort(camera, outputProbe);
         }
 
-        synchronized void attachMotionDetector(Surface surface) throws Exception {
+        synchronized MotionInputLayout motionInputLayout() throws Exception {
+            if (panoCameraId() < 0) throw new IllegalStateException(panoramaError());
+            if (persistentPanoProducer) return motionInputLayout(camera, true);
+            if (PanoramaSource.HIGH.equals(cameraTag) && (defaultPanoramaWidth <= 0 || defaultPanoramaHeight <= 0))
+                return MotionInputLayout.HIGH; // The opened producer rechecks the actual size before attachment.
+            return motionInputLayout(defaultPanoramaWidth, defaultPanoramaHeight, true);
+        }
+
+        private MotionInputLayout motionInputLayout(Object target, boolean report) throws Exception {
+            Class<?> type = target.getClass();
+            return motionInputLayout((int) type.getMethod("getPreviewWidth").invoke(target),
+                    (int) type.getMethod("getPreviewHeight").invoke(target), report);
+        }
+
+        private MotionInputLayout motionInputLayout(int width, int height, boolean report) throws Exception {
+            if (!PanoramaSource.lowStrip(cameraTag, width, height))
+                return MotionInputLayout.resolve(cameraTag, width, height, null, null, null);
+            Method get = Class.forName("android.os.SystemProperties").getMethod("get", String.class);
+            String study = (String) get.invoke(null, "persist.vendor.camera.autostudy.avm");
+            String cameraInfo = (String) get.invoke(null, "vehicle.config.camInfo.avm");
+            String board = (String) get.invoke(null, "ro.boot.board.type");
+            MotionInputLayout layout = MotionInputLayout.resolve(cameraTag, width, height, study, cameraInfo, board);
+            if (report) emit("motion_camera_layout", "camera_tag", cameraTag, "camera_id", cameraId,
+                    "domain_camera", study != null && study.equals(cameraInfo), "board", board, "index", layout.index);
+            return layout;
+        }
+
+        synchronized void attachMotionDetector(Surface surface, MotionInputLayout layout) throws Exception {
             if (surface == null) throw new IllegalArgumentException("motion Surface missing");
             if (!surface.isValid()) {
                 surface.release();
@@ -1419,7 +1446,7 @@ final class CameraHelperMain {
             }
             if (persistentPanoProducer) {
                 try {
-                    requireMotionDimensions(camera);
+                    requireMotionDimensions(camera, layout);
                 } catch (Exception failure) {
                     surface.release();
                     emit("motion_camera_rejected", "operation", "check_geometry", "camera_id", cameraId,
@@ -1427,6 +1454,7 @@ final class CameraHelperMain {
                     throw failure;
                 }
             }
+            persistentSession.motionLayout = layout;
             persistentSession.motionDetectionSurface = surface;
             persistentSession.motionDetectionWanted = true;
             try {
@@ -1440,13 +1468,12 @@ final class CameraHelperMain {
                             null, "motion_open", id, false, 0, null);
                     if (!persistentPanoProducer) throw new IllegalStateException(opened);
                 }
-                emit("motion_camera_attached", "preview_index", 4123, "producer_epoch", producerEpoch);
+                emit("motion_camera_attached", "preview_index", layout.index, "producer_epoch", producerEpoch);
             } catch (Exception failure) {
-                if (persistentPanoProducer && !(failure instanceof MotionInputRejected)) {
-                    tearDownPersistentProducer("motion_attach_failed", failure);
-                } else {
-                    persistentSession.clearMotionInput();
-                }
+                persistentSession.motionDetectionWanted = false;
+                if (!persistentSession.motionDetectionAttached) persistentSession.clearMotionInput();
+                // An uncertain Motion surface remains owned until detach or producer close.
+                closePersistentProducerIfIdle("motion_attach_failed_idle");
                 emit("motion_camera_rejected", "operation", "attach", "camera_id", cameraId,
                         "camera_tag", cameraTag, "error", android.util.Log.getStackTraceString(failure));
                 throw failure;
@@ -1463,12 +1490,13 @@ final class CameraHelperMain {
             if (closePersistentProducerIfIdle("motion_detector_idle") != null) return;
             try {
                 if (persistentSession.motionDetectionAttached && persistentPort() != null
-                        && !persistentPort().remove(persistentSession.motionDetectionSurface, 4123))
+                        && !persistentPort().remove(persistentSession.motionDetectionSurface, persistentSession.motionLayout.index))
                     throw new IllegalStateException("motion rmPreviewSurface returned false");
                 persistentSession.clearMotionInput();
                 emit("motion_camera_detached", "producer_epoch", producerEpoch);
             } catch (Exception failure) {
-                tearDownPersistentProducer("motion_detach_failed", failure);
+                emit("motion_camera_rejected", "operation", "detach", "producer_epoch", producerEpoch,
+                        "preview_index", persistentSession.motionLayout.index, "error", Log.getStackTraceString(failure));
                 throw failure;
             }
         }
@@ -1596,15 +1624,13 @@ final class CameraHelperMain {
 
         private static final class MotionInputRejected extends IllegalStateException {
             MotionInputRejected(Exception cause) { super("motion attachment rolled back", cause); }
-            MotionInputRejected() { super("motion addPreviewSurface returned false for index 4123"); }
+            MotionInputRejected(int index) { super("motion addPreviewSurface returned false for index " + index); }
         }
 
-        private static void requireMotionDimensions(Object target) throws Exception {
-            Class<?> type = target.getClass();
-            int width = (Integer) type.getMethod("getPreviewWidth").invoke(target);
-            int height = (Integer) type.getMethod("getPreviewHeight").invoke(target);
-            if (width != 7680 || height != 1300)
-                throw new IllegalStateException("unverified motion source " + width + "x" + height);
+        private void requireMotionDimensions(Object target, MotionInputLayout expected) throws Exception {
+            MotionInputLayout actual = motionInputLayout(target, false);
+            if (actual != expected)
+                throw new IllegalStateException("Motion source changed: expected " + expected + ", opened " + actual);
         }
 
         private void updateSourceDemand(String owner, DemandUpdate update) {
@@ -2426,25 +2452,27 @@ final class CameraHelperMain {
             try {
                 Class<?> avm = Class.forName("android.hardware.AVMCamera");
                 opened = openAvmCamera(avm, requestedCameraId);
-                if (persistentSession.motionDetectionWanted) requireMotionDimensions(opened);
+                if (persistentSession.motionDetectionWanted) requireMotionDimensions(opened, persistentSession.motionLayout);
                 Class<?> callbackType = Class.forName("android.hardware.AVMCamera$IEventCallback");
                 Object callbackProxy = Proxy.newProxyInstance(
                         callbackType.getClassLoader(), new Class<?>[]{callbackType}, eventHandler(opened));
                 avm.getMethod("setEventCallback", callbackType).invoke(opened, callbackProxy);
                 openedPort = new ReflectivePersistentCameraPort(opened);
                 int openedHubGeneration = ++sourceHubGeneration;
-                boolean legacySize = legacyPanoramaSize;
-                if (legacySize) {
+                int stripWidth = defaultPanoramaWidth, stripHeight = defaultPanoramaHeight;
+                if (PanoramaSource.HIGH.equals(cameraTag) || PanoramaSource.LOW.equals(cameraTag)) {
                     try {
-                        int width = (Integer) avm.getMethod("getPreviewWidth").invoke(opened);
-                        int height = (Integer) avm.getMethod("getPreviewHeight").invoke(opened);
-                        legacySize = (width <= 0 || width == 7680) && (height <= 0 || height == 1300);
+                        int width = (int) avm.getMethod("getPreviewWidth").invoke(opened);
+                        int height = (int) avm.getMethod("getPreviewHeight").invoke(opened);
+                        if (width > 0 && height > 0) { stripWidth = width; stripHeight = height; }
                     } catch (ReflectiveOperationException failure) {
                         emit("camera_source_metadata_unavailable", "operation", "read_open_dimensions",
                                 "camera_tag", cameraTag, "camera_id", requestedCameraId,
                                 "error", Log.getStackTraceString(failure));
                     }
                 }
+                int directionalWidth = PanoramaSource.directionalWidth(cameraTag, stripWidth, stripHeight);
+                boolean legacySize = directionalWidth == 1920;
                 openedHub = DirectCameraSourceHub.create(renderingContext, legacySize, new DirectCameraSourceHub.Listener() {
                     @Override
                     public void onWorkerPriority(Object... fields) {
@@ -2770,7 +2798,13 @@ final class CameraHelperMain {
                 rawSourceHub = openedHub;
                 final DirectCameraSourceHub hubForStart = openedHub;
                 resetReportedSizes();
-                if (!legacySize) {
+                if (directionalWidth > 0 && !legacySize) {
+                    // The indexed byte callback subsamples horizontally. Surface outputs use the full tile.
+                    for (int index = 1; index <= 4; index++) {
+                        openedHub.setSourceSize(index, directionalWidth, stripHeight);
+                        reportSize(index, directionalWidth, stripHeight, cameraTag, requestedCameraId, openedProducerEpoch);
+                    }
+                } else if (!legacySize) {
                     final String tag = cameraTag;
                     outputProbe = new PanoramaOutputProbe(opened, callbackHandler, new PanoramaOutputProbe.Listener() {
                         public void measured(int index, int width, int height) {
@@ -3793,6 +3827,7 @@ final class CameraHelperMain {
                     new ConsumerGroup("motion_preview_right")
             };
             Surface motionDetectionSurface;
+            MotionInputLayout motionLayout = MotionInputLayout.HIGH;
             boolean motionDetectionWanted, motionDetectionAttached;
             private final IdentityHashMap<Surface, DetachedConsumerIdentity>
                     detachedConsumerIdentities = new IdentityHashMap<>();
@@ -5245,7 +5280,7 @@ final class CameraHelperMain {
                 Throwable first = null;
                 if (motionDetectionAttached && motionDetectionSurface != null) {
                     try {
-                        if (!port.remove(motionDetectionSurface, 4123))
+                        if (!port.remove(motionDetectionSurface, motionLayout.index))
                             first = new IllegalStateException("motion input detach failed");
                         else motionDetectionAttached = false;
                     } catch (Throwable error) { first = mergeFailure(first, error); }
@@ -5277,17 +5312,18 @@ final class CameraHelperMain {
                 if (!motionDetectionWanted || motionDetectionAttached) return;
                 boolean accepted;
                 try {
-                    accepted = port.add(motionDetectionSurface, 4123);
+                    accepted = port.add(motionDetectionSurface, motionLayout.index);
                 } catch (Exception failure) {
                     boolean rolledBack = false;
                     try {
-                        rolledBack = port.remove(motionDetectionSurface, 4123);
+                        rolledBack = port.remove(motionDetectionSurface, motionLayout.index);
                         if (!rolledBack) failure.addSuppressed(new IllegalStateException("motion rollback returned false"));
                     } catch (Exception cleanup) { failure.addSuppressed(cleanup); }
                     if (rolledBack) throw new MotionInputRejected(failure);
+                    motionDetectionAttached = true; // OEM may still own this particular Surface.
                     throw failure;
                 }
-                if (!accepted) throw new MotionInputRejected();
+                if (!accepted) throw new MotionInputRejected(motionLayout.index);
                 motionDetectionAttached = true;
             }
 

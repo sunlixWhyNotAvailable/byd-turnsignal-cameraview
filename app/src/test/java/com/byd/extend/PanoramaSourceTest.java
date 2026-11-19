@@ -7,8 +7,34 @@ import java.util.Set;
 import static org.junit.Assert.*;
 
 public final class PanoramaSourceTest {
+    @Test public void confirmedStripKeepsRealDirectionalWidth() {
+        assertEquals(1280, PanoramaSource.directionalWidth("pano_l", 5120, 960));
+        assertEquals(1920, PanoramaSource.directionalWidth("pano_h", 7680, 1300));
+        assertEquals(1920, PanoramaSource.directionalWidth("pano_h", -1, -1));
+        assertEquals(0, PanoramaSource.directionalWidth("unclassified", 5120, 960));
+        assertEquals(0, PanoramaSource.directionalWidth("pano_l", 320, 960));
+    }
+
+    @Test public void negotiatesOemCameraOrderAndNv12Size() {
+        MotionInputLayout low = MotionInputLayout.resolve("pano_l", 5120, 960, "", "supplier", "SM7325");
+        assertEquals(3124, low.index);
+        assertEquals(7372800, low.width * low.height * 3 / 2);
+        for (MotionInputLayout layout : new MotionInputLayout[]{
+                MotionInputLayout.resolve("pano_l", 5120, 960, "", "supplier", "7325L"),
+                MotionInputLayout.resolve("pano_l", 5120, 960, "same", "same", ""),
+                MotionInputLayout.resolve("pano_l", 5120, 960, "", "", "")}) {
+            assertSame(MotionInputLayout.LOW_DOMAIN, layout);
+        }
+        MotionInputLayout high = MotionInputLayout.resolve("pano_h", 7680, 1300, "", "", "");
+        assertEquals(4123, high.index);
+        assertEquals(14976000, high.width * high.height * 3 / 2);
+        for (MotionInputLayout layout : MotionInputLayout.values())
+            assertSame(layout, MotionInputLayout.decode(layout.wireValue()));
+        assertThrows(IllegalStateException.class, () -> MotionInputLayout.resolve("unclassified", 5120, 960, "", "", ""));
+    }
+
     @Test public void recordedBindingsKeepHighFirstAndUseLowOnSongPlus() {
-        for (int high : new int[]{0, 1}) {
+        for (int high : new int[]{0, 1, 3}) {
             PanoramaSource source = PanoramaSource.select(Map.of("pano_l", -1, "pano_h", high), Set.of(), Map.of());
             assertEquals("pano_h", source.tag);
             assertEquals(high, source.id);

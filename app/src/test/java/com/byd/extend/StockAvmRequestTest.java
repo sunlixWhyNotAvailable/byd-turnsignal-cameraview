@@ -10,6 +10,23 @@ import java.io.IOException;
 public class StockAvmRequestTest {
     @Rule public final TemporaryFolder temporary = new TemporaryFolder();
 
+    @Test public void songPlusPiFallbackHonorsTheMarkerAndNativeRearView() {
+        StockAvmPreview.Config song = new StockAvmPreview.Config(4, 243, 1280, 960, "ocean", "sa3ev", "sa3ev");
+        StockAvmPreview.Config legacy = new StockAvmPreview.Config(1, 286, 1920, 1300, "ocean", "uked", "uked");
+        for (String status : new String[]{"missing", "denied"}) {
+            ReverseSteeringModelConfig.RendererMarker marker = new ReverseSteeringModelConfig.RendererMarker(status, "", "", "");
+            assertTrue(song.usesPiRenderer(marker));
+            assertFalse(legacy.usesPiRenderer(marker));
+        }
+        for (String renderer : new String[]{"TS", "BYD", "unknown"})
+            assertFalse(song.usesPiRenderer(new ReverseSteeringModelConfig.RendererMarker("ok", renderer, "", "")));
+        assertTrue(legacy.usesLegacyTsRenderer());
+        assertTrue(song.usesPiRenderer(new ReverseSteeringModelConfig.RendererMarker("ok", "PI", "", "")));
+        assertEquals(1, PiStockAvm.nativeView(StockAvmPreview.horizontalViewpoint(3), true));
+        assertEquals(4865, PiStockAvm.nativeView(StockAvmPreview.horizontalViewpoint(3), false));
+        assertEquals(5, PiStockAvm.nativeView(StockAvmPreview.VIEW_REAR_DUAL, true));
+    }
+
     @Test public void cancellationBeforeDispatchPreventsRemoteOpen() {
         TurnSignalController.StockAvmOpenState request =
                 new TurnSignalController.StockAvmOpenState(1, true);
