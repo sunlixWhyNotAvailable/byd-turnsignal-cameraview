@@ -114,7 +114,8 @@ final class CellularApnRecovery implements AutoCloseable {
         try {
             if (Process.myUid() != 2000) throw new SecurityException("APN2 observer requires shell UID 2000");
             Context shell = TurnSignalShellMain.shellContext(TurnSignalShellMain.systemContext());
-            if (!"com.android.shell".equals(shell.getOpPackageName()) || shell.getApplicationInfo().uid != 2000)
+            String opPackage = ShellCameraAttribution.opPackageName(shell);
+            if (!"com.android.shell".equals(opPackage) || shell.getApplicationInfo().uid != 2000)
                 throw new SecurityException("APN2 observer attribution is not shell");
             if (shell.checkSelfPermission(android.Manifest.permission.ACCESS_NETWORK_STATE) != PackageManager.PERMISSION_GRANTED)
                 throw new SecurityException("APN2 observer lacks ACCESS_NETWORK_STATE");
@@ -125,7 +126,7 @@ final class CellularApnRecovery implements AutoCloseable {
             connectivity.registerNetworkCallback(request, networkCallback);
             networkRegistered = true;
             log("network_registered", "uid=" + Process.myUid() + " pid=" + Process.myPid()
-                    + " user=0 package=" + shell.getOpPackageName() + " transport=cellular passive=true");
+                    + " user=0 package=" + opPackage + " transport=cellular passive=true");
         } catch (Exception error) {
             log("network_registration_error", CellularRecovery.diagnosticDetail(error,
                     "operation=registerNetworkCallback uid=" + Process.myUid() + " pid=" + Process.myPid()

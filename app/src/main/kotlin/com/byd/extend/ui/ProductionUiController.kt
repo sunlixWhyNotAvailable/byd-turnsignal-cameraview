@@ -827,7 +827,7 @@ class ProductionUiController @JvmOverloads constructor(
     }
 
     fun setAvmRenderer(renderer: String) {
-        if (renderer == "BYD" || renderer == "TS")
+        if (renderer == "BYD" || renderer == "TS" || renderer == "PI")
             state = state.copy(debug = state.debug.copy(avmRenderer = renderer))
     }
 

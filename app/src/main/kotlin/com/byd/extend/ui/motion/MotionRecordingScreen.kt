@@ -156,6 +156,7 @@ internal fun FormScope.MotionRecordingScreen(
     strings: UiStrings,
     archiveState: MotionArchiveState,
     showContent: Boolean,
+    detectorAvailable: Boolean,
     battery: @Composable () -> Unit,
     onArchiveRefresh: () -> Unit,
 ): FormScope {
@@ -163,7 +164,7 @@ internal fun FormScope.MotionRecordingScreen(
     val preferences = remember(context) {
         context.getSharedPreferences(MotionConfig.RECORDING_PREFS, Context.MODE_PRIVATE)
     }
-    var options by remember(context) { mutableStateOf(RecordingOptions.from(MotionConfig.read(context))) }
+    var options by remember(context) { mutableStateOf(RecordingOptions.from(MotionConfig.readEffective(context))) }
     val stats = archiveState.stats
     var composition by rememberSaveable { mutableStateOf(false) }
     var microphoneGranted by remember {
@@ -182,9 +183,8 @@ internal fun FormScope.MotionRecordingScreen(
     var pendingOemEnable by rememberSaveable { mutableStateOf(false) }
 
     fun save(next: RecordingOptions) {
-        val latestEnabled = MotionConfig.read(context).recordingEnabled
-        val nextWithoutModeChange = next.copy(enabled = latestEnabled)
-        options = nextWithoutModeChange
+        val nextWithoutModeChange = next.copy(enabled = MotionConfig.read(context).recordingEnabled)
+        options = nextWithoutModeChange.copy(enabled = MotionConfig.readEffective(context).recordingEnabled)
         nextWithoutModeChange.write(preferences)
         MotionRuntime.settingsChanged(context)
         onArchiveRefresh()
@@ -193,17 +193,17 @@ internal fun FormScope.MotionRecordingScreen(
     fun setRecordingMode(enabled: Boolean) {
         try {
             MotionRuntime.setModeEnabled(context, CameraModeSettings.MODE_RECORDING, enabled)
-            options = RecordingOptions.from(MotionConfig.read(context))
+            options = RecordingOptions.from(MotionConfig.readEffective(context))
             onArchiveRefresh()
         } catch (failure: CameraModeClient.ModeException) {
             Log.e("MotionRecording", "recording_mode_update_failed code=${failure.code()}", failure)
-            options = RecordingOptions.from(MotionConfig.read(context))
+            options = RecordingOptions.from(MotionConfig.readEffective(context))
             val message = if (failure.code() == "permission_required")
                 R.string.motion_record_permission_denied else R.string.motion_save_error
             Toast.makeText(context, strings.motionText(message), Toast.LENGTH_LONG).show()
         } catch (failure: Exception) {
             Log.e("MotionRecording", "recording_mode_update_failed", failure)
-            options = RecordingOptions.from(MotionConfig.read(context))
+            options = RecordingOptions.from(MotionConfig.readEffective(context))
             Toast.makeText(context, strings.motionText(R.string.motion_save_error), Toast.LENGTH_LONG).show()
         }
     }
@@ -270,7 +270,7 @@ internal fun FormScope.MotionRecordingScreen(
     DisposableEffect(lifecycle, context) {
         val main = Handler(Looper.getMainLooper())
         val reloadSettings = {
-            options = RecordingOptions.from(MotionConfig.read(context))
+            options = RecordingOptions.from(MotionConfig.readEffective(context))
         }
         val preferenceListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
             main.post { reloadSettings() }
@@ -278,7 +278,7 @@ internal fun FormScope.MotionRecordingScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 val (read, write) = refreshStoragePermissions()
-                val current = RecordingOptions.from(MotionConfig.read(context))
+                val current = RecordingOptions.from(MotionConfig.readEffective(context))
                 options = current
                 val recordingDenied = current.enabled && !motionStoragePermissionsGranted(
                     motionStoragePermissionNeeds(Build.VERSION.SDK_INT), read, write)
@@ -300,8 +300,9 @@ internal fun FormScope.MotionRecordingScreen(
     }
     if (showContent) {
         FormSection(strings.motionText(R.string.motion_video_title), colors, key = "motion-recording",
-            headerModifier = Modifier.switchRow(options.enabled, ::setRecordingEnabled, colors),
-            trailing = { AppSwitch(options.enabled, ::setRecordingEnabled, colors, compact = true, clearSemantics = true) }) {
+            headerModifier = if (detectorAvailable) Modifier.switchRow(options.enabled, ::setRecordingEnabled, colors) else Modifier,
+            trailing = { AppSwitch(options.enabled, ::setRecordingEnabled, colors, compact = true,
+                enabled = detectorAvailable, clearSemantics = true) }) {
             row("hint") {
                 Text(strings.motionText(R.string.motion_video_preview), color = colors.muted, fontSize = 13.sp)
             }

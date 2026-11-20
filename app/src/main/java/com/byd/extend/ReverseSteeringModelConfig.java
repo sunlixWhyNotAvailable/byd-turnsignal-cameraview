@@ -56,6 +56,12 @@ final class ReverseSteeringModelConfig {
         Context stockContext = context.createPackageContext(STOCK_PACKAGE,
                 Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
         ClassLoader loader = stockContext.getClassLoader();
+        if (LegacyStockAvm.available(loader)) {
+            stockContext = LegacyStockAvm.context(stockContext, context);
+            StockAvmPreview.Config config = LegacyStockAvm.readConfig(stockContext);
+            return new PreparedModel(stockContext, stockContext.getPackageManager().getPackageInfo(STOCK_PACKAGE, 0),
+                    config.carType + "/" + config.subCarType, config.modelValue, config.carType, config.subCarType);
+        }
         invokeStatic(loader, DEVICE_STATES, "setAVCContext",
                 new Class<?>[]{Context.class}, stockContext);
         invokeStatic(loader, CAR_STATUS, "initBootBoard", new Class<?>[0]);
@@ -144,6 +150,20 @@ final class ReverseSteeringModelConfig {
         }
 
         Selection resolveResources(RendererMarker marker) throws Exception {
+            if (LegacyStockAvm.available(stockContext.getClassLoader())) {
+                StockAvmPreview.Config config = LegacyStockAvm.readConfig(stockContext);
+                if (config.panoramaState == 5) throw new UnsupportedOperationException("APA model projection is deferred");
+                if (config.modelValue != modelValue || !config.carType.equals(carType) || !config.subCarType.equals(subCarType))
+                    throw new IllegalStateException("PI steering model changed during resource selection");
+                String suffix = LegacyStockAvm.resourceSuffix(stockContext);
+                String root = "resource_pi/" + carType + "/CarModel" + suffix;
+                return new Selection(stockContext, STOCK_PACKAGE,
+                        packageInfo.versionName == null ? "" : packageInfo.versionName,
+                        packageInfo.versionCode, packageInfo.lastUpdateTime,
+                        packageInfo.applicationInfo.sourceDir, model, modelValue,
+                        "PI", "legacy_panorama_state", "not_used", "", suffix,
+                        root + "/config.csv", "/collect2/autovideo/" + root + "/resource/config.csv", "csv");
+            }
             RendererResolution renderer = resolveRenderer(marker, carType, subCarType,
                     model, modelValue);
             return resolveResources(renderer);
@@ -436,8 +456,9 @@ final class ReverseSteeringModelConfig {
             String parseError = initialError;
             if (parseError.isEmpty()) {
                 try {
-                    Bounds bounds = "TS".equals(renderer)
-                            ? parseJson(rawConfiguration, rawFields)
+                    Bounds bounds = "PI".equals(renderer)
+                            ? LegacyStockAvm.steeringBounds(rawConfiguration, model.substring(model.lastIndexOf('/') + 1), rawFields)
+                            : "TS".equals(renderer) ? parseJson(rawConfiguration, rawFields)
                             : parseYaml(rawConfiguration, rawFields);
                     minimum = bounds.minimumDegrees;
                     maximum = bounds.maximumDegrees;
@@ -447,7 +468,7 @@ final class ReverseSteeringModelConfig {
                 }
             }
             return new Capture(this, rawConfiguration, rawFields, minimum, maximum,
-                    available, "BYD".equals(renderer), parseError);
+                    available, "BYD".equals(renderer) || "PI".equals(renderer), parseError);
         }
     }
 
@@ -712,7 +733,7 @@ final class ReverseSteeringModelConfig {
         return new String(output.toByteArray(), StandardCharsets.UTF_8);
     }
 
-    private static final class Bounds {
+    static final class Bounds {
         final float minimumDegrees;
         final float maximumDegrees;
 

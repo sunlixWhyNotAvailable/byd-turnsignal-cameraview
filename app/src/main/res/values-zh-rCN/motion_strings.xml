@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="motion_detector_unavailable">运动警报和录像不可用：缺少原厂检测器或其库。远程查看和录像清理仍可使用。</string>
+    <string name="camera_pi_mode_unavailable">已安装的原厂渲染器不支持此视图。</string>
     <string name="motion_recording_sensitivity">"录像灵敏度"</string>
     <string name="motion_sensitivity_low">"低"</string>
     <string name="motion_sensitivity_medium">"中"</string>

@@ -337,11 +337,9 @@ public final class MotionDetectorClient implements AutoCloseable, MotionMediaLib
                 if (!replaceObsolete)
                     throw new IllegalStateException("obsolete Motion worker is left running; "
                             + "check-up cannot interrupt it; reopen the application to complete normal worker recovery");
-                if (identity == null)
-                    throw new IllegalStateException("cannot identify existing Motion worker");
                 retireObsoleteWorker(requestGeneration, candidate, identity);
             }
-            candidate = launchWorker(replaceObsolete ? "media" : "check");
+            candidate = resolveOrLaunchWorker(replaceObsolete ? "media" : "check");
             worker = candidate;
             return candidate;
         } catch (RuntimeException error) { throw error; }
@@ -396,7 +394,7 @@ public final class MotionDetectorClient implements AutoCloseable, MotionMediaLib
             if (!matchesCurrentApk(identity)) {
                 retireObsoleteWorker(generation, candidate, identity);
                 if (!isCurrentRequest(generation)) return;
-                candidate = launchWorker("configure:" + requestToken);
+                candidate = resolveOrLaunchWorker("configure:" + requestToken);
                 identity = readIdentity(candidate);
             }
             if (!isCurrentRequest(generation)) return;
@@ -793,6 +791,25 @@ public final class MotionDetectorClient implements AutoCloseable, MotionMediaLib
         return target;
     }
 
+    private IBinder resolveOrLaunchWorker(String operation) throws Exception {
+        // Retirement may race another client restoring the service; resolve the endpoint again.
+        IBinder candidate = resolveWorker();
+        WorkerIdentity identity = readIdentity(candidate);
+        if (matchesCurrentApk(identity)) {
+            configureDiagnostics(context, candidate);
+            return candidate;
+        }
+        if (candidate != null && candidate.pingBinder()) {
+            String detail;
+            synchronized (identityFailures) { detail = identityFailures.get(candidate); }
+            if (identity != null) detail = "protocol=" + identity.version + ";build=" + identity.build
+                    + ";pid=" + identity.pid + ";apk=" + identity.apk;
+            throw new IllegalStateException("Motion endpoint still responds without current APK identity: "
+                    + detail);
+        }
+        return launchWorker(operation);
+    }
+
     private IBinder launchWorker(String operation) throws IOException {
         String reference = "motion-launch-" + UUID.randomUUID();
         java.util.function.BiConsumer<String, Object[]> diagnostics = (event, fields) -> {
@@ -888,12 +905,17 @@ public final class MotionDetectorClient implements AutoCloseable, MotionMediaLib
                 && currentApkIdentity(context).equals(identity.apk);
     }
 
+    private static final java.util.Map<IBinder, String> identityFailures = new java.util.WeakHashMap<>();
+    private static final java.util.Set<IBinder> staleOwnerCandidates =
+            java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
+
     private static WorkerIdentity readIdentity(IBinder candidate) {
         if (candidate == null || !candidate.isBinderAlive()) return null;
         Parcel data = Parcel.obtain(), reply = Parcel.obtain();
         try {
             data.writeInterfaceToken(MotionDetectorProtocol.DESCRIPTOR);
-            if (!candidate.transact(MotionDetectorProtocol.TX_PING, data, reply, 0)) return null;
+            if (!candidate.transact(MotionDetectorProtocol.TX_PING, data, reply, 0))
+                throw new IllegalStateException("worker identity TX_PING rejected");
             reply.readException();
             int version = reply.readInt();
             int build = reply.readInt();
@@ -901,9 +923,22 @@ public final class MotionDetectorClient implements AutoCloseable, MotionMediaLib
             int pid = reply.readInt();
             String identity = reply.readString();
             if (uid != 2000 || pid <= 0 || identity == null || identity.isEmpty()
-                    || reply.dataAvail() != 0) return null;
+                    || reply.dataAvail() != 0)
+                throw new IllegalStateException("invalid worker identity: protocol=" + version
+                        + " build=" + build + " uid=" + uid + " pid=" + pid
+                        + " identity_present=" + (identity != null && !identity.isEmpty())
+                        + " remaining=" + reply.dataAvail());
+            synchronized (identityFailures) { identityFailures.remove(candidate); staleOwnerCandidates.remove(candidate); }
             return new WorkerIdentity(version, build, pid, identity);
-        } catch (Throwable ignored) {
+        } catch (Throwable failure) {
+            String diagnostic = CameraViewingDiagnostics.describe(failure);
+            synchronized (identityFailures) {
+                if (failure instanceof SecurityException && "motion caller denied".equals(failure.getMessage()))
+                    staleOwnerCandidates.add(candidate);
+                else staleOwnerCandidates.remove(candidate);
+                if (!diagnostic.equals(identityFailures.put(candidate, diagnostic)))
+                    CameraViewingDiagnostics.detail("motion_worker_identity", "shared", diagnostic);
+            }
             return null;
         } finally { data.recycle(); reply.recycle(); }
     }
@@ -911,7 +946,22 @@ public final class MotionDetectorClient implements AutoCloseable, MotionMediaLib
     private void retireObsoleteWorker(int generation, IBinder candidate, WorkerIdentity old) throws Exception {
         if (candidate == null || !candidate.isBinderAlive()) return;
         if (old == null) {
-            throw new IllegalStateException("cannot identify existing Motion worker for replacement");
+            synchronized (identityFailures) {
+                if (!staleOwnerCandidates.contains(candidate))
+                    throw new IllegalStateException("cannot identify existing Motion worker for replacement: "
+                            + identityFailures.get(candidate));
+            }
+            int owner = context.getPackageManager().getApplicationInfo("com.byd.extend", 0).uid;
+            if (owner != android.os.Process.myUid()) throw new SecurityException("Extend UID changed before worker recovery");
+            LocalAdbClient.Result retired = LocalAdbClient.executeAuthorized(context,
+                    "CLASSPATH=" + shellQuote(context.getApplicationInfo().sourceDir)
+                            + " app_process /system/bin com.byd.extend.MotionWorkerRecovery " + owner + " "
+                            + shellQuote(currentApkIdentity(context)), (kind, fields) -> { });
+            if (!retired.ok) throw new IllegalStateException("stale Motion owner recovery failed: "
+                    + retired.error + "; " + retired.output);
+            awaitWorkerRetirement(candidate, retired.output);
+            reportRequestStatus(generation, "obsolete_worker_stopped", retired.output, SystemClock.elapsedRealtime());
+            return;
         }
         // The first released worker has no shutdown transaction; use the existing authorized shell.
         reportRequestStatus(generation, "worker_replacing", "pid=" + old.pid + " protocol=" + old.version
@@ -921,8 +971,18 @@ public final class MotionDetectorClient implements AutoCloseable, MotionMediaLib
                 stopObsoleteWorkerCommand(old.pid), (kind, fields) -> { });
         if (!stopped.ok) throw new IllegalStateException("obsolete Motion worker stop failed: "
                 + stopped.error + "; " + stopped.output);
+        awaitWorkerRetirement(candidate, stopped.output);
         reportRequestStatus(generation, "obsolete_worker_stopped", "old_pid=" + old.pid,
                 SystemClock.elapsedRealtime());
+    }
+
+    private static void awaitWorkerRetirement(IBinder candidate, String retirement) throws Exception {
+        long deadline = SystemClock.elapsedRealtime() + 1_000L;
+        while (candidate.pingBinder()) {
+            if (SystemClock.elapsedRealtime() >= deadline)
+                throw new IllegalStateException("Motion Binder still responds after verified process retirement: " + retirement);
+            Thread.sleep(20L);
+        }
     }
 
     static String stopObsoleteWorkerCommand(int pid) {

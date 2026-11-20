@@ -48,9 +48,14 @@ final class MotionSessionConfigStore {
         byte[] bytes = readBounded(file, 16_384);
         try {
             JSONObject envelope = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
-            if (envelope.optInt("version", -1) != 1
-                    || envelope.optInt("owner_uid", -1) != ownerUid)
-                throw new IOException("Motion config ownership/version mismatch");
+            if (envelope.optInt("version", -1) != 1) throw new IOException("Motion config version mismatch");
+            int previousOwner = envelope.optInt("owner_uid", -1);
+            if (previousOwner < 0) throw new IOException("Motion config owner missing");
+            if (previousOwner != ownerUid) {
+                System.err.println("motion_config_previous_owner_ignored stored_uid=" + previousOwner
+                        + " installed_uid=" + ownerUid);
+                return null; // The current app must publish its own settings before this worker can arm.
+            }
             String id = envelope.optString("session_id", "");
             if (!MotionDetectorProtocol.validSession(id))
                 throw new IOException("Motion config session ID invalid");

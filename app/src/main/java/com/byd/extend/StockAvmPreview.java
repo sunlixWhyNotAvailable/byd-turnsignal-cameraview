@@ -82,7 +82,7 @@ final class StockAvmPreview {
             "VIEW_2D_RIGHT_CLAIRVOYANCE"
     };
 
-    private static final String STOCK_PACKAGE = "com.byd.avc";
+    static final String STOCK_PACKAGE = "com.byd.avc";
     private static final String STOCK_SDK_API = "com.byd.avc.panosdk.TSAPI";
     private static final String RESOURCE_CACHE = "/data/local/tmp/bydextend_avm";
     private static final long DISPLAY_READY_TIMEOUT_MS = 3_000;
@@ -93,6 +93,7 @@ final class StockAvmPreview {
     private final BiConsumer<String, String> stageSink;
     private Object panoApi;
     private BydStockAvm byd;
+    private LegacyStockAvm legacy;
     private PiStockAvm pi;
     private Surface surface;
     private Surface inputSurface;
@@ -111,6 +112,14 @@ final class StockAvmPreview {
                     STOCK_PACKAGE, Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
             ClassLoader loader = stockContext.getClassLoader();
             stageSink.accept(currentStage, stockContext.getApplicationInfo().sourceDir);
+            if (LegacyStockAvm.available(loader)) {
+                currentStage = "config_legacy_pi";
+                Context legacyContext = LegacyStockAvm.context(stockContext, context);
+                Config config = LegacyStockAvm.readConfig(legacyContext);
+                config.legacyPi = LegacyStockAvm.readSnapshot(legacyContext, config);
+                stageSink.accept(currentStage, config.detail());
+                return config;
+            }
 
             currentStage = "config_set_stock_context";
             invokeStatic(loader, "com.byd.avc.util.devicestates.DeviceStates", "setAVCContext",
@@ -189,8 +198,13 @@ final class StockAvmPreview {
             requestedSurface.release();
             throw new IllegalArgumentException("Surface is invalid");
         }
-        if (surface != null && (byd != null || pi != null || panoApi != null)) {
+        if (surface != null && (byd != null || pi != null || legacy != null || panoApi != null)) {
             try {
+                if (legacy != null) {
+                    legacy.setViewpoint(requestedViewpoint, horizontal);
+                    viewpoint = requestedViewpoint;
+                    return false;
+                }
                 if (pi != null) {
                     pi.setViewpoint(requestedViewpoint, horizontal);
                     viewpoint = requestedViewpoint;
@@ -225,6 +239,18 @@ final class StockAvmPreview {
                     + ";stock=" + stockContext.getPackageName()
                     + ";stock_op=" + opPackageName(stockContext)
                     + ";source=" + info.sourceDir + ";native=" + info.nativeLibraryDir);
+
+            if (LegacyStockAvm.available(loader)) {
+                currentStage = "initialize_legacy_pi";
+                stage("select_renderer", "PI;source=installed_autovideo");
+                legacy = new LegacyStockAvm();
+                legacy.open(LegacyStockAvm.context(stockContext, baseContext), config,
+                        requestedSurface, requestedViewpoint, horizontal);
+                inputSurface = legacy.input();
+                surface = requestedSurface;
+                viewpoint = requestedViewpoint;
+                return true;
+            }
 
             currentStage = "set_stock_context";
             invokeStatic(loader, "com.byd.avc.util.devicestates.DeviceStates", "setAVCContext",
@@ -491,6 +517,11 @@ final class StockAvmPreview {
             try { byd.close(); } catch (Throwable error) {
                 if (failure == null) failure = error;
                 else failure.addSuppressed(error);
+            }
+        }
+        if (legacy != null) {
+            try { legacy.close(); legacy = null; } catch (Throwable error) {
+                if (failure == null) failure = error; else failure.addSuppressed(error);
             }
         }
         if (failure == null && activeSurface != null) activeSurface.release();
@@ -1100,6 +1131,7 @@ final class StockAvmPreview {
         final String carType;
         final String subCarType;
         String intrinsic;
+        LegacyStockAvm.Snapshot legacyPi;
 
         Config(
                 int panoramaState,
@@ -1153,6 +1185,8 @@ final class StockAvmPreview {
             parcel.writeString(carType);
             parcel.writeString(subCarType);
             parcel.writeString(intrinsic);
+            parcel.writeInt(legacyPi == null ? 0 : 1);
+            if (legacyPi != null) legacyPi.writeToParcel(parcel);
         }
 
         static Config readFromParcel(Parcel parcel) {
@@ -1160,6 +1194,9 @@ final class StockAvmPreview {
                     parcel.readInt(), parcel.readString(), parcel.readString(),
                     parcel.readString());
             config.intrinsic = parcel.readString();
+            int legacy = parcel.readInt();
+            if (legacy != 0 && legacy != 1) throw new IllegalArgumentException("invalid PI snapshot marker");
+            if (legacy == 1) config.legacyPi = LegacyStockAvm.Snapshot.readFromParcel(parcel);
             config.validate();
             return config;
         }
@@ -1173,13 +1210,19 @@ final class StockAvmPreview {
                 throw new IllegalArgumentException("invalid pano dimensions");
             }
             if (!"denza".equals(carSeries) && !"dynasty".equals(carSeries)
-                    && !"ocean".equals(carSeries) && !"F".equals(carSeries)) {
+                    && !"ocean".equals(carSeries) && !"F".equals(carSeries)
+                    && !"legacy_pi".equals(carSeries) && !"legacy_apa".equals(carSeries)) {
                 throw new IllegalArgumentException("unsupported car series: " + carSeries);
             }
             requireText("carType", carType);
             requireText("subCarType", subCarType);
             if (intrinsic != null && intrinsic.length() > 65_536)
                 throw new IllegalArgumentException("intrinsic camera parameters too large");
+            if (legacyPi != null) {
+                if (!"legacy_pi".equals(carSeries) && !"legacy_apa".equals(carSeries))
+                    throw new IllegalArgumentException("PI snapshot supplied for another renderer");
+                legacyPi.validate();
+            }
         }
 
         String detail() {

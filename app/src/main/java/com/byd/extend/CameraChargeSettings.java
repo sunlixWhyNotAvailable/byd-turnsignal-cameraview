@@ -74,6 +74,6 @@ public final class CameraChargeSettings {
     }
 
     private static void notifyRuntimeIfEnabled(Context context) {
-        if (MotionConfig.read(context).anyEnabled()) MotionRuntime.settingsChanged(context);
+        if (MotionConfig.readEffective(context).anyEnabled()) MotionRuntime.settingsChanged(context);
     }
 }

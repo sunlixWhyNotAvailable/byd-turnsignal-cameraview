@@ -891,9 +891,9 @@ final class AvasAudioPlayer implements AutoCloseable {
             int offset, int length, BooleanSupplier stopped) throws IOException {
         FileDescriptor fd = descriptor.getFileDescriptor();
         try {
-            int flags = Os.fcntlInt(fd, OsConstants.F_GETFL, 0);
+            int flags = pipeFlags(fd, OsConstants.F_GETFL, 0);
             if ((flags & OsConstants.O_NONBLOCK) == 0) {
-                Os.fcntlInt(fd, OsConstants.F_SETFL, flags | OsConstants.O_NONBLOCK);
+                pipeFlags(fd, OsConstants.F_SETFL, flags | OsConstants.O_NONBLOCK);
             }
         } catch (ErrnoException failure) {
             throw new IOException("Could not make AVAS PCM pipe nonblocking", failure);
@@ -913,6 +913,22 @@ final class AvasAudioPlayer implements AutoCloseable {
             }
         }
         return -2;
+    }
+
+    private static volatile java.lang.reflect.Method legacyPipeFlags;
+
+    private static int pipeFlags(FileDescriptor fd, int operation, int flags) throws IOException, ErrnoException {
+        if (android.os.Build.VERSION.SDK_INT >= 30) return Os.fcntlInt(fd, operation, flags);
+        try {
+            java.lang.reflect.Method method = legacyPipeFlags;
+            if (method == null) legacyPipeFlags = method = Os.class.getMethod(
+                    "fcntlInt", FileDescriptor.class, int.class, int.class);
+            return (Integer) MotionMediaProvider.invoke(method, null, fd, operation, flags);
+        } catch (ErrnoException failure) {
+            throw failure;
+        } catch (Exception failure) {
+            throw new IOException("Legacy AVAS pipe flags failed", failure);
+        }
     }
 
     /** Standard cabin media output: no OEM route writes or changes to shared stream volume. */

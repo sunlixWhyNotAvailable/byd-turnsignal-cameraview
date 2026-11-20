@@ -43,7 +43,7 @@ final class MotionOemRetention {
 
     private void apply(MotionOemRetentionState next, String reason) throws Exception {
         synchronized (lock) {
-            if (next.sameAs(state)) return;
+            if (next.sameAs(state) && !state.needsRewrite) return;
             // Invalidate the running sweep before acknowledging a changed policy.
             state = next;
             library.storage().setOemRetention(next);

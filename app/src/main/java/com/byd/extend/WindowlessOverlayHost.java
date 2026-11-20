@@ -24,10 +24,7 @@ import java.util.function.BooleanSupplier;
         "BlockedPrivateApi", "SoonBlockedPrivateApi", "DiscouragedPrivateApi",
         "PrivateApi", "NewApi"
 })
-final class WindowlessOverlayHost {
-    static final int REVERSE_LAYER = Integer.MAX_VALUE - 32;
-    static final int REVERSE_CONTROL_LAYER = Integer.MAX_VALUE - 4;
-    private static final int CAMERA_LAYER_BASE = Integer.MAX_VALUE - 16;
+final class WindowlessOverlayHost extends CameraOverlayHost {
     private static final AtomicLong NEXT_HOST_ID = new AtomicLong(1L);
 
     private final Context context;
@@ -69,29 +66,6 @@ final class WindowlessOverlayHost {
     void setDiagnosticState(int requestId, String surfaceGeneration) {
         diagnosticRequestId = requestId;
         diagnosticSurfaceGeneration = surfaceGeneration == null ? "" : surfaceGeneration;
-    }
-
-    static int cameraLayer(int overlayId) {
-        if (overlayId < 0 || overlayId > 11) {
-            throw new IllegalArgumentException("invalid camera overlay id: " + overlayId);
-        }
-        return CAMERA_LAYER_BASE + overlayId;
-    }
-
-    static float alphaForTransparency(int transparencyPercent) {
-        if (transparencyPercent < 0 || transparencyPercent > 100) {
-            throw new IllegalArgumentException("transparency must be 0..100");
-        }
-        return (100 - transparencyPercent) / 100.0f;
-    }
-
-    static int mirrorLayer() {
-        return REVERSE_LAYER - 1;
-    }
-
-    void attach(View view, int nextWidth, int nextHeight, int x, int y, String title)
-            throws Exception {
-        attach(view, nextWidth, nextHeight, x, y, title, false, false);
     }
 
     void attach(
@@ -224,13 +198,6 @@ final class WindowlessOverlayHost {
         }
         emitLifecycle("strict_visibility", visibilityStart, attachedView, root,
                 surfacePackage, host, null, "visible", visible);
-    }
-
-    static int windowFlags(boolean touchable) {
-        int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED;
-        return touchable ? flags : flags | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
     }
 
     /**

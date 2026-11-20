@@ -8,6 +8,20 @@ import java.nio.file.Files;
 import java.io.IOException;
 
 public class StockAvmRequestTest {
+    @Test public void piViewsKeepNativeIdsAndRejectMissingEquivalents() {
+        assertEquals(Integer.valueOf(0), LegacyStockAvm.nativeView("VIEW_2D_FRONT", true));
+        assertEquals(Integer.valueOf(4865), LegacyStockAvm.nativeView("VIEW_2D_REAR", false));
+        assertEquals(Integer.valueOf(5), LegacyStockAvm.nativeView("VIEW_2D_REAR_WHEELS", true));
+        assertEquals(Integer.valueOf(4882), LegacyStockAvm.nativeView("VIEW_3D_LEFT_FRONT", false));
+        assertEquals(Integer.valueOf(22), LegacyStockAvm.nativeView("VIEW_3D_TOP", true));
+        assertNull(LegacyStockAvm.nativeView("VIEW_2D_TOP_FULL", true));
+        assertNull(LegacyStockAvm.nativeView("VIEW_2D_TOP_FULL", false));
+        assertNull(LegacyStockAvm.nativeView("VIEW_CALI", true));
+        assertEquals(5, LegacyStockAvm.viewpoint(StockAvmPreview.VIEW_REAR_DUAL, true));
+        assertThrows(UnsupportedOperationException.class,
+                () -> LegacyStockAvm.viewpoint(StockAvmPreview.horizontalViewpoint(1), true));
+    }
+
     @Rule public final TemporaryFolder temporary = new TemporaryFolder();
 
     @Test public void songPlusPiFallbackHonorsTheMarkerAndNativeRearView() {

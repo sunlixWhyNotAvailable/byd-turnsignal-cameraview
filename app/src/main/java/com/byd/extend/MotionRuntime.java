@@ -85,7 +85,7 @@ public final class MotionRuntime implements AutoCloseable {
     public static void settingsChanged(Context context) {
         if (context == null) return;
         Context target = applicationContext(context);
-        MotionConfig current = MotionConfig.read(target);
+        MotionConfig current = MotionConfig.readEffective(target);
         String desired = current.toJson();
         target.getSharedPreferences("settings", Context.MODE_PRIVATE).edit()
                 .putBoolean("motion_monitoring_enabled", current.requiresHelper()).apply();
@@ -105,6 +105,10 @@ public final class MotionRuntime implements AutoCloseable {
         if (context == null) throw modeFailure("invalid_request",
                 new IllegalArgumentException("context required"));
         Context target = applicationContext(context);
+        if (enabled) {
+            try { MotionOemSupport.checkLegacy(target); }
+            catch (Exception failure) { throw modeFailure("detector_unavailable", failure); }
+        }
         CameraModeSettings.persistModePreference(target, mode, enabled);
         settingsChanged(target);
     }
@@ -166,7 +170,7 @@ public final class MotionRuntime implements AutoCloseable {
         }
         if (publishInBackground) enqueueBackgroundPublish(context);
         if (postFailed) {
-            String desired = MotionConfig.read(context).toJson();
+            String desired = MotionConfig.readEffective(context).toJson();
             IllegalStateException failure = new IllegalStateException(explicitPublish
                     ? "Motion observer is not accepting config"
                     : "Motion observer is not accepting updates");
@@ -198,7 +202,7 @@ public final class MotionRuntime implements AutoCloseable {
             retentionObserver.close();
             return;
         }
-        MotionConfig next = MotionConfig.read(context);
+        MotionConfig next = MotionConfig.readEffective(context);
         retentionObserver.setEnabled(next.oemCleanup);
         String nextJson = next.toJson();
         boolean modified = !nextJson.equals(submittedConfig);
@@ -315,7 +319,7 @@ public final class MotionRuntime implements AutoCloseable {
         try {
             BACKGROUND_PUBLISHER.execute(() -> publishWithoutObserver(context));
         } catch (Throwable failure) {
-            String desired = MotionConfig.read(context).toJson();
+            String desired = MotionConfig.readEffective(context).toJson();
             markApplyErrorIfCurrent(context, desired, "runtime_apply_failed", null);
             Log.e(TAG, "motion_background_publish_not_scheduled", failure);
         }
@@ -328,7 +332,7 @@ public final class MotionRuntime implements AutoCloseable {
             existing.requestPublish();
             return;
         }
-        MotionConfig current = MotionConfig.read(context);
+        MotionConfig current = MotionConfig.readEffective(context);
         String requestedConfig = current.toJson();
         if (!markPendingForSchedule(requestedConfig)) return;
         try {
@@ -440,7 +444,7 @@ public final class MotionRuntime implements AutoCloseable {
     }
 
     private static boolean isCurrentDesired(Context context, String desired) {
-        try { return desired.equals(MotionConfig.read(applicationContext(context)).toJson()); }
+        try { return desired.equals(MotionConfig.readEffective(applicationContext(context)).toJson()); }
         catch (Throwable failure) { return false; }
     }
 

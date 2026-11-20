@@ -45,8 +45,8 @@ android {
         applicationId = "com.byd.extend"
         minSdk = 26
         targetSdk = 29
-        versionCode = 136
-        versionName = "1.11.3"
+        versionCode = 137
+        versionName = "1.12.0"
         ndk { abiFilters += nativeAbis }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_static" } }
         buildConfigField(
@@ -138,7 +138,7 @@ val dexArtworkWorker by tasks.registering(Exec::class) {
         val d8 = android.sdkDirectory.resolve(
             "build-tools/${android.buildToolsVersion}/${if (windowsHost) "d8.bat" else "d8"}")
         val launcher = if (windowsHost) listOf("cmd", "/c", d8.absolutePath) else listOf(d8.absolutePath)
-        commandLine(launcher + listOf("--release", "--min-api", "31",
+        commandLine(launcher + listOf("--release", "--min-api", "29",
             "--lib", android.bootClasspath.first().absolutePath, "--output",
             output.resolve("worker.jar").absolutePath, artworkWorkerClasses.get().archiveFile.get().asFile.absolutePath))
     }

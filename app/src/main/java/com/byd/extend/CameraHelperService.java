@@ -300,6 +300,9 @@ public final class CameraHelperService extends Service {
     };
     private boolean adbWasReady;
     private volatile Boolean weatherAccessibilityTarget;
+    /** Diagnostic snapshot after a failed rebind is taken once per process (weather executor only). */
+    private boolean weatherAccessibilityDumped;
+    private static final int WEATHER_ACCESSIBILITY_DUMP_CHARS = 8_192;
     private volatile boolean runtimeNeedsReinit;
 
     public static AdbRecoverySnapshot adbRecoverySnapshot() { return latestAdbRecovery; }
@@ -368,6 +371,12 @@ public final class CameraHelperService extends Service {
                 "provider", provider, "details", details);
         else AvasRecoveryJournal.event(context, "viewing_event", "stage", stage,
                 "provider", provider, "details", details);
+    }
+
+    /** Steering-button learning and executed actions; ordinary log, only on real key events. */
+    static void logSteering(String kind, Object... fields) {
+        CameraHelperService service = activeInstance;
+        if (service != null) service.lifecycle(kind, fields);
     }
 
     static void logMusicKeyDecision(int key, String reason, String foreground) {
@@ -482,6 +491,7 @@ public final class CameraHelperService extends Service {
                 handleStartCommand(ServiceRuntimeCommand.capture(
                         new Intent().setAction(ACTION_ADB_READY), 0, ACTION_START));
                 if (helper != null) helper.adbTransportRestored();
+                if (motionRuntime != null) motionRuntime.requestPublish();
             });
         }
     }
@@ -511,6 +521,7 @@ public final class CameraHelperService extends Service {
                         new Intent().setAction(ACTION_ADB_READY), 0, ACTION_START));
             }
             if (service.helper != null) service.helper.foregroundAdbFinished(authorized);
+            if (authorized && service.motionRuntime != null) service.motionRuntime.requestPublish();
         })) permissionsFinished.run();
     }
 
@@ -924,6 +935,13 @@ public final class CameraHelperService extends Service {
         updateSource.setVehiclePowerListener((known, off) -> {
             weatherRuntime.vehiclePowerChanged(known, off);
             updates.vehiclePowerChanged(updateSource, known, off);
+            if (LegacyAccessibilityRecovery.applies()) {
+                boolean newlyOn = known && !off && !legacyAccessibilityVehicleOn;
+                legacyAccessibilityVehicleOn = known && !off;
+                if (newlyOn && GuardRecovery.shouldRecover(this)
+                        && !WeatherRefreshAccessibilityService.isConnected())
+                    requestWeatherAccessibilityRecovery("legacy_vehicle_on");
+            }
         });
         controllersInitialized = true;
     }
@@ -1369,6 +1387,41 @@ public final class CameraHelperService extends Service {
     }
 
     private static boolean quickbootRecoveryChecked;
+    private volatile boolean legacyAccessibilityVehicleOn;
+
+    private void checkLegacyAccessibilityAppOp(int user, long epoch, String reference) {
+        String command = "appops get --user " + user + " " + BuildConfig.APPLICATION_ID + " "
+                + LegacyAccessibilityRecovery.OP;
+        LocalAdbClient.Result check = executeWeatherAccessibilityOperation(
+                command, true, 2048, "legacy_accessibility_appop_read", user, epoch, reference,
+                new AccessibilitySettingsWriter.Failure[1]);
+        if (!check.ok || !LegacyAccessibilityRecovery.deniedAppOp(check.output)) return;
+        if (!legacyAccessibilityVehicleOn || !weatherAccessibilityRecovery.isCurrent(epoch)
+                || WeatherRefreshAccessibilityService.isConnected()) return;
+        LocalAdbClient.Result allow = executeWeatherAccessibilityOperation(
+                "appops set --user " + user + " " + BuildConfig.APPLICATION_ID + " "
+                        + LegacyAccessibilityRecovery.OP + " allow", false, 0,
+                "legacy_accessibility_appop_allow", user, epoch, reference,
+                new AccessibilitySettingsWriter.Failure[1]);
+        if (!allow.ok) return;
+        LocalAdbClient.Result readback = executeWeatherAccessibilityOperation(
+                command, true, 2048, "legacy_accessibility_appop_readback", user, epoch, reference,
+                new AccessibilitySettingsWriter.Failure[1]);
+        lifecycle("legacy_accessibility_appop", "allowed",
+                readback.ok && LegacyAccessibilityRecovery.allowedAppOp(readback.output),
+                "output", AdbRecoveryDiagnostics.safeText(readback.output), "correlation_id", reference);
+    }
+
+    private void tryLegacyAccessibilityRestart(int user, long epoch, String reference) {
+        if (!legacyAccessibilityVehicleOn || !weatherAccessibilityRecovery.isCurrent(epoch)
+                || WeatherRefreshAccessibilityService.isConnected() || !GuardRecovery.shouldRecover(this)) return;
+        android.os.UserManager manager = getSystemService(android.os.UserManager.class);
+        if (manager == null || !manager.isUserUnlocked()) return;
+        CameraHelperMain.HelperBinder current = helper;
+        if (current != null) current.requestLegacyAccessibilityRestart(reference);
+        else lifecycle("legacy_accessibility_restart", "status", "helper_unavailable",
+                "user", user, "correlation_id", reference);
+    }
 
     private boolean claimQuickbootAccessibilityRecovery() {
         synchronized (CameraHelperService.class) {
@@ -1405,6 +1458,8 @@ public final class CameraHelperService extends Service {
         String attempt = "none";
         try {
             if (!weatherAccessibilityRecovery.isCurrent(epoch)) return;
+            if (LegacyAccessibilityRecovery.applies() && legacyAccessibilityVehicleOn)
+                checkLegacyAccessibilityAppOp(user, epoch, correlationId);
             stage = "registration";
             attempt = "initial";
             String initialCorrelationId = correlationId + "-initial";
@@ -1448,6 +1503,8 @@ public final class CameraHelperService extends Service {
                     : !weatherAccessibilityRecovery.isCurrent(epoch) ? "superseded"
                     : Thread.currentThread().isInterrupted() ? "interrupted" : "timeout";
         } finally {
+            if (LegacyAccessibilityRecovery.applies() && "timeout".equals(outcome))
+                tryLegacyAccessibilityRestart(user, epoch, correlationId);
             lifecycle("weather_accessibility_recovery", "reason", reason,
                     "outcome", outcome, "stage", stage, "attempt", attempt,
                     "status", outcome, "recovery_epoch", epoch, "user", user,
@@ -1460,6 +1517,10 @@ public final class CameraHelperService extends Service {
             }
             dispatchWeatherAccessibilityCallbacks(callbacks,
                     WeatherRefreshAccessibilityService.isConnected());
+            // After the callbacks: the diagnostic ADB reads must not delay the UI result.
+            if ("timeout".equals(outcome) || "rebind_failed".equals(outcome)) {
+                dumpWeatherAccessibilityState(epoch, correlationId, user);
+            }
         }
     }
 
@@ -1620,6 +1681,46 @@ public final class CameraHelperService extends Service {
                 "recovery_epoch", recoveryEpoch, "correlation_id", correlationId);
         if (!result.ok && !result.cancelled) clearWeatherAccessibilityTarget(true);
         return result;
+    }
+
+    /**
+     * One system-state snapshot per process after the service stays unbound, so the logs show why
+     * Android does not rebind it (binding state, UiAutomation, our service record). Ordinary log.
+     */
+    private void dumpWeatherAccessibilityState(long epoch, String correlationId, int user) {
+        if (weatherAccessibilityDumped) return;
+        // Retry on a later failure if ADB could not answer this time.
+        weatherAccessibilityDumped = dumpWeatherAccessibilityCommand("accessibility",
+                "dumpsys accessibility", true, epoch, correlationId, user);
+        dumpWeatherAccessibilityCommand("services",
+                "dumpsys activity services " + getPackageName(), false, epoch, correlationId, user);
+    }
+
+    private boolean dumpWeatherAccessibilityCommand(String section, String command,
+            boolean bindingStateOnly, long epoch, String correlationId, int user) {
+        java.util.function.BiConsumer<String, Object[]> events = (event, fields) ->
+                lifecycle(event, weatherAccessibilityFields(fields, correlationId,
+                        "diagnostic_dump", user, epoch));
+        try {
+            LocalAdbClient.Result result = LocalAdbClient.executeAuthorizedText(
+                    this, command, 262_144, events);
+            String output = result.output == null ? "" : result.output;
+            if (bindingStateOnly) output = AccessibilitySettingsWriter.serviceBindingState(output);
+            output = AdbRecoveryDiagnostics.safeText(output);
+            boolean truncated = output.length() > WEATHER_ACCESSIBILITY_DUMP_CHARS;
+            lifecycle("weather_accessibility_dump", "section", section, "command", command,
+                    "ok", result.ok, "exit_code", result.exitCode,
+                    "error", AdbRecoveryDiagnostics.safeText(result.error),
+                    "output", truncated ? output.substring(0, WEATHER_ACCESSIBILITY_DUMP_CHARS) : output,
+                    "truncated", truncated, "recovery_epoch", epoch,
+                    "correlation_id", correlationId, "user", user);
+            return result.ok;
+        } catch (RuntimeException failure) {
+            AdbRecoveryDiagnostics.failure(this::lifecycle, "weather_accessibility_dump_failed",
+                    section, failure, "command", command, "recovery_epoch", epoch,
+                    "correlation_id", correlationId, "user", user);
+            return false;
+        }
     }
 
     private void clearWeatherAccessibilityTarget(boolean attemptedValue) {
@@ -1934,7 +2035,7 @@ public final class CameraHelperService extends Service {
                 && AvasRecoveryPolicy.daemonRequired(
                 GuardRecovery.shouldRecover(this),
                 GuardRecovery.isUserShutdownActive(this),
-                AvasNotificationAccess.hasEnabledAvasAudio(settings) || MotionConfig.read(this).requiresHelper());
+                AvasNotificationAccess.hasEnabledAvasAudio(settings) || MotionConfig.readEffective(this).requiresHelper());
     }
 
     private boolean logcatRecordingRequested(SharedPreferences settings) {

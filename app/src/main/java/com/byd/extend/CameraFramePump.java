@@ -228,6 +228,8 @@ final class CameraFramePump {
     /** Runs on acquisitionHandler; completes all source reads before the caller closes its Image. */
     boolean snapshotImage(android.media.Image image) {
         if (closed || failed) return false;
+        if (android.os.Build.VERSION.SDK_INT < 28)
+            throw new UnsupportedOperationException("Motion shared image requires API 28 hardware buffers");
         freshness.acquired(image.getTimestamp(), SystemClock.elapsedRealtime());
         long size = outputSize;
         int width = (int) (size >>> 32), height = (int) size;

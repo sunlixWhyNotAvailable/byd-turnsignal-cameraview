@@ -417,6 +417,25 @@ final class TurnSignalController {
         return healthy && value != null && value.isBinderAlive() ? value : null;
     }
 
+    void requestLegacyAccessibilityRestart(String reference) {
+        worker.execute(() -> {
+            Parcel data = Parcel.obtain(), reply = Parcel.obtain();
+            try {
+                IBinder endpoint = steeringReplayEndpoint();
+                if (endpoint == null) throw new IllegalStateException("accessibility restart helper is not connected");
+                data.writeInterfaceToken(TurnSignalShellProtocol.DESCRIPTOR);
+                data.writeString(reference);
+                requireTransact(endpoint, TurnSignalShellProtocol.TX_LEGACY_ACCESSIBILITY_RESTART, data, reply);
+            } catch (Exception failure) {
+                emit("legacy_accessibility_restart", "status", "transport_failed",
+                        "correlation_id", reference, "error", android.util.Log.getStackTraceString(failure));
+            } finally {
+                data.recycle();
+                reply.recycle();
+            }
+        });
+    }
+
     void replaySteeringKey(IBinder endpoint, java.util.List<android.view.KeyEvent> events, long start) {
         worker.execute(() -> {
             Parcel data = Parcel.obtain();
@@ -929,6 +948,7 @@ final class TurnSignalController {
                         if (isStockAvmCanceled(openState)
                                 || error instanceof StockAvmShellProtocol.RendererConfigurationException
                                 || error instanceof StockAvmShellProtocol.BydConfigAccessDeniedException
+                                || error instanceof StockAvmShellProtocol.PiConfigurationException
                                 || !shouldRetryStockAvm(transactionComplete, resetRetried, stopped)) {
                             throw error;
                         }
@@ -3520,6 +3540,7 @@ final class TurnSignalController {
         else cameraLaunch = next;
         new Thread(() -> {
             try {
+                if (stopped) { next.complete(LocalAdbClient.Result.cancelled()); return; }
                 if (previous != null && !previous.isDone()) previous.join();
                 if (stopped) { next.complete(LocalAdbClient.Result.cancelled()); return; }
                 if (attempt != null && SystemClock.elapsedRealtime() >= attempt.deadlineMs) {
@@ -3635,6 +3656,11 @@ final class TurnSignalController {
     }
 
     private int cameraHelperPid(IBinder value) {
+        try { return readCameraHelperPid(value); }
+        catch (Throwable unavailable) { return -1; }
+    }
+
+    static int readCameraHelperPid(IBinder value) throws android.os.RemoteException {
         if (value == null || !value.isBinderAlive()) return -1;
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();
@@ -3649,8 +3675,6 @@ final class TurnSignalController {
             int capabilities = reply.readInt();
             if ((capabilities & CameraShellProtocol.CAP_REVERSE_TOGGLE_MODE) == 0) return -1;
             return pid;
-        } catch (Throwable error) {
-            return -1;
         } finally {
             data.recycle();
             reply.recycle();
@@ -3719,6 +3743,16 @@ final class TurnSignalController {
             data.writeStrongBinder(cancellation);
             requireTransact(value, StockAvmShellProtocol.TX_OPEN, data, reply);
             int result = reply.readInt();
+            if (result == StockAvmShellProtocol.OPEN_RESULT_PI_CONFIG) {
+                int rejectedRequest = reply.readInt(), rejectedAttempt = reply.readInt();
+                int uid = reply.readInt(), pid = reply.readInt();
+                String diagnostic = reply.readString();
+                if (rejectedRequest != requestId || rejectedAttempt != attempt || uid != 2000
+                        || pid <= 0 || diagnostic == null || diagnostic.isEmpty() || reply.dataAvail() != 0)
+                    throw new IllegalStateException("invalid PI configuration rejection reply");
+                throw new StockAvmShellProtocol.PiConfigurationException(
+                        "pi_config:" + pid + ":" + requestId + ":" + attempt, diagnostic);
+            }
             if (result == StockAvmShellProtocol.OPEN_RESULT_BYD_CONFIG_EACCES) {
                 int deniedRequestId = reply.readInt();
                 int deniedAttempt = reply.readInt();
@@ -3761,7 +3795,7 @@ final class TurnSignalController {
         }
     }
 
-    private static int transactOverlayPrepare(
+    static int transactOverlayPrepare(
             IBinder value, CameraShellProtocol.OverlaySpec spec) throws Exception {
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();
@@ -3777,7 +3811,7 @@ final class TurnSignalController {
         }
     }
 
-    private static void transactCameraVisuals(
+    static void transactCameraVisuals(
             IBinder value, int cornerRadiusDp, int transparencyPercent) throws Exception {
         CameraShellProtocol.validateVisualStyle(cornerRadiusDp, transparencyPercent);
         Parcel data = Parcel.obtain();
@@ -3793,8 +3827,8 @@ final class TurnSignalController {
         }
     }
 
-    private static OverlaySurface transactOverlayAcquire(
-            IBinder value, int cameraId, int requestId) throws Exception {
+    static OverlaySurface transactOverlayAcquire(
+            IBinder value, int cameraId, int requestId, int appUid) throws Exception {
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();
         try {
@@ -3806,7 +3840,10 @@ final class TurnSignalController {
             int returnedCameraId = reply.readInt();
             int returnedRequestId = reply.readInt();
             int surfaceGeneration = reply.readInt();
-            Surface surface = CameraGpuOutput.readSurface(reply);
+            int ownerUid = reply.readInt();
+            if (ownerUid != 2000 && ownerUid != appUid)
+                throw new SecurityException("unexpected overlay Surface owner UID: " + ownerUid);
+            Surface surface = CameraGpuOutput.readSurface(reply, ownerUid);
             if (returnedCameraId != cameraId || returnedRequestId != requestId
                     || surfaceGeneration <= 0
                     || surface == null || !surface.isValid()) {
@@ -3821,7 +3858,7 @@ final class TurnSignalController {
         }
     }
 
-    private static void transactOverlayFrame(IBinder value, OverlayFrameArm arm)
+    static void transactOverlayFrame(IBinder value, OverlayFrameArm arm)
             throws Exception {
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();
@@ -3836,7 +3873,7 @@ final class TurnSignalController {
         }
     }
 
-    private static void transactOverlayVisibility(
+    static void transactOverlayVisibility(
             IBinder value, int cameraId, int requestId,
             int surfaceGeneration, boolean visible)
             throws Exception {
@@ -3856,7 +3893,7 @@ final class TurnSignalController {
         }
     }
 
-    private static void transactOverlayClose(
+    static void transactOverlayClose(
             IBinder value, int cameraId, String reason) throws Exception {
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();
@@ -3871,7 +3908,7 @@ final class TurnSignalController {
         }
     }
 
-    private static void transactBlindCloseBatch(IBinder value, String reason) throws Exception {
+    static void transactBlindCloseBatch(IBinder value, String reason) throws Exception {
         Parcel data = Parcel.obtain(), reply = Parcel.obtain();
         try {
             data.writeInterfaceToken(CameraShellProtocol.DESCRIPTOR);
@@ -3882,7 +3919,7 @@ final class TurnSignalController {
         }
     }
 
-    private static void transactOverlayWarning(
+    static void transactOverlayWarning(
             IBinder value, int cameraId, int requestId,
             int surfaceGeneration, int edge, int mode)
             throws Exception {
@@ -4146,7 +4183,8 @@ final class TurnSignalController {
                 throw new IllegalStateException(
                         "camera shell unavailable before overlay Surface acquisition");
             }
-            OverlaySurface result = transactOverlayAcquire(value, cameraId, requestId);
+            OverlaySurface result = transactOverlayAcquire(value, cameraId, requestId,
+                    context.getApplicationInfo().uid);
             if (result.surfaceGeneration != reportedGeneration) {
                 result.surface.release();
                 throw new IllegalStateException("overlay Surface generation changed");
@@ -4693,6 +4731,8 @@ final class TurnSignalController {
                 + "CLASSPATH=" + apk + " setsid app_process /system/bin --nice-name=" + process + " "
                 + StockAvmShellProtocol.HELPER_CLASS + " " + appUid + " " + versionCode
                 + " </dev/null >>" + StockAvmShellProtocol.LOG_PATH + " 2>&1 & "
+                + "byd_launch_pid=$!; byd_launch_start=$(awk '{print $22}' /proc/$byd_launch_pid/stat); "
+                + "echo byd_launch_identity=$byd_launch_pid:$byd_launch_start; "
                 + "for i in 1 2 3; do service list 2>/dev/null | grep -q "
                 + StockAvmShellProtocol.SERVICE_NAME + " && break; sleep 1; done; fi";
     }
@@ -4733,6 +4773,7 @@ final class TurnSignalController {
             previousRecipient = cameraHelperDeathRecipient;
             cameraHelperEpoch = epoch;
             cameraHelper = value;
+            cameraLaunch = null;
             cameraHelperDeathRecipient = recipient;
         }
         unlinkDeathRecipient(previous, previousRecipient);
@@ -4762,6 +4803,7 @@ final class TurnSignalController {
             previousRecipient = avmShellDeathRecipient;
             avmShellEpoch = epoch;
             avmShell = value;
+            avmLaunch = null;
             avmShellDeathRecipient = recipient;
         }
         unlinkDeathRecipient(previous, previousRecipient);

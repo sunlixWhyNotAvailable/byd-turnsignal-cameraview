@@ -252,4 +252,17 @@ final class AccessibilitySettingsWriter {
         value = value.trim();
         return "null".equalsIgnoreCase(value) ? "" : value;
     }
+
+    /**
+     * Service-binding part of {@code dumpsys accessibility}: user state (Android 10 prints
+     * UiAutomation inside its attributes) through "Binding services". The later window list
+     * (titles) is dropped.
+     */
+    static String serviceBindingState(String dump) {
+        if (dump == null) return "";
+        int binding = dump.indexOf("Binding services:");
+        if (binding < 0) return "";
+        int end = dump.indexOf('\n', binding);
+        return (end < 0 ? dump : dump.substring(0, end)).trim();
+    }
 }

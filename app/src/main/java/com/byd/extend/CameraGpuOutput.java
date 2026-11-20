@@ -324,7 +324,7 @@ final class CameraGpuOutput extends Binder {
             if (!released && token == request.token) {
                 events.accept(new CameraDewarpRenderer.Event(fallback
                         ? "dewarp_fallback_raw" : "dewarp_mesh_applied",
-                        request, vertices, generationNs, null, width, height));
+                        request, vertices, generationNs, null, captureWidth, captureHeight));
             }
             return true;
         }

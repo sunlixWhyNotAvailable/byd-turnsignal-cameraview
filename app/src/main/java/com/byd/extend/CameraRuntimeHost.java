@@ -25,7 +25,8 @@ final class CameraRuntimeHost {
             MOTION_UNBIND_WORKER = 21, MOTION_SOURCE_FRAME = 28;
     static final int VIEW_ATTACH = 22, VIEW_DETACH = 23, VIEW_REGISTER_HELPER = 24,
             VIEW_UPDATE_OUTPUT = 25, VIEW_MARK_CHANNEL_UNAVAILABLE = 26,
-            VIEW_UPDATE_CABIN_MIRROR = 27, UPDATE_DISPLAY_STATE = 29, NATIVE_DIRECTION_ACK = 30, DISTANCE_PREVIEW = 31, DISTANCE_TOGGLE = 32;
+            VIEW_UPDATE_CABIN_MIRROR = 27, UPDATE_DISPLAY_STATE = 29, NATIVE_DIRECTION_ACK = 30, DISTANCE_PREVIEW = 31, DISTANCE_TOGGLE = 32,
+            REFRESH_OEM_PACKAGE = 34; // 33 is FLUSH_DIAGNOSTICS
     static final String CALLBACK = "com.byd.extend.ICameraRuntimeClient";
     static final int POWER_QUICKBOOT = 1, POWER_SCREEN_OFF = 2, POWER_SCREEN_ON = 3,
             POWER_USER_PRESENT = 4;
@@ -34,6 +35,8 @@ final class CameraRuntimeHost {
     private final Consumer<Runnable> flushShell;
     private final HandlerThread thread = new HandlerThread("camera-runtime");
     private final Handler handler;
+    private final Object dispatchLock = new Object();
+    private boolean acceptingCalls = true;
     private final HandlerThread distanceThread = new HandlerThread("distance-runtime");
     private final Handler distanceHandler;
     private final java.util.concurrent.atomic.AtomicLong callSequence = new java.util.concurrent.atomic.AtomicLong();
@@ -46,6 +49,7 @@ final class CameraRuntimeHost {
     private final int appUid;
     private final Consumer<String> journal;
     private final java.util.function.BiConsumer<Integer, Integer> platformSignal;
+    private final java.util.function.BiConsumer<CameraRuntimeHost, String> initializationFailed;
     private final CameraHelperMain.HelperBinder helper;
     private BlindSpotOverlayController blind;
     private ParkingCameraController parking;
@@ -108,12 +112,14 @@ final class CameraRuntimeHost {
     }; }
 
     CameraRuntimeHost(Context system, int appUid, Consumer<String> journal,
-            java.util.function.BiConsumer<Integer, Integer> platformSignal, Consumer<Runnable> flushShell) throws Exception {
+            java.util.function.BiConsumer<Integer, Integer> platformSignal, Consumer<Runnable> flushShell,
+            java.util.function.BiConsumer<CameraRuntimeHost, String> initializationFailed) throws Exception {
         this.appUid = appUid;
         distanceIdentity = TurnSignalShellMain.shellContext(system);
         this.journal = journal;
         diagnosticEvents = new AsyncServiceLog(line -> { journal.accept(line); sendToClient(EVENT, line, null); }, null);
         this.platformSignal = platformSignal;
+        this.initializationFailed = initializationFailed;
         this.flushShell = flushShell;
         viewingHelperApkIdentity = CameraViewingShellProtocol.currentApkIdentity(system);
         context = new CameraRuntimeContext(system, appUid, this::readAvmConfig,
@@ -138,7 +144,7 @@ final class CameraRuntimeHost {
         distance = new DistanceWidgetController(context, distanceIdentity, distanceHandler, this::event,
                 frame -> sendToClient(DISTANCE_FRAME, null, frame), this::distanceRadarDemand);
         helper = new CameraHelperMain.HelperBinder(context, handler, this::acceptCameraLine);
-        context.settings.setChangeListener(delta -> handler.post(() -> send(PREFERENCES, null, Bundle.EMPTY)));
+        context.settings.setChangeListener(delta -> post(() -> send(PREFERENCES, null, Bundle.EMPTY)));
     }
 
     int transact(Parcel data, Parcel reply) throws Exception {
@@ -226,8 +232,7 @@ final class CameraRuntimeHost {
                         context.uiVisible = visible;
                     }
                     boolean retained;
-                    try { retained = lifetime.attach(callback, this::initialize); }
-                    catch (RuntimeException error) { stopOnHandler(); throw error; }
+                    retained = lifetime.attach(callback, () -> initializeForCaller(false));
                     distance.visibility(initialVisible);
                     distance.settingsChanged();
                     if (retained && initialAppSnapshot) {
@@ -291,6 +296,7 @@ final class CameraRuntimeHost {
         });
         reply.writeNoException();
         if (operation == ATTACH) {
+            reply.writeInt(1);
             reply.writeStrongBinder(cameraEndpointFor(callback));
             reply.writeBundle(pending);
         }
@@ -326,13 +332,12 @@ final class CameraRuntimeHost {
                     if (operation == MOTION_AUTHORIZE || operation == MOTION_BIND_WORKER) {
                         if (worker == null || !worker.isBinderAlive())
                             throw new IllegalStateException("motion owner unavailable");
-                        try { lifetime.start(this::initialize); }
-                        catch (RuntimeException error) { stopOnHandler(); throw error; }
+                        lifetime.start(() -> initializeForCaller(true));
                         if (!session.equals(motionSession) || worker != motionWorker) clearMotion();
                         motionSession = session;
                         if (motionWorker == null) {
                             motionWorker = worker;
-                            motionDeath = () -> handler.post(() -> {
+                            motionDeath = () -> post(() -> {
                                 if (motionWorker == worker) clearMotion();
                             });
                             worker.linkToDeath(motionDeath, 0);
@@ -427,7 +432,7 @@ final class CameraRuntimeHost {
                     throw new SecurityException("another viewing helper is already registered");
                 if (viewerOwner != null) clearViewer();
                 clearViewingHelper();
-                IBinder.DeathRecipient death = () -> handler.post(() -> {
+                IBinder.DeathRecipient death = () -> post(() -> {
                     if (viewingHelper == helperProcess) {
                         if (viewerOwner != null) {
                             try { clearViewer(); }
@@ -493,7 +498,7 @@ final class CameraRuntimeHost {
                         viewerExteriorAttached = false;
                         viewerComposerExternal = false;
                         viewerExteriorErrorReference = null;
-                        viewerDeath = () -> handler.post(() -> {
+                        viewerDeath = () -> post(() -> {
                             if (viewerOwner == owner) {
                                 try { clearViewer(); }
                                 catch (Exception error) { reportViewerCleanupFailure("owner_death", error); }
@@ -1034,6 +1039,41 @@ final class CameraRuntimeHost {
         motionWakeRecovery.clear();
     }
 
+    private void initializeForCaller(boolean motionBind) {
+        try { initialize(); }
+        catch (RuntimeException | LinkageError failure) {
+            boolean terminal = false;
+            for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+                if (cause instanceof SecurityException || cause instanceof LinkageError
+                        || cause instanceof OemCameraApi.UnsupportedApi) terminal = true;
+            }
+            try { stopOnHandler(); }
+            catch (RuntimeException | LinkageError cleanup) { failure.addSuppressed(cleanup); }
+            String reference = android.os.Process.myPid() + "-camera-init-" + callSequence.incrementAndGet();
+            event("camera_runtime_init_failed", "diagnostic_ref", reference,
+                    "terminal", terminal, "motion_bind_acquired", false,
+                    "failure", com.byd.extend.remote.CameraViewingDiagnostics.describe(failure));
+            String diagnostic = "camera initialization rejected; diagnostic=" + reference + "; " + failure;
+            // Report at the source even if the Binder caller already timed out.
+            initializationFailed.accept(this, terminal ? diagnostic : null);
+            if (motionBind || terminal) {
+                int code = motionBind ? (terminal ? TurnSignalShellProtocol.MOTION_BIND_REJECTED_TERMINAL
+                        : TurnSignalShellProtocol.MOTION_BIND_REJECTED) : TurnSignalShellProtocol.CAMERA_INIT_TERMINAL;
+                throw new CameraRuntimeFailure(code, diagnostic);
+            }
+            throw failure;
+        }
+    }
+
+    void refreshOemPackage() {
+        post(() -> {
+            if (!lifetime.stopped()) {
+                OemCameraApi.invalidateFailure();
+                discoverCamera();
+            }
+        });
+    }
+
     private void initialize() {
         BlindSpotOverlayController.migrateOverlayPreferences(context.settings);
         CameraMeshPreparation.warmSettings(context);
@@ -1058,7 +1098,7 @@ final class CameraRuntimeHost {
         if (!lifetime.stopped()
                 && helper.discoverCameraWithResult()
                 == CameraHelperMain.DiscoveryResult.RETRYABLE_FAILURE) {
-            handler.postDelayed(discoveryRetry, 3_000);
+            postDelayed(discoveryRetry, 3_000);
         }
     }
 
@@ -1067,7 +1107,7 @@ final class CameraRuntimeHost {
         if (!lifetime.stopped()
                 && helper.retryCameraDiscovery()
                 == CameraHelperMain.DiscoveryResult.RETRYABLE_FAILURE) {
-            handler.postDelayed(discoveryRetry, 3_000);
+            postDelayed(discoveryRetry, 3_000);
         }
     }
 
@@ -1174,7 +1214,7 @@ final class CameraRuntimeHost {
             acceptCameraVehiclePowerState(parsed, line);
             return;
         }
-        handler.post(() -> {
+        post(() -> {
             if (lifetime.stopped()) return;
             JSONObject event = parsed;
             if (event != null && "motion_vehicle_state".equals(event.optString("kind"))) {
@@ -1262,10 +1302,22 @@ final class CameraRuntimeHost {
         boolean changed = wasAllowed != vehiclePower.ordinaryAllowed();
         handler.post(() -> {
             if (lifetime.stopped()) return;
+            if (distanceChanged && known && off && LegacyAccessibilityRecovery.applies()) {
+                try {
+                    LegacyAccessibilityRecovery.clearAfterVehicleOff(AvasNotificationAccess.userIdForUid(appUid));
+                } catch (java.io.IOException failure) {
+                    event("legacy_accessibility_restart_reset_failed", "error",
+                            com.byd.extend.remote.CameraViewingDiagnostics.describe(failure));
+                }
+            }
             helper.setVehiclePowerOff(!vehiclePower.ordinaryAllowed());
             if (lifetime.started() && changed) applyVehiclePower();
             if (lifetime.started()) send(EVENT, vehiclePowerStateLine, null);
         });
+    }
+
+    synchronized boolean vehicleConfirmedOn() {
+        return !lifetime.stopped() && vehiclePowerKnown && !vehiclePowerOff && vehiclePowerFailureCount == 0;
     }
 
     /** Queues the cached app-owned power snapshot before a new host's ATTACH transaction. */
@@ -1318,7 +1370,7 @@ final class CameraRuntimeHost {
             finally { data.recycle(); reply.recycle(); }
             Bundle result = decision;
             Throwable error = failure;
-            handler.post(() -> {
+            post(() -> {
                 if (worker != motionWorker || !motionWakeRecovery.matches(request,
                         motionSession, helper.motionProducerEpoch())) return;
                 if (error == null && result.getBoolean("retain")) {
@@ -1357,7 +1409,7 @@ final class CameraRuntimeHost {
 
     void loggingChanged() {
         distance.loggingChanged();
-        handler.post(() -> {
+        post(() -> {
             try { sendMotion(new JSONObject().put("kind", "motion_logging")); }
             catch (org.json.JSONException error) { event("motion_telemetry_error", "error", error.toString()); }
         });
@@ -1427,7 +1479,7 @@ final class CameraRuntimeHost {
             sendToClient(EVENT, line, null);
             return;
         }
-        if (!handler.post(() -> {
+        if (!post(() -> {
             if (lifetime.stopped() || !lifetime.started()) { journal.accept(line); return; }
             JSONObject event = parseEvent(line);
             if (event != null && "camera_producer_closed".equals(event.optString("kind")))
@@ -1454,7 +1506,7 @@ final class CameraRuntimeHost {
 
     private void send(int code, String line, Bundle settings) {
         if (android.os.Looper.myLooper() != handler.getLooper()) {
-            handler.post(() -> send(code, line, settings));
+            post(() -> send(code, line, settings));
             return;
         }
         sendToClient(code, line, settings);
@@ -1464,7 +1516,7 @@ final class CameraRuntimeHost {
         distanceHandler.post(() -> {
             if (lifetime.client() == target) distance.visibility(false);
         });
-        handler.post(() -> clientDied(target));
+        post(() -> clientDied(target));
     }
 
     private void sendToClient(int code, String line, Bundle settings) {
@@ -1505,7 +1557,7 @@ final class CameraRuntimeHost {
             runningCall = queued;
             try { queued.run(); } finally { runningCall = null; }
         };
-        if (!handler.post(dispatch)) {
+        if (!post(dispatch)) {
             queuedCalls.decrementAndGet();
             throw new IllegalStateException("camera runtime closed: " + operation);
         }
@@ -1551,6 +1603,7 @@ final class CameraRuntimeHost {
     }
 
     void shutdown() {
+        if (lifetime.stopped()) return;
         distance.shutdown();
         try { call("shutdown", () -> { stopOnHandler(); return null; }); }
         catch (Exception error) { event("camera_runtime_shutdown_error", "failure",
@@ -1571,6 +1624,7 @@ final class CameraRuntimeHost {
     }
 
     private void stopOnHandler() {
+        synchronized (dispatchLock) { acceptingCalls = false; }
         distance.shutdown();
         lifetime.shutdown(() -> {
             try { clearViewer(); }
@@ -1602,5 +1656,13 @@ final class CameraRuntimeHost {
             distanceHandler.post(() -> { diagnosticEvents.close(); distanceThread.quitSafely(); });
             thread.quitSafely();
         });
+    }
+
+    private boolean post(Runnable work) {
+        synchronized (dispatchLock) { return acceptingCalls && handler.post(work); }
+    }
+
+    private void postDelayed(Runnable work, long delay) {
+        synchronized (dispatchLock) { if (acceptingCalls) handler.postDelayed(work, delay); }
     }
 }

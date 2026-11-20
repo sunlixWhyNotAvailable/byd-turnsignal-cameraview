@@ -23,6 +23,7 @@ import java.util.UUID;
 /** App-owned, DUMP-protected persistence endpoint for shared camera preferences. */
 public final class CameraModeSettings extends ContentProvider {
     public static final String AUTHORITY = "com.byd.extend.camera_modes";
+    static final String METHOD_BLIND_WINDOWS = "connectTabletBlindWindows";
     public static final String METHOD_SNAPSHOT = "snapshot";
     public static final String METHOD_SET = "set";
     public static final String METHOD_SET_SETTING = "setSetting";
@@ -39,6 +40,8 @@ public final class CameraModeSettings extends ContentProvider {
     @Override public boolean onCreate() { return true; }
 
     @Override public Bundle call(String method, String arg, Bundle extras) {
+        if (METHOD_BLIND_WINDOWS.equals(method))
+            return connectBlindWindows(extras);
         verifyCaller();
         long callerIdentity = Binder.clearCallingIdentity();
         try {
@@ -174,9 +177,10 @@ public final class CameraModeSettings extends ContentProvider {
     }
 
     private static Bundle snapshot(Context context) {
-        MotionConfig config = MotionConfig.read(context);
+        MotionConfig config = MotionConfig.readEffective(context);
         Bundle result = new Bundle();
         result.putBoolean("available", true);
+        result.putBoolean("motionAvailable", MotionOemSupport.isAvailable(context));
         result.putBoolean("tabletEnabled", config.warningEnabled);
         result.putBoolean("recordingEnabled", config.recordingEnabled);
         result.putBoolean(SETTING_MIRROR_CABIN, context.getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -194,6 +198,30 @@ public final class CameraModeSettings extends ContentProvider {
             throw new IllegalStateException("invalid Motion apply status", failure);
         }
         return result;
+    }
+
+    private Bundle connectBlindWindows(Bundle extras) {
+        Context context = getContext();
+        context.enforceCallingPermission(Manifest.permission.DUMP, "blind-window access requires DUMP");
+        int pid = Binder.getCallingPid();
+        if (Binder.getCallingUid() != 2000 || pid <= 0
+                || android.os.Build.VERSION.SDK_INT != 29 || !CameraOverlayHost.legacyPlatform())
+            throw new SecurityException("legacy blind-window caller denied");
+        IBinder events = extras == null ? null : extras.getBinder("callback");
+        if (events == null) throw new IllegalArgumentException("missing blind-window callback");
+        // Authenticate against the current camera shell before constructing any app-owned window.
+        try {
+            IBinder shell = (IBinder) Class.forName("android.os.ServiceManager")
+                    .getMethod("getService", String.class).invoke(null, CameraShellProtocol.SERVICE_NAME);
+            if (shell == null || TurnSignalController.readCameraHelperPid(shell) != pid)
+                throw new SecurityException("caller is not the registered camera shell");
+            Bundle result = new Bundle();
+            result.putBinder("windows", CameraShellMain.ShellBinder.appWindows(context, pid, events));
+            return result;
+        } catch (Exception error) {
+            Log.e(TAG, "connect tablet blind windows", error);
+            throw new IllegalStateException("connect tablet blind windows", error);
+        }
     }
 
     private void verifyCaller() {

@@ -143,10 +143,10 @@ public final class CameraShellMain {
         private final Handler handler;
         private final int appUid;
         private final int versionCode;
-        private final ShellCameraOverlay[] overlays =
-                new ShellCameraOverlay[CameraOverlayProfile.COUNT];
-        private final ShellReverseCameraOverlay[] reverseOverlays =
-                new ShellReverseCameraOverlay[2];
+        private final ShellCameraOverlay[] overlays;
+        private final ShellReverseCameraOverlay[] reverseOverlays;
+        private final int windowOwnerPid;
+        private final LegacyBlindWindowPeer appWindows;
         private final ReverseVisibilityFence reverseVisibility = new ReverseVisibilityFence();
         private final Runnable processTerminator;
         private final DisplayManager displayManager;
@@ -162,7 +162,7 @@ public final class CameraShellMain {
                         clusterDisplayChanged(displayId, true);
                     }
                 };
-        private IBinder callback;
+        private volatile IBinder callback;
         private boolean stdoutFlushScheduled;
         private boolean processTerminationRequested;
         private boolean reversePrepareInProgress;
@@ -177,15 +177,39 @@ public final class CameraShellMain {
         ShellBinder(
                 Context context, Handler handler, int appUid, int versionCode,
                 Runnable processTerminator) {
-            if (processTerminator == null) {
+            this(context, handler, appUid, versionCode, processTerminator, 0);
+        }
+
+        static ShellBinder appWindows(Context context, int cameraShellPid, IBinder events)
+                throws RemoteException {
+            ShellBinder windows = new ShellBinder(context, new Handler(Looper.getMainLooper()),
+                    Process.myUid(), BuildConfig.VERSION_CODE, null, cameraShellPid);
+            windows.registerCallback(events);
+            return windows;
+        }
+
+        private ShellBinder(Context context, Handler handler, int appUid, int versionCode,
+                Runnable processTerminator, int windowOwnerPid) {
+            if (windowOwnerPid == 0 && processTerminator == null) {
                 throw new IllegalArgumentException("process terminator is null");
             }
             this.handler = handler;
             this.appUid = appUid;
             this.versionCode = versionCode;
             this.processTerminator = processTerminator;
-            for (CameraOverlayProfile profile : CameraOverlayProfile.values()) {
-                overlays[profile.id] = new ShellCameraOverlay(context, profile.id, this::emit);
+            this.windowOwnerPid = windowOwnerPid;
+            overlays = new ShellCameraOverlay[windowOwnerPid == 0
+                    ? CameraOverlayProfile.COUNT : CameraOverlayProfile.BLIND_COUNT];
+            for (int id = 0; id < overlays.length; id++)
+                overlays[id] = new ShellCameraOverlay(context, id, this::emit);
+            appWindows = windowOwnerPid == 0 && android.os.Build.VERSION.SDK_INT == 29
+                    && CameraOverlayHost.legacyPlatform()
+                    ? new LegacyBlindWindowPeer(context, appUid, handler, this::forwardEvent, this::emit)
+                    : null;
+            reverseOverlays = new ShellReverseCameraOverlay[windowOwnerPid == 0 ? 2 : 0];
+            if (windowOwnerPid != 0) {
+                displayManager = null;
+                return;
             }
             reverseOverlays[CameraDisplayTarget.TABLET] = new ShellReverseCameraOverlay(
                     context, CameraDisplayTarget.TABLET, reverseVisibility, this::emit);
@@ -207,6 +231,12 @@ public final class CameraShellMain {
         @Override
         protected boolean onTransact(int code, Parcel data, Parcel reply, int flags)
                 throws RemoteException {
+            if (windowOwnerPid != 0 && (Binder.getCallingUid() != 2000
+                    || Binder.getCallingPid() != windowOwnerPid
+                    || !isAppWindowCommand(code))) {
+                if (reply != null) reply.writeException(new SecurityException("blind-window caller or operation denied"));
+                return true;
+            }
             if (!CameraShellProtocol.isCallerAllowed(Binder.getCallingUid(), appUid)) {
                 if (reply != null) reply.writeException(new SecurityException("caller uid denied"));
                 return true;
@@ -272,6 +302,14 @@ public final class CameraShellMain {
                                     && !overlayAllowedWhileReverseActive(spec.cameraId)) {
                                 return CameraShellProtocol.PREPARE_DEFERRED;
                             }
+                            boolean tabletBlind = LegacyBlindWindowPeer.tabletBlind(spec.cameraId, spec.target);
+                            if (windowOwnerPid != 0 && !tabletBlind)
+                                throw new IllegalArgumentException("only tablet blind windows are supported");
+                            if (appWindows != null && tabletBlind) {
+                                overlay(spec.cameraId).close("window_owner_changed");
+                                return appWindows.prepare(spec);
+                            }
+                            if (appWindows != null) appWindows.close(spec.cameraId, "window_owner_changed");
                             overlay(spec.cameraId).prepare(spec);
                             return CameraShellProtocol.PREPARE_OK;
                         });
@@ -295,20 +333,33 @@ public final class CameraShellMain {
                 if (code == CameraShellProtocol.TX_OVERLAY_ACQUIRE_SURFACE) {
                     int cameraId = data.readInt();
                     int requestId = data.readInt();
-                    ShellCameraOverlay.SurfaceSnapshot snapshot = runOnMain(
-                            () -> overlay(cameraId).acquireSurface(requestId));
-                    reply.writeNoException();
-                    reply.writeInt(cameraId);
-                    reply.writeInt(snapshot.requestId);
-                    reply.writeInt(snapshot.surfaceGeneration);
-                    CameraGpuOutput.writeSurface(reply, snapshot.surface);
+                    ShellCameraOverlay.SurfaceSnapshot snapshot = runOnMain(() -> {
+                        IBinder peer = appWindow(cameraId);
+                        if (peer == null) return overlay(cameraId).acquireSurface(requestId);
+                        TurnSignalController.OverlaySurface copy = TurnSignalController.transactOverlayAcquire(
+                                peer, cameraId, requestId, appUid);
+                        return new ShellCameraOverlay.SurfaceSnapshot(copy.requestId,
+                                copy.surfaceGeneration, copy.surface, appUid, true);
+                    });
+                    try {
+                        reply.writeNoException();
+                        reply.writeInt(cameraId);
+                        reply.writeInt(snapshot.requestId);
+                        reply.writeInt(snapshot.surfaceGeneration);
+                        reply.writeInt(snapshot.ownerUid);
+                        CameraGpuOutput.writeSurface(reply, snapshot.surface);
+                    } finally {
+                        if (snapshot.parceledCopy) snapshot.surface.release();
+                    }
                     return true;
                 }
                 if (code == CameraShellProtocol.TX_OVERLAY_ARM_FRAME) {
                     OverlayFrameArm arm = OverlayFrameArm.fromWireFields(
                             data.readInt(), data.readInt(), data.readInt(), data.readInt());
                     runOnMain(() -> {
-                        overlay(arm.cameraId).armFirstFrame(arm);
+                        IBinder peer = appWindow(arm.cameraId);
+                        if (peer == null) overlay(arm.cameraId).armFirstFrame(arm);
+                        else TurnSignalController.transactOverlayFrame(peer, arm);
                         return null;
                     });
                     reply.writeNoException();
@@ -320,7 +371,10 @@ public final class CameraShellMain {
                     int surfaceGeneration = data.readInt();
                     boolean visible = data.readInt() != 0;
                     runOnMain(() -> {
-                        overlay(cameraId).setVisible(requestId, surfaceGeneration, visible);
+                        IBinder peer = appWindow(cameraId);
+                        if (peer == null) overlay(cameraId).setVisible(requestId, surfaceGeneration, visible);
+                        else TurnSignalController.transactOverlayVisibility(
+                                peer, cameraId, requestId, surfaceGeneration, visible);
                         return null;
                     });
                     reply.writeNoException();
@@ -330,6 +384,7 @@ public final class CameraShellMain {
                     int cameraId = data.readInt();
                     String reason = data.readString();
                     runOnMain(() -> {
+                        if (appWindows != null) appWindows.close(cameraId, reason);
                         overlay(cameraId).close(reason);
                         return null;
                     });
@@ -345,7 +400,10 @@ public final class CameraShellMain {
                     CameraShellProtocol.validateWarning(
                             cameraId, requestId, surfaceGeneration, edge, mode);
                     runOnMain(() -> {
-                        overlay(cameraId).setWarning(requestId, surfaceGeneration, edge, mode);
+                        IBinder peer = appWindow(cameraId);
+                        if (peer == null) overlay(cameraId).setWarning(requestId, surfaceGeneration, edge, mode);
+                        else TurnSignalController.transactOverlayWarning(
+                                peer, cameraId, requestId, surfaceGeneration, edge, mode);
                         return null;
                     });
                     reply.writeNoException();
@@ -575,6 +633,11 @@ public final class CameraShellMain {
                             cornerRadiusDp, transparencyPercent);
                     runOnMain(() -> {
                         Throwable[] failure = new Throwable[1];
+                        try {
+                            if (appWindows != null) appWindows.visuals(cornerRadiusDp, transparencyPercent);
+                        } catch (Exception error) {
+                            failure[0] = error;
+                        }
                         for (ShellCameraOverlay overlay : overlays) {
                             try {
                                 overlay.updateVisuals(cornerRadiusDp, transparencyPercent);
@@ -603,6 +666,17 @@ public final class CameraShellMain {
                         "stack", Log.getStackTraceString(error));
                 return true;
             }
+        }
+
+        private IBinder appWindow(int id) {
+            return appWindows == null ? null : appWindows.route(id);
+        }
+
+        private static boolean isAppWindowCommand(int code) {
+            return code >= CameraShellProtocol.TX_OVERLAY_PREPARE
+                    && code <= CameraShellProtocol.TX_OVERLAY_SET_WARNING
+                    || code == CameraShellProtocol.TX_BLIND_CLOSE_BATCH
+                    || code == CameraShellProtocol.TX_UPDATE_VISUALS;
         }
 
         private void closeAll(String reason) {
@@ -811,7 +885,9 @@ public final class CameraShellMain {
         }
 
         private ShellCameraOverlay overlay(int cameraId) {
-            return overlays[CameraOverlayProfile.of(cameraId).id];
+            if (cameraId < 0 || cameraId >= overlays.length)
+                throw new IllegalArgumentException("invalid overlay camera ID " + cameraId);
+            return overlays[cameraId];
         }
 
         private void closeOverlays(String reason) {
@@ -820,6 +896,11 @@ public final class CameraShellMain {
 
         private void closeOverlays(String reason, int count) {
             Throwable failure = null;
+            try {
+                if (appWindows != null) appWindows.closeAll(reason);
+            } catch (Exception error) {
+                failure = error;
+            }
             for (int i = 0; i < count; i++) {
                 try {
                     overlays[i].close(reason);
@@ -840,13 +921,29 @@ public final class CameraShellMain {
         }
 
         private <T> T runOnMain(java.util.concurrent.Callable<T> callable) throws Exception {
-            if (Looper.myLooper() == handler.getLooper()) return callable.call();
-            FutureTask<T> task = new FutureTask<>(callable);
+            if (Looper.myLooper() == handler.getLooper()) {
+                if (windowOwnerPid == 0) return callable.call();
+                // A nested synchronous Binder call can arrive directly on the app UI thread.
+                long identity = Binder.clearCallingIdentity();
+                try { return callable.call(); }
+                finally { Binder.restoreCallingIdentity(identity); }
+            }
+            FutureTask<T> task = new FutureTask<>(() -> {
+                if (windowOwnerPid != 0) {
+                    IBinder owner = callback;
+                    if (owner == null || !owner.isBinderAlive())
+                        throw new IllegalStateException("blind-window owner disconnected");
+                }
+                return callable.call();
+            });
             if (!handler.post(task)) {
                 throw new IllegalStateException("camera main handler rejected task");
             }
             try {
                 return task.get(5, TimeUnit.SECONDS);
+            } catch (java.util.concurrent.TimeoutException | InterruptedException error) {
+                if (windowOwnerPid != 0) task.cancel(false);
+                throw error;
             } catch (java.util.concurrent.ExecutionException error) {
                 Throwable cause = error.getCause();
                 if (cause instanceof Exception) throw (Exception) cause;
@@ -878,7 +975,7 @@ public final class CameraShellMain {
             if (value == null) throw new IllegalArgumentException("callback is null");
             callback = value;
             value.linkToDeath(() -> handler.post(() -> callbackDied(value)), 0);
-            emit("camera_shell_callback_registered", "shell_uid", Process.myUid());
+            if (windowOwnerPid == 0) emit("camera_shell_callback_registered", "shell_uid", Process.myUid());
         }
 
         private synchronized void callbackDied(IBinder value) {
@@ -886,8 +983,12 @@ public final class CameraShellMain {
             callback = null;
             try {
                 closeAll("controller_died");
+            } catch (RuntimeException error) {
+                if (windowOwnerPid == 0) throw error;
+                Log.e("BlindWindow", "dispose windows after camera shell death", error);
             } finally {
-                terminateProcessOnce();
+                if (windowOwnerPid == 0) terminateProcessOnce();
+                else diagnosticEvents.close();
             }
         }
 
@@ -927,7 +1028,7 @@ public final class CameraShellMain {
         private final AsyncServiceLog diagnosticEvents = new AsyncServiceLog(this::forwardEvent, null);
         private void forwardEvent(String line) {
             String kind = DiagnosticLogPolicy.kind(line);
-            if (DiagnosticLogPolicy.shouldPersist(kind)) {
+            if (windowOwnerPid == 0 && DiagnosticLogPolicy.shouldPersist(kind)) {
                 DiagnosticLogPolicy.print(line);
                 scheduleStdoutFlush();
             }
@@ -1012,7 +1113,7 @@ public final class CameraShellMain {
                 operation = "Typeface.getSystemFontMap";
                 getSystemFontMap = typeface.getMethod("getSystemFontMap");
             } catch (NoSuchMethodException missingGetter) {
-                logSystemFontEvent("camera_shell_font_path_selected",
+                logShellEvent("camera_shell_font_path_selected",
                         "Typeface.getSystemFontMap", "legacy_static/method_absent", null);
                 operation = "Typeface.DEFAULT";
                 if (typeface.getField("DEFAULT").get(null) == null)
@@ -1027,7 +1128,7 @@ public final class CameraShellMain {
                             "Typeface.create(sans-serif, NORMAL) returned null");
                 return;
             }
-            logSystemFontEvent("camera_shell_font_path_selected",
+            logShellEvent("camera_shell_font_path_selected",
                     "Typeface.getSystemFontMap", "modern_system_font_map", null);
             operation = "Typeface.getSystemFontMap";
             Object current = getSystemFontMap.invoke(null);
@@ -1035,12 +1136,12 @@ public final class CameraShellMain {
             operation = "Typeface.loadPreinstalledSystemFontMap";
             typeface.getMethod("loadPreinstalledSystemFontMap").invoke(null);
         } catch (Exception | Error failure) {
-            logSystemFontEvent("camera_shell_font_init_failed", operation, null, failure);
+            logShellEvent("camera_shell_font_init_failed", operation, null, failure);
             throw failure;
         }
     }
 
-    private static void logSystemFontEvent(
+    private static void logShellEvent(
             String kind, String operation, String reason, Throwable error) {
         try {
             Map<String, Object> fields = eventFieldMap(

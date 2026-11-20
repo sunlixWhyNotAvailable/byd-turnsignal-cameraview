@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="motion_detector_unavailable">Предупреждения и запись по движению недоступны: отсутствует штатный детектор или его библиотеки. Удалённый просмотр и очистка архива доступны.</string>
+    <string name="camera_pi_mode_unavailable">Этот вид не поддерживается установленным штатным обработчиком.</string>
     <string name="motion_recording_sensitivity">"Чувствительность записи"</string>
     <string name="motion_sensitivity_low">"Низкая"</string>
     <string name="motion_sensitivity_medium">"Средняя"</string>

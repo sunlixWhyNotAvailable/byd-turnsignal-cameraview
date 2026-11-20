@@ -29,7 +29,7 @@ final class ShellCameraOverlay implements BlindSpotCameraView.Callback {
     private final BiConsumer<String, Object[]> eventSink;
 
     private Context windowContext;
-    private WindowlessOverlayHost windowless;
+    private CameraOverlayHost windowless;
     private FrameLayout root;
     private FrameLayout previewLayer;
     private BlindSpotCameraView preview;
@@ -259,9 +259,9 @@ final class ShellCameraOverlay implements BlindSpotCameraView.Callback {
 
     void setVisible(
             int expectedRequestId, int expectedSurfaceGeneration, boolean nextVisible) {
-        if (root == null) throw new IllegalStateException("overlay window unavailable");
         if (!nextVisible && !matchesSurfaceRequest(active, requestId, surfaceGeneration,
                 expectedRequestId, expectedSurfaceGeneration)) return;
+        if (root == null) throw new IllegalStateException("overlay window unavailable");
         if (nextVisible) {
             requireCurrent(expectedRequestId, expectedSurfaceGeneration);
             if (completedFrameRequestId != expectedRequestId
@@ -327,15 +327,17 @@ final class ShellCameraOverlay implements BlindSpotCameraView.Callback {
         background.setCornerRadius(dp(cornerRadiusDp));
         root.invalidateOutline();
         if (previewLayer != null) {
-            previewLayer.setAlpha(WindowlessOverlayHost.alphaForTransparency(
+            previewLayer.setAlpha(CameraOverlayHost.alphaForTransparency(
                     transparencyPercent));
         }
     }
 
     void close(String reason) {
-        FrameLayout activeRoot = root;
-        if (activeRoot == null || !active) return;
-        quiesce(reason);
+        try {
+            quiesce(reason);
+        } finally {
+            disposeAppWindow();
+        }
     }
 
     private void quiesce(String reason) {
@@ -347,7 +349,7 @@ final class ShellCameraOverlay implements BlindSpotCameraView.Callback {
         if (activePreview != null) {
             activePreview.setCallback(null);
         }
-        WindowlessOverlayHost activeHost = windowless;
+        CameraOverlayHost activeHost = windowless;
         int closedTarget = activeTarget;
         int closedDisplayId = activeDisplayId;
         active = false;
@@ -366,11 +368,33 @@ final class ShellCameraOverlay implements BlindSpotCameraView.Callback {
                     "reason", safeReason(reason),
                     "target", CameraDisplayTarget.name(closedTarget),
                     "display_id", closedDisplayId,
-                    "reusable", true);
+                    "reusable", !(activeHost instanceof AppBlindWindow));
         } catch (Throwable error) {
             emit("camera_overlay_error", "stage", "remove_window",
                     "error", StockAvmShellProtocol.diagnostic(error));
         }
+    }
+
+    private void disposeAppWindow() {
+        if (!(windowless instanceof AppBlindWindow)) return;
+        preview.setCallback(null);
+        RuntimeException failure = null;
+        try { preview.retireCameraInput(); }
+        catch (RuntimeException error) { failure = error; }
+        try { ((AppBlindWindow) windowless).remove(); }
+        catch (RuntimeException cleanup) {
+            if (failure == null) throw cleanup;
+            failure.addSuppressed(cleanup);
+            throw failure;
+        }
+        active = false;
+        visible = false;
+        root = null;
+        windowless = null;
+        preview = null;
+        previewLayer = null;
+        warningGlow = null;
+        if (failure != null) throw failure;
     }
 
     boolean isOpen() {
@@ -455,7 +479,7 @@ final class ShellCameraOverlay implements BlindSpotCameraView.Callback {
         nextPreview.applyDirectCameraCrop(spec.crop());
         FrameLayout nextPreviewLayer = new FrameLayout(windowContext);
         nextPreviewLayer.setBackgroundColor(Color.TRANSPARENT);
-        nextPreviewLayer.setAlpha(WindowlessOverlayHost.alphaForTransparency(
+        nextPreviewLayer.setAlpha(CameraOverlayHost.alphaForTransparency(
                 spec.transparencyPercent));
         nextPreviewLayer.addView(nextPreview, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -486,10 +510,10 @@ final class ShellCameraOverlay implements BlindSpotCameraView.Callback {
         previewLayer = nextPreviewLayer;
         preview = nextPreview;
         warningGlow = nextWarningGlow;
-        WindowlessOverlayHost nextHost = new WindowlessOverlayHost(
+        CameraOverlayHost nextHost = CameraOverlayHost.create(
                 windowContext, display,
-                CameraOverlayProfile.isMirror(cameraId) ? WindowlessOverlayHost.mirrorLayer()
-                        : WindowlessOverlayHost.cameraLayer(cameraId),
+                CameraOverlayProfile.isMirror(cameraId) ? CameraOverlayHost.mirrorLayer()
+                        : CameraOverlayHost.cameraLayer(cameraId),
                 CameraOverlayProfile.isMirror(cameraId) ? "mirror"
                         : CameraOverlayProfile.isParking(cameraId) ? "parking" : "blind",
                 cameraId, eventSink);
@@ -505,12 +529,14 @@ final class ShellCameraOverlay implements BlindSpotCameraView.Callback {
             previewLayer = null;
             preview = null;
             warningGlow = null;
-            throw new CameraShellProtocol.PrepareRestartRequired("overlay_attach_failed");
+            throw nextHost.attachFailure("overlay_attach_failed", error);
         }
         emit("camera_overlay_window", "state", "added",
                 "request_id", requestId, "width", spec.width, "height", spec.height,
                 "x", spec.x, "y", spec.y, "layer", nextHost.layer(),
                 "alpha", 0.0f, "trusted_api", nextHost.trustedApi(),
+                "window_owner_uid", android.os.Process.myUid(),
+                "window_owner_pid", android.os.Process.myPid(),
                 "corner_radius_dp", spec.cornerRadiusDp,
                 "transparency_percent", spec.transparencyPercent,
                 "target", CameraDisplayTarget.name(spec.target),
@@ -525,7 +551,7 @@ final class ShellCameraOverlay implements BlindSpotCameraView.Callback {
 
     private void updateWindow(CameraShellProtocol.OverlaySpec spec) {
         visible = false;
-        previewLayer.setAlpha(WindowlessOverlayHost.alphaForTransparency(
+        previewLayer.setAlpha(CameraOverlayHost.alphaForTransparency(
                 spec.transparencyPercent));
         preview.applyRawFallbackCrop(spec.rawFallbackCrop);
         preview.applyDewarpSourceRoi(
@@ -537,9 +563,10 @@ final class ShellCameraOverlay implements BlindSpotCameraView.Callback {
         background.setCornerRadius(dp(spec.cornerRadiusDp));
         applyBorder(root, spec);
         try {
+            if (windowless instanceof AppBlindWindow) windowless.setVisible(false, 0f);
             windowless.setPosition(spec.x, spec.y);
             if (CameraOverlayProfile.isMirror(cameraId)) windowless.setStrictVisible(false, 1.0f);
-            else windowless.setVisible(false, 1.0f);
+            else if (!(windowless instanceof AppBlindWindow)) windowless.setVisible(false, 1.0f);
         } catch (Exception error) {
             throw new IllegalStateException("windowless geometry update failed", error);
         }
@@ -586,6 +613,7 @@ final class ShellCameraOverlay implements BlindSpotCameraView.Callback {
         completedFrameEpoch = 0;
         visible = false;
         clearWarning("surface_destroyed");
+        if (windowless instanceof AppBlindWindow) hideFailedRenderer();
         emit("camera_overlay_surface", "state", "destroyed",
                 "request_id", requestId, "surface_generation", surfaceGeneration);
     }
@@ -786,7 +814,16 @@ final class ShellCameraOverlay implements BlindSpotCameraView.Callback {
         final int surfaceGeneration;
         final Surface surface;
 
+        final int ownerUid;
+        final boolean parceledCopy;
+
         SurfaceSnapshot(int requestId, int surfaceGeneration, Surface surface) {
+            this(requestId, surfaceGeneration, surface, android.os.Process.myUid(), false);
+        }
+
+        SurfaceSnapshot(int requestId, int surfaceGeneration, Surface surface, int ownerUid, boolean parceledCopy) {
+            this.ownerUid = ownerUid;
+            this.parceledCopy = parceledCopy;
             this.requestId = requestId;
             this.surfaceGeneration = surfaceGeneration;
             this.surface = surface;

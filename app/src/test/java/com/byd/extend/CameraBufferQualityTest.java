@@ -4,6 +4,21 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public final class CameraBufferQualityTest {
+    /** Sizes from the DiLink 3.0 SurfaceFlinger dump: mirror pane 960x270, blind-spot panes 288x216. */
+    @Test public void android10BufferKeepsPaneAspectWithinSamePixelBudgetAndCaptureLimits() {
+        int[][] cases = {{792, 536, 960, 270, 1920, 1300}, {792, 536, 288, 216, 1920, 1300},
+                {1152, 780, 768, 540, 1920, 1300}, {792, 536, 960, 270, 1182, 800}};
+        for (int[] c : cases) {
+            int[] size = CameraBufferQuality.matchPaneAspect(new int[]{c[0], c[1]}, c[2], c[3], c[4], c[5]);
+            double paneAspect = c[2] / (double) c[3];
+            assertEquals(paneAspect, size[0] / (double) size[1], paneAspect * 0.01);
+            assertTrue(size[0] <= c[4] && size[1] <= c[5]);
+            assertTrue((double) size[0] * size[1] <= c[0] * (double) c[1] * 1.01);
+        }
+        int[] unmeasured = {792, 536};
+        assertSame(unmeasured, CameraBufferQuality.matchPaneAspect(unmeasured, 1, 1, 1920, 1300));
+    }
+
     @Test public void fullFrameFitAndUnmeasuredPanesPreserveCapturePolicy() {
         for (int quality = 0; quality <= 3; quality++) {
             for (int[] pane : new int[][]{{487, 220}, {1280, 720}, {1, 1}}) {

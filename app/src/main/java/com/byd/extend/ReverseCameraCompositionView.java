@@ -1012,6 +1012,13 @@ final class ReverseCameraCompositionView extends FrameLayout {
                 && previewBaseGeometryMatches();
     }
 
+    boolean legacyPresentationReady() {
+        for (PaneView pane : panes)
+            if (pane.targetActive && !pane.texture.legacyPresentationReady()) return false;
+        return centralFrontPane == null || !centralFrontPane.targetActive
+                || centralFrontPane.texture.legacyPresentationReady();
+    }
+
     boolean centralFrontSurfaceRecoveryPending() {
         return centralFrontSurfaceRecoveryPending;
     }

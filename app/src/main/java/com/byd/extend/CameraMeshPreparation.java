@@ -115,9 +115,7 @@ final class CameraMeshPreparation {
                     target == CameraDisplayTarget.TABLET ? Math.round(16 * density) : 0,
                     target == CameraDisplayTarget.TABLET ? Math.round(36 * density) : 0,
                     target == CameraDisplayTarget.TABLET ? Math.round(88 * density) : 0);
-            int[] size = BlindSpotCameraView.paneBoundedBufferSize(
-                    spec.width, spec.height, spec.bufferQuality,
-                    spec.dewarp.enabled ? spec.crop() : spec.rawFallbackCrop);
+            int[] size = meshSize(spec);
             add(requests, spec.dewarp, spec.rawFallbackCrop, size[0], size[1]);
         }
     }
@@ -130,9 +128,7 @@ final class CameraMeshPreparation {
             CameraShellProtocol.OverlaySpec spec = ParkingCameraController.buildOverlaySpec(
                     profile, 1, CameraDisplayTarget.TABLET,
                     metrics.widthPixels, metrics.heightPixels, settings);
-            int[] size = BlindSpotCameraView.paneBoundedBufferSize(
-                    spec.width, spec.height, spec.bufferQuality,
-                    spec.dewarp.enabled ? spec.crop() : spec.rawFallbackCrop);
+            int[] size = meshSize(spec);
             add(requests, spec.dewarp, spec.rawFallbackCrop, size[0], size[1]);
         }
     }
@@ -152,10 +148,17 @@ final class CameraMeshPreparation {
             List<CameraMeshCache.Request> requests) {
         CameraShellProtocol.OverlaySpec spec = RearviewMirrorController.buildMeshPreparationSpec(
                 settings, 1, front, target, metrics.widthPixels, metrics.heightPixels);
-        int[] size = BlindSpotCameraView.paneBoundedBufferSize(
-                spec.width, spec.height, spec.bufferQuality,
-                spec.dewarp.enabled ? spec.crop() : spec.rawFallbackCrop);
+        int[] size = meshSize(spec);
         add(requests, spec.dewarp, spec.rawFallbackCrop, size[0], size[1]);
+    }
+
+    private static int[] meshSize(CameraShellProtocol.OverlaySpec spec) {
+        if (android.os.Build.VERSION.SDK_INT == 29) {
+            // Legacy outputs use pane-shaped buffers, separate from the mesh capture aspect.
+            return BlindSpotCameraView.paneBoundedBufferSize(spec.width, spec.height, spec.bufferQuality);
+        }
+        return BlindSpotCameraView.paneBoundedBufferSize(spec.width, spec.height, spec.bufferQuality,
+                spec.dewarp.enabled ? spec.crop() : spec.rawFallbackCrop);
     }
 
     private static void add(List<CameraMeshCache.Request> requests, CameraDewarpConfig config,

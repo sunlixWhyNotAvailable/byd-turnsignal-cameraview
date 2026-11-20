@@ -13,13 +13,20 @@ import org.json.JSONObject;
 final class MotionOemRetentionState {
     final boolean enabled, primarySd, suspended;
     final int limitGb;
+    final boolean needsRewrite;
 
     MotionOemRetentionState(boolean enabled, boolean primarySd, int limitGb, boolean suspended) {
+        this(enabled, primarySd, limitGb, suspended, false);
+    }
+
+    private MotionOemRetentionState(boolean enabled, boolean primarySd, int limitGb,
+            boolean suspended, boolean needsRewrite) {
         if (limitGb < 0) throw new IllegalArgumentException("negative OEM quota");
         this.enabled = enabled;
         this.primarySd = primarySd;
         this.limitGb = limitGb;
         this.suspended = suspended;
+        this.needsRewrite = needsRewrite;
     }
 
     static MotionOemRetentionState from(MotionConfig config) {
@@ -70,10 +77,19 @@ final class MotionOemRetentionState {
         if (file.length() > 4096) throw new IOException("OEM retention state exceeds limit");
         try {
             JSONObject json = new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
-            if (json.getInt("version") != 1 || json.getInt("ownerUid") != ownerUid)
-                throw new IOException("OEM retention state ownership/version mismatch");
-            return new MotionOemRetentionState(json.getBoolean("enabled"), json.getBoolean("sd"),
+            int version = json.getInt("version"), storedOwner = json.getInt("ownerUid");
+            if (version != 1)
+                throw new IOException("Unsupported OEM retention version=" + version
+                        + " stored_uid=" + storedOwner + " current_uid=" + ownerUid);
+            MotionOemRetentionState saved = new MotionOemRetentionState(json.getBoolean("enabled"), json.getBoolean("sd"),
                     json.getInt("limitGb"), json.getBoolean("suspended"));
+            if (storedOwner != ownerUid) {
+                System.out.println("oem_retention_owner_changed stored_uid=" + storedOwner
+                        + " current_uid=" + ownerUid + " version=" + version + " awaiting_current_config=true");
+                // Never inherit deletion authority across an app reinstall/UID change.
+                return new MotionOemRetentionState(false, false, 0, false, true);
+            }
+            return saved;
         } catch (JSONException | IllegalArgumentException invalid) {
             throw new IOException("Invalid OEM retention state", invalid);
         }

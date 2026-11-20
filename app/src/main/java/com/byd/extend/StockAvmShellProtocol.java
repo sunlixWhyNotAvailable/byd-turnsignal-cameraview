@@ -13,10 +13,11 @@ final class StockAvmShellProtocol {
     static final String CANCELLATION_DESCRIPTOR = "com.byd.extend.IStockAvmCancellation";
     static final String LOCK_PATH = "/data/local/tmp/bydextend_avm.lock";
     static final String LOG_PATH = "/data/local/tmp/bydextend_avm.log";
-    static final int VERSION = 13;
+    static final int VERSION = 14;
     static final int OPEN_RESULT_OK = 0;
     static final int OPEN_RESULT_BYD_CONFIG_EACCES = 1;
     static final int OPEN_RESULT_RENDERER_CONFIG = 2;
+    static final int OPEN_RESULT_PI_CONFIG = 3;
 
     static final class RendererConfigurationException extends Exception {
         RendererConfigurationException(String diagnostic) { super(diagnostic); }
@@ -53,6 +54,24 @@ final class StockAvmShellProtocol {
 
     static String errorReference(int shellPid, int requestId, int attempt) {
         return "byd_cloud_stat:" + shellPid + ":" + requestId + ":" + attempt;
+    }
+
+    static boolean isPiConfigurationFailure(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof LegacyStockAvm.ConfigurationException) return true;
+            if (cause instanceof StockAvmPreview.StageException
+                    && "initialize_legacy_pi".equals(((StockAvmPreview.StageException) cause).stage)) {
+                for (Throwable nested = cause; nested != null; nested = nested.getCause())
+                    if (nested instanceof SecurityException) return true;
+            }
+        }
+        return false;
+    }
+
+    static final class PiConfigurationException extends Exception {
+        PiConfigurationException(String reference, String diagnostic) {
+            super("PI configuration rejected; error_ref=" + reference + "\n" + diagnostic);
+        }
     }
 
     static final class BydConfigAccessDeniedException extends Exception {

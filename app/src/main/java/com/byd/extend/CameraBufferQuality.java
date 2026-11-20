@@ -87,6 +87,28 @@ final class CameraBufferQuality {
                 Math.round(height * (float) sourceWidth / sourceHeight))), height};
     }
 
+    /**
+     * Android 10 rounds a scaled child layer with the average of its X/Y scales, so a buffer whose
+     * aspect differs from the pane gets oval corners. Keep the same pixel budget at the pane aspect,
+     * within the capture limits. The dewarp mesh uses the capture aspect, so it is unaffected.
+     */
+    static int[] matchPaneAspect(int[] size, int paneWidth, int paneHeight, int maxWidth, int maxHeight) {
+        if (paneWidth <= 1 || paneHeight <= 1 || size[0] <= 0 || size[1] <= 0) return size;
+        double aspect = paneWidth / (double) paneHeight;
+        double area = size[0] * (double) size[1];
+        int width = (int) Math.max(1, Math.round(Math.sqrt(area * aspect)));
+        int height = (int) Math.max(1, Math.round(Math.sqrt(area / aspect)));
+        if (width > maxWidth) {
+            width = maxWidth;
+            height = (int) Math.max(1, Math.round(width / aspect));
+        }
+        if (height > maxHeight) {
+            height = maxHeight;
+            width = (int) Math.max(1, Math.round(height * aspect));
+        }
+        return new int[]{width, height};
+    }
+
     /** Position and mirroring do not affect allocation, including transient steering offsets. */
     static int cropNativeHeight(int sourceWidth, int sourceHeight,
             float cropWidth, float cropHeight, int rotationDegrees,

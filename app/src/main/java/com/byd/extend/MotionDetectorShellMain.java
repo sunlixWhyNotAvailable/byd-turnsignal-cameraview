@@ -994,6 +994,7 @@ public final class MotionDetectorShellMain {
 
     private ConfigureResult configureOnControl(String configJson, IBinder configureCallback,
             String requestToken) throws Exception {
+        configJson = MotionOemSupport.effective(systemContext, MotionConfig.parse(configJson)).toJson();
         MotionConfig cameraSettings = MotionConfig.parse(configJson).cameraConfig();
         ManualCheck check = manualCheck;
         boolean deferSensitivityUntilCheckEnds = false;
@@ -1660,6 +1661,7 @@ public final class MotionDetectorShellMain {
             checkResult(check, MotionCheckupClient.OK, "access_ok", "Authenticated shell worker; Power=ON", false);
             check.stage = MotionCheckupClient.DETECTOR;
             checkResult(check, MotionCheckupClient.RUNNING, "", "", false);
+            MotionOemSupport.checkLegacy(systemContext);
             if (teardownPending && !lastError.isEmpty()) {
                 completeCheck(check, MotionCheckupClient.ERROR, "cleanup_pending", lastError, false);
                 return;
@@ -1959,7 +1961,7 @@ public final class MotionDetectorShellMain {
             failure.printStackTrace(System.err);
         }
         try {
-            MotionSessionConfigStore.Snapshot saved = configStore.read();
+            MotionSessionConfigStore.Snapshot saved = readSupportedConfig();
             if (saved != null && sessionId == null) startConfiguredSession(saved);
         } catch (Throwable error) {
             state = "error";
@@ -1970,6 +1972,14 @@ public final class MotionDetectorShellMain {
 
     private boolean startConfiguredSession(MotionSessionConfigStore.Snapshot snapshot) throws Exception {
         return startConfiguredSession(snapshot, null, null);
+    }
+
+    private MotionSessionConfigStore.Snapshot readSupportedConfig() throws Exception {
+        MotionSessionConfigStore.Snapshot saved = configStore.read();
+        if (saved == null) return null;
+        MotionConfig effective = MotionOemSupport.effective(systemContext, saved.config);
+        // This is a helper cache, not the user's preferences; retain independent viewing/cellular work.
+        return effective == saved.config ? saved : configStore.write(effective.toJson());
     }
 
     private boolean startConfiguredSession(MotionSessionConfigStore.Snapshot snapshot,
@@ -2176,7 +2186,7 @@ public final class MotionDetectorShellMain {
         // The event may precede persisted-config restoration or an app configure call. Resume
         // the latest enabled intent without requiring a previous active session as a gate.
         if (shuttingDown || sessionRuntime.suspended()) return;
-        MotionSessionConfigStore.Snapshot latest = configStore.read();
+        MotionSessionConfigStore.Snapshot latest = readSupportedConfig();
         if (latest != null) startConfiguredSession(latest);
     }
 
@@ -3038,6 +3048,11 @@ public final class MotionDetectorShellMain {
         return new MotionYuvPacker.Plane(view, plane.getRowStride(), plane.getPixelStride());
     }
 
+    private static boolean readCameraOperationReply(Parcel reply) {
+        reply.readException();
+        return reply.readInt() == 1;
+    }
+
     private boolean cameraOperation(int operation, String id, Surface detector,
             Surface[] recording, int requestId) throws Exception {
         if (Process.myUid() != 2000) throw new SecurityException("camera Surface routing requires shell UID");
@@ -3064,8 +3079,21 @@ public final class MotionDetectorShellMain {
                 if (operation == MotionDetectorProtocol.CAMERA_BIND_WORKER) workerBound = false;
                 throw new IllegalStateException("camera runtime did not accept auxiliary operation " + operation);
             }
-            reply.readException();
-            boolean accepted = reply.readInt() == 1;
+            boolean accepted;
+            try {
+                accepted = operation == MotionDetectorProtocol.CAMERA_BIND_WORKER
+                        ? CameraRuntimeFailure.readReply(reply) == 1 : readCameraOperationReply(reply);
+            } catch (CameraRuntimeFailure failure) {
+                if (operation == MotionDetectorProtocol.CAMERA_BIND_WORKER
+                        && (failure.errorCode == TurnSignalShellProtocol.MOTION_BIND_REJECTED
+                        || failure.errorCode == TurnSignalShellProtocol.MOTION_BIND_REJECTED_TERMINAL)) {
+                    workerBound = false;
+                    expectedSourceEpoch = "";
+                    logEvent("motion_camera_bind_rejected", id, "acquired", false,
+                            "error_code", failure.errorCode, "diagnostic", failure.getMessage());
+                }
+                throw failure;
+            }
             if (operation == MotionDetectorProtocol.CAMERA_LAYOUT) {
                 if (!accepted || reply.dataAvail() != Long.BYTES)
                     throw new IllegalStateException("camera runtime did not return a Motion layout");
@@ -5080,7 +5108,7 @@ public final class MotionDetectorShellMain {
         void prepare() throws Exception {
             PackageInfo packageInfo = context.getPackageManager().getPackageInfo(
                     MotionDetectorProtocol.OEM_PACKAGE, 0);
-            info = context.getPackageManager().getApplicationInfo(MotionDetectorProtocol.OEM_PACKAGE, 0);
+            info = MotionOemSupport.require(context);
             System.out.println("motion_oem_package version=" + packageInfo.versionCode
                     + " sourceDir=" + info.sourceDir + " nativeLibraryDir=" + info.nativeLibraryDir);
             if (info.sourceDir == null || info.sourceDir.isEmpty()

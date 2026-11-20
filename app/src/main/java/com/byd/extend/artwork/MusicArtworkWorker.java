@@ -1,6 +1,5 @@
 package com.byd.extend.artwork;
 
-import android.content.AttributionSource;
 import android.content.ContentValues;
 import android.database.Cursor;
 import android.net.Uri;
@@ -11,6 +10,7 @@ import android.os.Looper;
 import org.json.JSONObject;
 import java.io.*;
 import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.net.*;
 import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
@@ -247,11 +247,52 @@ public final class MusicArtworkWorker {
         }
     }
 
+    /** Resolve the real platform ABI before invoking any provider operation. */
+    static final class ProviderMethods {
+        final Class<?> callerType;
+        final Method query, update;
+        final boolean legacy;
+
+        ProviderMethods() throws Exception {
+            Class<?> provider = Class.forName("android.content.IContentProvider");
+            Class<?> cancellation = Class.forName("android.os.ICancellationSignal");
+            Class<?> type;
+            Method read, write;
+            try {
+                type = Class.forName("android.content.AttributionSource");
+                read = provider.getMethod("query", type, Uri.class, String[].class, Bundle.class, cancellation);
+                write = provider.getMethod("update", type, Uri.class, ContentValues.class, Bundle.class);
+            } catch (ClassNotFoundException | NoSuchMethodException modernAbsent) {
+                type = String.class;
+                try {
+                    read = provider.getMethod("query", type, Uri.class, String[].class, Bundle.class, cancellation);
+                    write = provider.getMethod("update", type, Uri.class, ContentValues.class, String.class, String[].class);
+                } catch (NoSuchMethodException legacyAbsent) {
+                    legacyAbsent.addSuppressed(modernAbsent);
+                    throw legacyAbsent;
+                }
+            }
+            callerType = type;
+            legacy = type == String.class;
+            query = read;
+            update = write;
+        }
+
+        Object attribution() throws Exception {
+            // cellsservice_host executes this worker as root, which has no Android package.
+            if (legacy) return null;
+            Class<?> builder = Class.forName("android.content.AttributionSource$Builder");
+            return builder.getMethod("build").invoke(builder.getConstructor(int.class)
+                    .newInstance(android.os.Process.myUid()));
+        }
+    }
+
     private static final class Provider implements Closeable {
         final Object am, provider;
         final Class<?> ami = Class.forName("android.app.IActivityManager"), pi = Class.forName("android.content.IContentProvider");
         final IBinder token = new Binder();
-        final AttributionSource attribution = new AttributionSource.Builder(android.os.Process.myUid()).build();
+        final ProviderMethods methods = new ProviderMethods();
+        final Object attribution = methods.attribution();
         final int user, uid;
         Provider(int user) throws Exception {
             this.user = user;
@@ -270,8 +311,7 @@ public final class MusicArtworkWorker {
             }
         }
         JSONObject query() throws Exception {
-            try (Cursor cursor = (Cursor) invoke(provider, pi, "query",
-                    new Class<?>[]{AttributionSource.class, Uri.class, String[].class, Bundle.class, Class.forName("android.os.ICancellationSignal")},
+            try (Cursor cursor = (Cursor) invoke(provider, pi, "query", methods.query.getParameterTypes(),
                     attribution, URI, new String[]{"device", "source", "cover"}, null, null)) {
                 if (cursor == null || !cursor.moveToFirst()) throw new IOException("No active-speaker row");
                 if (cursor.isNull(cursor.getColumnIndexOrThrow("device")) || cursor.isNull(cursor.getColumnIndexOrThrow("source")))
@@ -287,7 +327,9 @@ public final class MusicArtworkWorker {
             ContentValues values = new ContentValues();
             values.put("device", row.getInt("device")); values.put("source", row.getInt("source"));
             if (cover == null) values.putNull("cover"); else values.put("cover", cover);
-            return (Integer) invoke(provider, pi, "update", new Class<?>[]{AttributionSource.class, Uri.class, ContentValues.class, Bundle.class}, attribution, URI, values, null);
+            return methods.legacy
+                    ? (Integer) invoke(provider, pi, "update", methods.update.getParameterTypes(), attribution, URI, values, null, null)
+                    : (Integer) invoke(provider, pi, "update", methods.update.getParameterTypes(), attribution, URI, values, null);
         }
         @Override public void close() throws IOException {
             try { invoke(am, ami, "removeContentProviderExternalAsUser", new Class<?>[]{String.class, IBinder.class, int.class}, AUTH, token, user); }

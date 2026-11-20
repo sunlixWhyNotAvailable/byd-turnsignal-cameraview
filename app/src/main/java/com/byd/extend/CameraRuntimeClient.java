@@ -26,6 +26,20 @@ final class CameraRuntimeClient {
     private final SharedPreferences settings;
     private IBinder shell;
     private IBinder camera;
+    private IBinder attemptedShell;
+    private boolean terminalInitialization;
+    private String lastConnectFailure = "";
+    private boolean reconcilePackage = true;
+    private boolean explicitDiscovery;
+    private boolean packageRegistered;
+    private final BroadcastReceiver packageReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context ignored, Intent intent) {
+            if (intent == null || intent.getData() == null
+                    || !"com.byd.avc".equals(intent.getData().getSchemeSpecificPart())) return;
+            synchronized (CameraRuntimeClient.this) { reconcilePackage = true; }
+            connect();
+        }
+    };
     private volatile boolean visible;
     private volatile boolean preview;
     private volatile boolean distancePreview;
@@ -136,7 +150,7 @@ final class CameraRuntimeClient {
             reply.writeInt(0);
             reply.writeString(cause instanceof StockAvmPreview.StageException
                     ? ((StockAvmPreview.StageException) cause).stage : "camera_config_read");
-            reply.writeString(cause.toString());
+            reply.writeString(StockAvmShellProtocol.diagnostic(cause));
         } finally {
             mainHandler.removeCallbacks(task);
             task.cancel(false);
@@ -157,16 +171,54 @@ final class CameraRuntimeClient {
                     command(CameraRuntimeHost.NATIVE_DIRECTION_ACK, false, "", acknowledgement);
                 });
         settings.registerOnSharedPreferenceChangeListener(preferenceListener);
+        // A shell app_process has no AMS ProcessRecord; registration belongs to this app.
+        IntentFilter packages = new IntentFilter(Intent.ACTION_PACKAGE_ADDED);
+        packages.addAction(Intent.ACTION_PACKAGE_REPLACED);
+        packages.addDataScheme("package");
+        try {
+            this.context.registerReceiver(packageReceiver, packages, null, handler);
+            packageRegistered = true;
+        } catch (RuntimeException error) { failure("camera_package_receiver_registration_failed", error); }
+    }
+
+    synchronized void requestDiscovery() { reconcilePackage = true; explicitDiscovery = true; }
+
+    synchronized CameraHelperMain.DiscoveryResult connectionResult() {
+        if (connect()) return CameraHelperMain.DiscoveryResult.READY;
+        return terminalInitialization ? CameraHelperMain.DiscoveryResult.TERMINAL_INITIALIZATION
+                : CameraHelperMain.DiscoveryResult.RETRYABLE_FAILURE;
     }
 
     synchronized boolean connect() {
         if (detached) return false;
-        if (camera != null && camera.isBinderAlive()) return true;
+        if (camera != null && camera.isBinderAlive() && !reconcilePackage) return true;
         try {
             IBinder candidate = (IBinder) Class.forName("android.os.ServiceManager")
                     .getMethod("getService", String.class).invoke(null, TurnSignalShellProtocol.SERVICE_NAME);
             // A retained host may belong to the previous APK. The existing launcher replaces it.
             if (!TurnSignalController.ping(candidate).healthy()) return false;
+            if (attemptedShell != candidate) {
+                attemptedShell = candidate;
+                terminalInitialization = false;
+                reconcilePackage = true;
+            }
+            if (reconcilePackage) {
+                Parcel refresh = Parcel.obtain(), result = Parcel.obtain();
+                try {
+                    refresh.writeInterfaceToken(TurnSignalShellProtocol.DESCRIPTOR);
+                    refresh.writeInt(CameraRuntimeHost.REFRESH_OEM_PACKAGE);
+                    refresh.writeInt(explicitDiscovery ? 1 : 0);
+                    refresh.writeBundle(OemCameraApi.captureMetadata(context));
+                    if (!candidate.transact(TurnSignalShellProtocol.TX_CAMERA_RUNTIME, refresh, result, 0))
+                        throw new IllegalStateException("camera package refresh unsupported");
+                    result.readException();
+                    reconcilePackage = false;
+                    explicitDiscovery = false;
+                    terminalInitialization = false;
+                } finally { refresh.recycle(); result.recycle(); }
+            }
+            if (terminalInitialization) return false;
+            if (shell == candidate && camera != null && camera.isBinderAlive()) return true;
             Parcel data = Parcel.obtain(), reply = Parcel.obtain();
             try {
                 data.writeInterfaceToken(TurnSignalShellProtocol.DESCRIPTOR);
@@ -178,11 +230,13 @@ final class CameraRuntimeClient {
                 data.writeInt(visible ? 1 : 0);
                 data.writeInt(preview ? 1 : 0);
                 if (!candidate.transact(TurnSignalShellProtocol.TX_CAMERA_RUNTIME, data, reply, 0)) return false;
-                reply.readException();
+                if (CameraRuntimeFailure.readReply(reply) != 1)
+                    throw new IllegalStateException("camera runtime refused attachment");
                 IBinder endpoint = reply.readStrongBinder();
                 if (endpoint == null) return false;
                 Bundle pending = reply.readBundle(getClass().getClassLoader());
                 shell = candidate; camera = endpoint;
+                lastConnectFailure = "";
                 lastSettings = snapshot;
                 applyRuntimeSettings(pending, snapshot);
                 command(CameraRuntimeHost.VISIBILITY, visible, "", null);
@@ -196,6 +250,9 @@ final class CameraRuntimeClient {
             } finally { data.recycle(); reply.recycle(); }
         } catch (Exception error) {
             shell = null; camera = null;
+            terminalInitialization = error instanceof CameraRuntimeFailure
+                    && ((CameraRuntimeFailure) error).errorCode == TurnSignalShellProtocol.CAMERA_INIT_TERMINAL;
+            lastConnectFailure = com.byd.extend.remote.CameraViewingDiagnostics.describe(error);
             failure("camera_runtime_attach_failed", error);
             return false;
         }
@@ -246,6 +303,7 @@ final class CameraRuntimeClient {
     }
 
     synchronized void visibility(boolean value) {
+        if (value && !visible) reconcilePackage = true;
         visible = value;
         if (!value) preview = false;
         if (connect()) command(CameraRuntimeHost.VISIBILITY, value, "", null);
@@ -421,6 +479,9 @@ final class CameraRuntimeClient {
         // Never initialize camera sources merely to shut the application down.
         if (shell != null) command(CameraRuntimeHost.STOP, false, "", null);
         shell = null; camera = null;
+        attemptedShell = null;
+        terminalInitialization = false;
+        reconcilePackage = true;
     }
 
     synchronized void detach() {
@@ -436,6 +497,11 @@ final class CameraRuntimeClient {
         if (platformRegistered) {
             context.unregisterReceiver(platformReceiver);
             platformRegistered = false;
+        }
+        if (packageRegistered) {
+            try { context.unregisterReceiver(packageReceiver); }
+            catch (RuntimeException error) { failure("camera_package_receiver_cleanup_failed", error); }
+            packageRegistered = false;
         }
         if (shell != null) command(CameraRuntimeHost.DETACH, false, "", null);
         shell = null; camera = null;
@@ -528,7 +594,7 @@ final class CameraRuntimeClient {
     synchronized boolean transactCamera(int code, Parcel data, Parcel reply, int flags)
             throws android.os.RemoteException {
         if (!connect()) {
-            reply.writeException(new IllegalStateException("camera_runtime_unavailable"));
+            reply.writeException(new IllegalStateException("camera_runtime_unavailable: " + lastConnectFailure));
             return true;
         }
         return camera.transact(code, data, reply, flags);

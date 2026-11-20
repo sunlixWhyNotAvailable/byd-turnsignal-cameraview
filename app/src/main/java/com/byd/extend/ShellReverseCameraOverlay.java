@@ -24,9 +24,10 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
     private final ReverseVisibilityFence visibilityFence;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
-    private WindowlessOverlayHost windowless;
-    private WindowlessOverlayHost frontControl;
-    private WindowlessOverlayHost rearControl;
+    private CameraOverlayHost windowless;
+    private CameraOverlayHost frontControl;
+    private CameraOverlayHost rearControl;
+    private Throwable selectorAttachFailure;
     private ReverseCameraCompositionView root;
     private BiConsumer<Integer, Integer> modeRequest;
     private float imageAlpha = 1.0f;
@@ -64,10 +65,10 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
 
     void prepare(CameraShellProtocol.ReverseOverlaySpec spec) throws Exception {
         long[] timing = phaseStart();
-        // A selector attach failure leaves a process-scoped host quiesced.  Never replace that
-        // retained host in this process; the controller must restart the shell first.
+        // Retain the failed host and its cause; permanent API/access failures must not restart it.
         if (root == null && (frontControl != null || rearControl != null)) {
-            throw new CameraShellProtocol.PrepareRestartRequired("selector_attach_failed");
+            CameraOverlayHost retained = frontControl != null ? frontControl : rearControl;
+            throw retained.attachFailure("selector_attach_failed", selectorAttachFailure);
         }
         Display display = CameraDisplayTarget.resolve(context, displayTarget);
         if (display == null) {
@@ -132,7 +133,7 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
         if (spec.rearDirectionGuidelines || spec.frontDirectionGuidelines)
             emit("reverse_guidelines_unavailable", "reason", "oem_projection_not_compatible",
                     "request_id", requestId);
-        imageAlpha = WindowlessOverlayHost.alphaForTransparency(spec.transparencyPercent);
+        imageAlpha = CameraOverlayHost.alphaForTransparency(spec.transparencyPercent);
         completedFrameRequestId = 0;
         blockedRevealReported = false;
         visible = false;
@@ -268,11 +269,13 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
 
     void updateVisuals(int cornerRadiusDp, int transparencyPercent) {
         CameraShellProtocol.validateVisualStyle(cornerRadiusDp, transparencyPercent);
-        imageAlpha = WindowlessOverlayHost.alphaForTransparency(transparencyPercent);
+        imageAlpha = CameraOverlayHost.alphaForTransparency(transparencyPercent);
         if (root == null || windowless == null) return;
         root.setCornerRadiusDp(cornerRadiusDp);
         try {
-            windowless.setVisible(visible, imageAlpha);
+            int expectedRequestId = requestId;
+            windowless.setVisible(visible, imageAlpha,
+                    visible ? () -> visibilityFence.permits(expectedRequestId) : null);
         } catch (Exception error) {
             throw new IllegalStateException("reverse visual update failed", error);
         }
@@ -294,7 +297,7 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
         this.widgetAvailable = widgetVisible && frontControl != null && rearControl != null;
         if (!widgetVisible) {
             setControlsVisible(false);
-        } else if (visible) {
+        } else if (visible && visibilityFence.permits(expectedRequestId)) {
             setControlsVisible(true);
         }
         emit("reverse_overlay_visibility_mask", "request_id", requestId,
@@ -372,7 +375,7 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
         steeringSample = ReverseSteeringSample.UNKNOWN;
         ReverseCameraCompositionView activeRoot = root;
         if (activeRoot == null || !active) return;
-        WindowlessOverlayHost activeHost = windowless;
+        CameraOverlayHost activeHost = windowless;
         activeRoot.setCallback(null);
         closing = true;
         try {
@@ -450,10 +453,11 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
     public void onReverseFramesReady(int frameRequestId, int[] generations) {
         if (frameRequestId != requestId || !Arrays.equals(generations, surfaceGenerations)) return;
         if (armedTiming != null && DiagnosticLogPolicy.extended()
-                && armedTiming[2] == DiagnosticLogPolicy.revision())
+                && armedTiming[2] == DiagnosticLogPolicy.revision()) {
             emit("reverse_phase_detail", "stage", "first_frames_wait", "request_id", requestId,
                     "display_target", displayTarget,
                     "wait_us", (android.os.SystemClock.elapsedRealtimeNanos() - armedTiming[0]) / 1000);
+        }
         armedTiming = null;
         completedFrameRequestId = frameRequestId;
         emit("reverse_overlay_first_frames", "request_id", requestId,
@@ -580,8 +584,8 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
         nextRoot.setPaneBoundedBuffers(size.x, size.y, spec);
         root = nextRoot;
         phase("construct_configure_buffers", requestId, timing);
-        WindowlessOverlayHost nextHost = new WindowlessOverlayHost(
-                windowContext, display, WindowlessOverlayHost.REVERSE_LAYER,
+        CameraOverlayHost nextHost = CameraOverlayHost.create(
+                windowContext, display, CameraOverlayHost.REVERSE_LAYER,
                 "reverse", -1, eventSink);
         windowless = nextHost;
         nextHost.setDiagnosticState(requestId, Arrays.toString(surfaceGenerations));
@@ -599,10 +603,7 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
             try {
                 nextHost.quiesce();
             } catch (Throwable cleanup) { error.addSuppressed(cleanup); }
-            CameraShellProtocol.PrepareRestartRequired restart = new CameraShellProtocol.PrepareRestartRequired(
-                    "reverse_attach_failed", "error", com.byd.extend.remote.CameraViewingDiagnostics.describe(error));
-            restart.initCause(error);
-            throw restart;
+            throw nextHost.attachFailure("reverse_attach_failed", error);
         }
         emit("reverse_overlay_window", "state", "added",
                 "request_id", requestId, "display_target", displayTarget,
@@ -654,8 +655,8 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
             return;
         }
         Context windowContext = context.createDisplayContext(display);
-        WindowlessOverlayHost nextFront = null;
-        WindowlessOverlayHost nextRear = null;
+        CameraOverlayHost nextFront = null;
+        CameraOverlayHost nextRear = null;
         try {
             ReverseCameraLayout.PixelRect frontBounds = root.selectorButtonBounds(
                     ReverseSideSelectorView.MODE_FRONT, size.x, size.y);
@@ -674,11 +675,12 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
             quiesceHost(nextRear);
             emit("reverse_overlay_error", "stage", "selector_attach",
                     "request_id", requestId, "error", summary(error));
-            throw new CameraShellProtocol.PrepareRestartRequired("selector_attach_failed");
+            selectorAttachFailure = error;
+            throw windowless.attachFailure("selector_attach_failed", error);
         }
     }
 
-    private WindowlessOverlayHost createControlHost(
+    private CameraOverlayHost createControlHost(
             Context windowContext, Display display, ReverseCameraLayout.PixelRect bounds,
             int mode, String title) throws Exception {
         View button = new View(windowContext);
@@ -708,12 +710,16 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
             if (root == null) return;
             scheduleSelectorAction(mode);
         });
-        WindowlessOverlayHost host = new WindowlessOverlayHost(
-                windowContext, display, WindowlessOverlayHost.REVERSE_CONTROL_LAYER,
+        CameraOverlayHost host = CameraOverlayHost.create(
+                windowContext, display, CameraOverlayHost.REVERSE_CONTROL_LAYER,
                 "reverse_selector", mode, eventSink);
         host.setDiagnosticState(requestId, Arrays.toString(surfaceGenerations));
-        host.attach(button, bounds.width, bounds.height, bounds.left, bounds.top,
-                title, true, true);
+        try {
+            host.attach(button, bounds.width, bounds.height, bounds.left, bounds.top,
+                    title, true, true);
+        } catch (Throwable failure) {
+            throw host.attachFailure("selector_attach_failed", failure);
+        }
         return host;
     }
 
@@ -774,8 +780,8 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
 
     private void releaseControls() {
         cancelPendingSelectorAction();
-        WindowlessOverlayHost activeFront = frontControl;
-        WindowlessOverlayHost activeRear = rearControl;
+        CameraOverlayHost activeFront = frontControl;
+        CameraOverlayHost activeRear = rearControl;
         quiesceHost(activeFront);
         quiesceHost(activeRear);
     }
@@ -784,7 +790,7 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
         releaseControls();
     }
 
-    private void quiesceHost(WindowlessOverlayHost host) {
+    private void quiesceHost(CameraOverlayHost host) {
         if (host == null) return;
         try {
             host.setStrictVisible(false, 1.0f);

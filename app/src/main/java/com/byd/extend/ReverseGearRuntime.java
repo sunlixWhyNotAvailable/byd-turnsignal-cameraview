@@ -4,8 +4,6 @@ import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.util.function.BiConsumer;
 
 final class ReverseGearRuntime {
@@ -16,9 +14,10 @@ final class ReverseGearRuntime {
     private final Handler handler;
     private final BiConsumer<String, Object[]> eventSink;
 
+    private FixedBydTelemetryManager telemetry;
     private Object device;
+    private java.lang.reflect.Method readValue;
     private FixedBydTelemetryManager.Subscription subscription;
-    private Method readValue;
     private boolean started;
     private boolean listenerRegistered;
     private boolean listenerHealthy;
@@ -53,11 +52,13 @@ final class ReverseGearRuntime {
         if (started) return;
         started = true;
         try {
-            Class<?> deviceType = Class.forName(
-                    "android.hardware.bydauto.gearbox.BYDAutoGearboxDevice");
-            device = deviceType.getMethod("getInstance", Context.class).invoke(null, context);
-            readValue = deviceType.getMethod("get", int[].class, Class.class);
-            subscription = FixedBydTelemetryManager.get(context).subscribe(
+            if (android.os.Build.VERSION.SDK_INT != 29) {
+                Class<?> deviceType = Class.forName("android.hardware.bydauto.gearbox.BYDAutoGearboxDevice");
+                device = deviceType.getMethod("getInstance", Context.class).invoke(null, context);
+                readValue = deviceType.getMethod("get", int[].class, Class.class);
+            }
+            telemetry = FixedBydTelemetryManager.get(context);
+            subscription = telemetry.subscribe(
                     new FixedBydTelemetryManager.Request[]{
                             new FixedBydTelemetryManager.Request(DEVICE_TYPE, GEAR_FID)},
                     new FixedBydTelemetryManager.Listener() {
@@ -74,7 +75,9 @@ final class ReverseGearRuntime {
             emitListener("registered", true, "");
             readCurrent("initial_read");
         } catch (Throwable error) {
-            if (subscription != null) subscription.close();
+            try {
+                if (subscription != null) subscription.close();
+            } catch (Throwable cleanup) { error.addSuppressed(cleanup); }
             subscription = null;
             listenerRegistered = false;
             invalidate();
@@ -100,7 +103,9 @@ final class ReverseGearRuntime {
         subscription = null;
         listenerRegistered = false;
         listenerHealthy = false;
+        telemetry = null;
         readValue = null;
+        device = null;
         invalidate();
         emit("reverse_gear_listener", "action", "stopped", "ok", error.isEmpty(),
                 "registered", false, "unregistered", unregistered,
@@ -111,15 +116,18 @@ final class ReverseGearRuntime {
 
     private void readCurrent(String source) {
         try {
-            if (readValue == null || device == null) {
-                throw new IllegalStateException("gear read method unavailable");
+            if (telemetry == null) throw new IllegalStateException("gear telemetry unavailable");
+            int value;
+            if (android.os.Build.VERSION.SDK_INT == 29) value = telemetry.readInt(DEVICE_TYPE, GEAR_FID);
+            else {
+                if (readValue == null || device == null) throw new IllegalStateException("gear read method unavailable");
+                Object current = readValue.invoke(device, new int[]{GEAR_FID}, Integer.TYPE);
+                value = current.getClass().getField("intValue").getInt(current);
             }
-            Object value = readValue.invoke(device, new int[]{GEAR_FID}, Integer.TYPE);
-            Field intValue = value.getClass().getField("intValue");
-            acceptValue(GEAR_FID, intValue.getInt(value), source);
+            acceptValue(GEAR_FID, value, source);
         } catch (Throwable error) {
             invalidate();
-            emit("reverse_gear_read", "ok", false, "valid", false,
+            emit("reverse_gear_read_failed", "ok", false, "valid", false,
                     "reverse", false, "source", source,
                     "device", DEVICE_TYPE, "tx", TRANSACTION, "fid", GEAR_FID,
                     "error", summary(error));
@@ -131,7 +139,7 @@ final class ReverseGearRuntime {
         if (!started) return;
         if (fid != GEAR_FID) {
             invalidate();
-            emit("reverse_gear_read", "ok", false, "valid", false,
+            emit("reverse_gear_read_failed", "ok", false, "valid", false,
                     "raw", value, "reverse", false, "source", source,
                     "device", DEVICE_TYPE, "tx", TRANSACTION, "fid", fid,
                     "expected_fid", GEAR_FID, "error", "unexpected_fid");
@@ -140,7 +148,7 @@ final class ReverseGearRuntime {
         }
         if ("callback".equals(source) && !listenerHealthy) {
             invalidate();
-            emit("reverse_gear_read", "ok", false, "valid", false,
+            emit("reverse_gear_read_failed", "ok", false, "valid", false,
                     "raw", value, "reverse", false, "source", source,
                     "device", DEVICE_TYPE, "tx", TRANSACTION, "fid", GEAR_FID,
                     "error", "listener_unhealthy");
@@ -150,7 +158,7 @@ final class ReverseGearRuntime {
         raw = value;
         valid = isValidRaw(value);
         reverse = isReverseRaw(valid, value);
-        emit("reverse_gear_read", "ok", valid, "valid", valid,
+        emit(valid ? "reverse_gear_read" : "reverse_gear_read_failed", "ok", valid, "valid", valid,
                 "raw", value, "reverse", reverse, "source", source,
                 "device", DEVICE_TYPE, "tx", TRANSACTION, "fid", GEAR_FID,
                 "error", valid ? "" : "invalid_raw");
@@ -206,9 +214,6 @@ final class ReverseGearRuntime {
     }
 
     private static String summary(Throwable error) {
-        Throwable cause = error;
-        while (cause.getCause() != null && cause.getCause() != cause) cause = cause.getCause();
-        String message = cause.getMessage();
-        return cause.getClass().getSimpleName() + (message == null ? "" : ": " + message);
+        return com.byd.extend.remote.CameraViewingDiagnostics.describe(error);
     }
 }

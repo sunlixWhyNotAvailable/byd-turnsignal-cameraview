@@ -796,6 +796,8 @@ data class DebugUiState(
 ) {
     fun supportsAvmMode(index: Int, orientation: AvmOrientation = avmOrientation): Boolean {
         val layout = AvmModeNames.getOrNull(index) ?: return false
+        if (avmRenderer == "PI") return com.byd.extend.LegacyStockAvm.nativeView(
+            layout, orientation == AvmOrientation.Horizontal) != null
         return avmRenderer == "TS" || com.byd.extend.BydAvmDisplayContract.nativeView(
             layout, orientation == AvmOrientation.Horizontal) != null
     }

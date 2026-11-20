@@ -6,6 +6,7 @@ import android.os.Looper;
 import android.os.Process;
 import com.byd.extend.remote.CameraViewingDiagnostics;
 import java.io.File;
+import java.io.ByteArrayOutputStream;
 import java.io.FileDescriptor;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -72,17 +73,23 @@ public final class DropBoxTombstoneCollector {
                 manifest.put("primary_failure", CameraViewingDiagnostics.describe(primary))
                         .put("status", "partial");
                 try {
+                    String help = dumpHelp();
+                    boolean proto = supportsProto(help);
+                    String fallbackTag = proto ? TAG : "SYSTEM_TOMBSTONE";
+                    String entryName = proto ? "dropbox-limited.pb" : "dropbox-tombstones.txt";
+                    manifest.put("fallback_help", help);
                     File stderr = File.createTempFile("extend-dropbox-", ".err", new File("/data/local/tmp"));
                     java.lang.Process dump = null;
                     try {
-                        dump = new ProcessBuilder("dumpsys", "dropbox", "--proto", TAG)
+                        dump = new ProcessBuilder("dumpsys", "dropbox", proto ? "--proto" : "--print", fallbackTag)
                                 .redirectError(stderr).start();
                         try (InputStream input = dump.getInputStream()) {
-                            manifest.put("fallback_bytes", writePayload(zip, "dropbox-limited.pb", input));
+                            manifest.put("fallback_bytes", writePayload(zip, entryName, input));
                         }
                         manifest.put("fallback_exit", dump.waitFor())
-                                .put("fallback_method", "dumpsys --proto")
-                                .put("fallback_limit_per_entry_bytes", 262144)
+                                .put("fallback_method", proto ? "dumpsys --proto" : "dumpsys --print")
+                                .put("fallback_tag", fallbackTag).put("fallback_entry", entryName)
+                                .put("fallback_limit_per_entry_bytes", proto ? 262144 : JSONObject.NULL)
                                 .put("fallback_complete_payloads_guaranteed", false);
                         try (InputStream input = new FileInputStream(stderr)) {
                             writePayload(zip, "fallback-stderr.txt", input);
@@ -103,6 +110,28 @@ public final class DropBoxTombstoneCollector {
             System.exit(1);
         }
         System.exit(0);
+    }
+
+    private static String dumpHelp() throws Exception {
+        java.lang.Process process = new ProcessBuilder("dumpsys", "dropbox", "--help")
+                .redirectErrorStream(true).start();
+        try (InputStream input = process.getInputStream(); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[1024];
+            for (int n; (n = input.read(buffer)) != -1;) {
+                if (output.size() + n > 32768) throw new IOException("DropBox help exceeds 32 KiB");
+                output.write(buffer, 0, n);
+            }
+            String help = output.toString("UTF-8");
+            int exit = process.waitFor();
+            if (exit != 0) throw new IOException("DropBox help failed: exit=" + exit + " output=" + help);
+            return help;
+        } finally { process.destroy(); }
+    }
+
+    static boolean supportsProto(String help) throws IOException {
+        if (help.contains("--proto")) return true;
+        if (help.contains("--print")) return false;
+        throw new IOException("DropBox exposes no supported dump format: " + help);
     }
 
     static long writePayload(ZipOutputStream zip, String name, InputStream input) throws IOException {

@@ -7,6 +7,18 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class DropBoxTombstoneCollectorTest {
+    @Test public void fallbackUsesAdvertisedFormatAndRetainsUnrecognizedResponse() throws Exception {
+        // DiLink3 services.jar DropBoxManagerService.dump help text.
+        String legacyHelp = "Dropbox (dropbox) dump options:\n"
+                + "  [-h|--help] [-p|--print] [-f|--file] [timestamp]\n"
+                + "    -p|--print: print full contents of each entry\n";
+        assertFalse(DropBoxTombstoneCollector.supportsProto(legacyHelp));
+        assertTrue(DropBoxTombstoneCollector.supportsProto(legacyHelp + "  --proto: dump protobuf\n"));
+        IOException error = assertThrows(IOException.class,
+                () -> DropBoxTombstoneCollector.supportsProto("Permission Denial: missing DUMP"));
+        assertTrue(error.getMessage().contains("Permission Denial: missing DUMP"));
+    }
+
     @Test public void binaryPayloadLargerThanDumpsysLimitSurvivesArchiveRoundTrip() throws Exception {
         File root = Files.createTempDirectory("tombstone-export").toFile();
         File source = new File(root, "source.pb"), archive = new File(root, "out.zip");

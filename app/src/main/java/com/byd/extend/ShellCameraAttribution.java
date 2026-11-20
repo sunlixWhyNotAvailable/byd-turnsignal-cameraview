@@ -48,7 +48,7 @@ final class ShellCameraAttribution {
         Method create = contextType.getDeclaredMethod("createAppContext", type, Class.forName("android.app.LoadedApk"));
         create.setAccessible(true);
         Context shell = (Context) create.invoke(null, thread, loaded);
-        if (!PACKAGE.equals(shell.getPackageName()) || !PACKAGE.equals(shell.getOpPackageName())
+        if (!PACKAGE.equals(shell.getPackageName()) || !PACKAGE.equals(opPackageName(shell))
                 || shell.getApplicationInfo().uid != Process.myUid())
             throw new SecurityException("created camera context is not this process's shell identity");
         Class<?> bindType = Class.forName("android.app.ActivityThread$AppBindData");
@@ -71,6 +71,11 @@ final class ShellCameraAttribution {
             throw failure;
         }
         return shell;
+    }
+
+    static String opPackageName(Context context) throws Exception {
+        if (android.os.Build.VERSION.SDK_INT >= 29) return context.getOpPackageName();
+        return (String) MotionMediaProvider.invoke(Context.class.getMethod("getOpPackageName"), context);
     }
 
     private static void verify(Class<?> type, Application application) throws Exception {

@@ -163,15 +163,14 @@ final class AppUpdateManager {
         long downloadId = manager.enqueue(request);
         File staged = new File(new File(context.getFilesDir(), "updates"), fileName);
         boolean completed = false;
+        Throwable primaryFailure = null;
         try {
             cancellation.setOnCancelListener(() -> {
-                try {
-                    manager.remove(downloadId);
-                } catch (RuntimeException error) {
+                RuntimeException error = cleanupDownload(manager, downloadId, downloaded, staged);
+                if (error != null) {
                     android.util.Log.w("AppUpdateManager", "cancel download removal failed", error);
-                } finally {
-                    downloaded.delete();
-                    staged.delete();
+                    AvasRecoveryJournal.event(context, "update_cleanup_failed", "operation", "cancel_remove",
+                            "version", info.version, "error", CellularRecovery.diagnosticDetail(error, "operation=cancel_remove"));
                 }
             });
             pollDownload(manager, downloadId, listener, cancellation);
@@ -181,18 +180,34 @@ final class AppUpdateManager {
             cancellation.throwIfCanceled();
             completed = true;
             return staged;
+        } catch (Exception | Error failure) {
+            primaryFailure = failure;
+            throw failure;
         } finally {
             // Keep cancellation live until the runtime accepts completion on the main thread.
             if (!completed) cancellation.setOnCancelListener(null);
             if (!completed || cancellation.isCanceled()) {
-                try {
-                    manager.remove(downloadId);
-                } finally {
-                    downloaded.delete();
-                    staged.delete();
+                RuntimeException cleanupFailure = cleanupDownload(manager, downloadId, downloaded, staged);
+                if (cleanupFailure != null) {
+                    if (primaryFailure != null) primaryFailure.addSuppressed(cleanupFailure);
+                    else throw cleanupFailure;
                 }
             }
         }
+    }
+
+    private static RuntimeException cleanupDownload(DownloadManager manager, long downloadId, File... files) {
+        RuntimeException failure = null;
+        try { manager.remove(downloadId); }
+        catch (RuntimeException error) { failure = error; }
+        for (File file : files) {
+            try { file.delete(); }
+            catch (RuntimeException error) {
+                if (failure == null) failure = error;
+                else failure.addSuppressed(error);
+            }
+        }
+        return failure;
     }
 
     void install(Context context, UpdateInfo info, File file) throws Exception {

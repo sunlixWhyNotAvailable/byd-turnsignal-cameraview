@@ -666,8 +666,10 @@ final class DirectCameraSourceHub
                         })));
                 if (mapping != null && !mapping.lifecycleOnly) {
                     measure(command, CameraCommandMetrics.Phase.MESH_REQUEST, () -> {
+                        boolean paneShaped = android.os.Build.VERSION.SDK_INT == 29;
                         meshCache.request(mapping.frameConfiguration().mapping.config,
-                                mapping.width, mapping.height);
+                                paneShaped ? mapping.captureWidth : mapping.width,
+                                paneShaped ? mapping.captureHeight : mapping.height);
                         return null;
                     });
                 }
@@ -1309,9 +1311,12 @@ final class DirectCameraSourceHub
             long cpuStartedNs = android.os.Debug.threadCpuTimeNanos();
             CameraGpuOutput.FrameConfiguration frame = target.mapping == null
                     ? null : target.mapping.frameConfiguration();
+            boolean paneShaped = android.os.Build.VERSION.SDK_INT == 29;
             CameraDewarpRenderer.MappingRequest rendered = target.mapping == null
                     || target.mapping.lifecycleOnly ? null
-                    : target.mesh.prepare(frame.mapping, frame.width, frame.height);
+                    : target.mesh.prepare(frame.mapping,
+                            paneShaped ? target.mapping.captureWidth : frame.width,
+                            paneShaped ? target.mapping.captureHeight : frame.height);
             // Keep the last presented buffer until the exact new mapping is ready.
             if (target.mapping != null && !target.mapping.lifecycleOnly && rendered == null) return null;
             EGLSurface output = target.eglSurface;

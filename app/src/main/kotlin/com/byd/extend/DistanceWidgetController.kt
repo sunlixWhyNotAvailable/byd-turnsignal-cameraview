@@ -48,7 +48,7 @@ class DistanceWidgetController internal constructor(
         override fun onDisplayRemoved(id: Int) = displayChanged()
         override fun onDisplayChanged(id: Int) = displayChanged()
     }
-    private data class Host(val displayId: Int, val overlay: WindowlessOverlayHost,
+    private data class Host(val displayId: Int, val overlay: CameraOverlayHost,
         val view: DistanceWidgetView, val width: Int, val height: Int,
         val timing: DiagnosticTimingWindow, val animationTiming: DiagnosticTimingWindow,
         var generation: Long = -1, var visible: Boolean = false,
@@ -186,14 +186,21 @@ class DistanceWidgetController internal constructor(
                             "display", display.displayId, "width", view.width, "height", view.height))
                     }
                 }
-                val overlay = WindowlessOverlayHost(context, display, WindowlessOverlayHost.mirrorLayer()-1,
+                // Android 10 has no SurfaceControlViewHost; create() falls back to a legacy shell window.
+                val overlay = CameraOverlayHost.create(context, display, CameraOverlayHost.mirrorLayer()-1,
                     "distance", -1, event)
                 if (!requestedPowerOn || stopped) return
                 overlay.attach(root, cachedMetrics.widthPixels, cachedMetrics.heightPixels, 0, 0, "BYD Extend distance", false, true)
                 Host(display.displayId, overlay, view, cachedMetrics.widthPixels, cachedMetrics.heightPixels, timing, animationTiming)
             }
             val bounds = settings.profile.frame(host.width.toFloat(), host.height.toFloat())
-            host.view.layoutParams = FrameLayout.LayoutParams(bounds.width.roundToInt(), bounds.height.roundToInt()).apply {
+            val legacy = host.overlay as? LegacyCameraOverlayHost
+            if (legacy != null) {
+                // Android 10: a WMS window obscures system dialogs over its whole frame; keep it to the widget.
+                legacy.setBounds(bounds.x.roundToInt(), bounds.y.roundToInt(),
+                    bounds.width.roundToInt(), bounds.height.roundToInt())
+                host.view.layoutParams = FrameLayout.LayoutParams(bounds.width.roundToInt(), bounds.height.roundToInt())
+            } else host.view.layoutParams = FrameLayout.LayoutParams(bounds.width.roundToInt(), bounds.height.roundToInt()).apply {
                 leftMargin = bounds.x.roundToInt(); topMargin = bounds.y.roundToInt()
             }
             // Load fonts/art on the owner thread before a telemetry callback needs to show this host.
@@ -340,6 +347,10 @@ class DistanceWidgetController internal constructor(
                     it.overlay.quiesce()
                     if (it.visible) { it.visible = false; visibilityDiagnostic(it, "shutdown") }
                 } catch(error: Exception) { failure("cleanup",error) }
+                // Android 10 WMS window would outlive this looper and keep obscuring system dialogs;
+                // remove it even if hiding failed.
+                try { (it.overlay as? LegacyCameraOverlayHost)?.remove() }
+                catch(error: Exception) { failure("cleanup_remove", error) }
             }
         }
     }

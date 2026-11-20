@@ -1104,6 +1104,14 @@ public final class CameraProbeActivity extends ComponentActivity
         activityLog = new AsyncServiceLog(() -> logFile, 250L);
         boolean clearedShutdown = GuardRecovery.isUserShutdownActive(this);
         productionUi = new ProductionUiController(preferences, this, this);
+        try {
+            Context stock = createPackageContext(StockAvmPreview.STOCK_PACKAGE,
+                    Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
+            if (LegacyStockAvm.available(stock.getClassLoader())) productionUi.setAvmRenderer("PI");
+        } catch (Exception | LinkageError failure) {
+            record("avm_capability_read_failed", "failure",
+                    com.byd.extend.remote.CameraViewingDiagnostics.describe(failure));
+        }
         restoreArchiveDocumentState(savedInstanceState);
         restorePresetDocumentState(savedInstanceState);
         if (backgroundStartSettingsRequired) productionUi.selectInstallationSettings();
@@ -2304,13 +2312,9 @@ public final class CameraProbeActivity extends ComponentActivity
             // The user sees only localized text; the raw English diagnostic goes to the log.
             status = runtimeText(updateFailureText(snapshot.failure,
                     R.string.update_dialog_download_failed));
-            record("update_failed", "reason", String.valueOf(snapshot.failure),
-                    "error", snapshot.error == null ? "unknown" : snapshot.error);
         } else if (snapshot.installerError) {
             status = runtimeText(updateFailureText(snapshot.failure,
                     R.string.update_dialog_installer_error));
-            record("update_install_failed", "reason", String.valueOf(snapshot.failure),
-                    "error", snapshot.error == null ? "unknown" : snapshot.error);
         }
         Float progress = downloading ? snapshot.progress / 100f : null;
         boolean shown = showUpdateRuntimeDialog(kind,
@@ -4452,7 +4456,10 @@ public final class CameraProbeActivity extends ComponentActivity
             if (output.getField() == OutputNumber.CornerRadius) {
                 transientCornerRadiusDp = accepted;
                 refreshProductionBorderOverlays();
-            } else transientTransparencyPercent = accepted;
+            } else {
+                transientTransparencyPercent = accepted;
+                refreshProductionPreviewTransparency();
+            }
             return Integer.toString(accepted);
         }
         return null;
@@ -4674,6 +4681,7 @@ public final class CameraProbeActivity extends ComponentActivity
                 updateControls();
             } else if (id == ToggleId.HazardThanks) {
                 preferences.edit().putBoolean(HazardThanksSettings.ENABLED, value).apply();
+                record("hazard_thanks_toggle", "enabled", value);
                 CameraHelperService.configureHazardThanks(this);
             } else if (id == ToggleId.Music) {
                 preferences.edit().putBoolean("music_visualizer_enabled", value).apply();
@@ -7001,6 +7009,7 @@ public final class CameraProbeActivity extends ComponentActivity
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
         cameraPreview = view;
+        refreshProductionPreviewTransparency();
         return productionPlacementHost;
     }
 
@@ -7089,6 +7098,7 @@ public final class CameraProbeActivity extends ComponentActivity
                         FrameLayout.LayoutParams.MATCH_PARENT,
                         FrameLayout.LayoutParams.MATCH_PARENT));
         calibrationPreview = owner;
+        refreshProductionPreviewTransparency();
         calibrationRawMirror = raw;
         calibrationCorrectedMirror = corrected;
         calibrationHostBundle.bind(owner, calibrationRawMirrorHost,
@@ -7637,6 +7647,15 @@ public final class CameraProbeActivity extends ComponentActivity
         overlay.setVisibility(View.VISIBLE);
     }
 
+    /** Settings previews show the overlay transparency (transient while dragging, else saved). */
+    private void refreshProductionPreviewTransparency() {
+        int percent = transientTransparencyPercent != null ? transientTransparencyPercent
+                : BlindSpotOverlayController.readTransparencyPercent(preferences);
+        float alpha = CameraOverlayHost.alphaForTransparency(percent);
+        if (cameraPreview != null) cameraPreview.setPreviewAlpha(alpha);
+        if (calibrationPreview != null) calibrationPreview.setPreviewAlpha(alpha);
+    }
+
     private void refreshProductionBorderOverlays() {
         CameraHostSlot placement = productionCameraSlots.get(CameraHostKind.Placement);
         if (placement == null) placement = productionCameraSlots.get(CameraHostKind.Mirror);
@@ -7718,6 +7737,7 @@ public final class CameraProbeActivity extends ComponentActivity
 
     void onCameraTransparencyChanged(int value) {
         record("camera_transparency", "percent", value);
+        refreshProductionPreviewTransparency();
         CameraHelperService.cameraSettingsChanged(this);
     }
 

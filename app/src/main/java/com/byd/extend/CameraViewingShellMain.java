@@ -203,6 +203,13 @@ public final class CameraViewingShellMain implements AutoCloseable {
             try {
                 data.enforceInterface(CameraViewingShellProtocol.DESCRIPTOR);
                 switch (code) {
+                    case CameraViewingShellProtocol.TX_CAMERA_METADATA: {
+                        android.os.Bundle metadata = data.readBundle(getClass().getClassLoader());
+                        if (data.dataAvail() != 0) throw new IllegalArgumentException("trailing camera metadata");
+                        OemCameraApi.acceptMetadata(shellContext.systemContext(), metadata);
+                        reply.writeNoException();
+                        return true;
+                    }
                     case CameraViewingShellProtocol.TX_REQUEST: {
                         String operation = data.readString();
                         String payloadJson = data.readString();
@@ -264,7 +271,7 @@ public final class CameraViewingShellMain implements AutoCloseable {
                     default:
                         return false;
                 }
-            } catch (JSONException | RuntimeException error) {
+            } catch (Exception error) {
                 CameraViewingDiagnostics.failure("ipc_transaction_" + code, "shared", error);
                 if (reply != null) reply.writeException(new IllegalStateException(
                         CameraViewingDiagnostics.safeText(error.getMessage())

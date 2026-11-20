@@ -9,6 +9,7 @@ import android.view.View;
 import android.view.ViewParent;
 import android.view.ViewTreeObserver;
 import java.lang.reflect.Method;
+import com.byd.extend.remote.CameraViewingDiagnostics;
 
 /** Mirrors the configured black View below SurfaceView holes; owns no input window. */
 final class DirectCameraBackdrop extends View {
@@ -18,6 +19,8 @@ final class DirectCameraBackdrop extends View {
     private Method setPosition;
     private Method setCrop;
     private Method setRelativeLayer;
+    private Method getRootSurfaceControl;
+    private Method getViewRoot;
     private boolean failed;
     private final ViewTreeObserver.OnPreDrawListener sync = () -> {
         updateLayer();
@@ -29,10 +32,12 @@ final class DirectCameraBackdrop extends View {
     private void updateLayer() {
         if (Build.VERSION.SDK_INT < 29 || failed || getWidth() == 0 || getHeight() == 0) return;
         try {
-            Object viewRoot = View.class.getMethod("getViewRootImpl").invoke(this);
+            if (getViewRoot == null) getViewRoot = View.class.getMethod("getViewRootImpl");
+            Object viewRoot = getViewRoot.invoke(this);
             if (viewRoot == null) return;
-            SurfaceControl parent = (SurfaceControl) viewRoot.getClass()
-                    .getMethod("getSurfaceControl").invoke(viewRoot);
+            if (getRootSurfaceControl == null)
+                getRootSurfaceControl = viewRoot.getClass().getMethod("getSurfaceControl");
+            SurfaceControl parent = (SurfaceControl) getRootSurfaceControl.invoke(viewRoot);
             if (parent == null || !parent.isValid()) return;
             if (layer == null) {
                 SurfaceControl.Builder builder = new SurfaceControl.Builder()
@@ -51,6 +56,11 @@ final class DirectCameraBackdrop extends View {
                             .invoke(transaction, layer, new float[]{0f, 0f, 0f});
                     transaction.apply();
                 }
+                CameraViewingDiagnostics.detail("reverse_backdrop_created", "graphics",
+                        "uid=" + android.os.Process.myUid() + " pid=" + android.os.Process.myPid()
+                        + " elapsed_ms=" + android.os.SystemClock.elapsedRealtime()
+                        + " layer=" + layer + " parent=" + parent
+                        + " size=" + getWidth() + "x" + getHeight());
             }
             float alpha = 1f;
             for (View view = this; view != null;) {
@@ -71,6 +81,7 @@ final class DirectCameraBackdrop extends View {
             }
         } catch (ReflectiveOperationException | RuntimeException error) {
             failed = true;
+            CameraViewingDiagnostics.failure("reverse_backdrop_unavailable", "graphics", error);
             releaseLayer();
             Log.e("ReverseCameraView", "native backdrop unavailable", error);
         }
@@ -81,7 +92,10 @@ final class DirectCameraBackdrop extends View {
         if (layer == null) return;
         try (SurfaceControl.Transaction transaction = new SurfaceControl.Transaction()) {
             transaction.setVisibility(layer, false).reparent(layer, null).apply();
+            CameraViewingDiagnostics.detail("reverse_backdrop_detached", "graphics",
+                    "layer=" + layer + " elapsed_ms=" + android.os.SystemClock.elapsedRealtime());
         } catch (RuntimeException error) {
+            CameraViewingDiagnostics.failure("reverse_backdrop_detach", "graphics", error);
             Log.w("ReverseCameraView", "native backdrop detach failed", error);
         } finally {
             layer.release();
@@ -91,6 +105,7 @@ final class DirectCameraBackdrop extends View {
 
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
+        if (android.os.Process.myUid() != 2000) CameraViewingDiagnostics.initializeApp(getContext());
         failed = false;
         getViewTreeObserver().addOnPreDrawListener(sync);
     }

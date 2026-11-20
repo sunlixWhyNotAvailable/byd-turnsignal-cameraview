@@ -335,7 +335,8 @@ final class MusicArtworkRuntime {
                             if (workerFailed) synchronized (this) { if (sessionEpoch == epoch) failed = true; }
                             return;
                         } else if ("connected".equals(kind)) {
-                            events.accept("music_artwork_identity", new Object[]{"worker_uid", message.getInt("uid"), "provider_uid", message.getInt("provider_uid"), "user", user});
+                            events.accept("music_artwork_identity", new Object[]{"worker_uid", message.getInt("uid"), "provider_uid", message.getInt("provider_uid"), "user", user,
+                                    "caller_type", message.optString("caller_type")});
                         }
                     }
                 }

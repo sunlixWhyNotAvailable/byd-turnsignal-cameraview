@@ -1,5 +1,5 @@
 (() => {
-  const WEB_REVISION = 19;
+  const WEB_REVISION = 20;
   const REVISION_HEADER = 'X-Byd-Viewer-Revision';
   const app = document.getElementById('app');
   // Keep the video on page composition only for desktop Firefox; mobile keeps its existing path.
@@ -39,6 +39,7 @@
       modeLoading: 'Loading settings…', modeUnavailable: 'Unavailable', modeLastKnown: 'Last known', modeSaving: 'Saving…',
       modeApplyPending: 'Saved; applying…', modeApplyError: 'The app could not apply this setting.', modeUpdateError: 'Could not update this setting.',
       modePermissionError: 'Permission is required. Change it in the app settings.',
+      motionUnavailable: 'OEM motion detector unavailable',
       modeNote: 'Modes run under app conditions and battery protection.', mirrorCabin: 'Mirror cabin camera',
       recordingSensitivity: 'Recording sensitivity', sensitivityLow: 'Low', sensitivityMedium: 'Medium', sensitivityHigh: 'High',
       updateRequired: 'The viewer has changed. Refresh this page to continue.'
@@ -63,6 +64,7 @@
       modeLoading: 'Завантаження налаштувань…', modeUnavailable: 'Недоступно', modeLastKnown: 'Останній стан', modeSaving: 'Збереження…',
       modeApplyPending: 'Збережено; застосовуємо…', modeApplyError: 'Застосунок не зміг застосувати цей параметр.', modeUpdateError: 'Не вдалося змінити параметр.',
       modePermissionError: 'Потрібен дозвіл. Змініть його в налаштуваннях застосунку.',
+      motionUnavailable: 'Штатний детектор руху недоступний',
       modeNote: 'Режими працюють за умовами застосунку та захистом заряду.', mirrorCabin: 'Віддзеркалювати камеру салону',
       recordingSensitivity: 'Чутливість запису', sensitivityLow: 'Низька', sensitivityMedium: 'Середня', sensitivityHigh: 'Висока',
       updateRequired: 'Версія переглядача змінилася. Оновіть сторінку, щоб продовжити.'
@@ -87,6 +89,7 @@
       modeLoading: 'Загрузка настроек…', modeUnavailable: 'Недоступно', modeLastKnown: 'Последнее состояние', modeSaving: 'Сохранение…',
       modeApplyPending: 'Сохранено; применяется…', modeApplyError: 'Приложение не смогло применить этот параметр.', modeUpdateError: 'Не удалось изменить параметр.',
       modePermissionError: 'Требуется разрешение. Измените его в настройках приложения.',
+      motionUnavailable: 'Штатный детектор движения недоступен',
       modeNote: 'Режимы работают с учётом условий приложения и защиты заряда.', mirrorCabin: 'Отражать камеру салона',
       recordingSensitivity: 'Чувствительность записи', sensitivityLow: 'Низкая', sensitivityMedium: 'Средняя', sensitivityHigh: 'Высокая',
       updateRequired: 'Версия просмотрщика изменилась. Обновите страницу, чтобы продолжить.'
@@ -111,6 +114,7 @@
       modeLoading: '正在加载设置…', modeUnavailable: '不可用', modeLastKnown: '上次状态', modeSaving: '正在保存…',
       modeApplyPending: '已保存；正在应用…', modeApplyError: '应用无法启用此设置。', modeUpdateError: '无法更新此设置。',
       modePermissionError: '需要权限。请在应用设置中更改。',
+      motionUnavailable: '原厂运动检测器不可用',
       modeNote: '模式按应用条件和电量保护规则运行。', mirrorCabin: '车厢摄像头镜像',
       recordingSensitivity: '录像灵敏度', sensitivityLow: '低', sensitivityMedium: '中', sensitivityHigh: '高',
       updateRequired: '查看器已更新。请刷新页面以继续。'
@@ -436,6 +440,7 @@
     const available = typeof modes.available === 'boolean' ? modes.available : null;
     state.modes = {
       available,
+      motionAvailable: modes.motionAvailable !== false,
       tabletEnabled: available && typeof modes.tabletEnabled === 'boolean' ? modes.tabletEnabled : null,
       recordingEnabled: available && typeof modes.recordingEnabled === 'boolean' ? modes.recordingEnabled : null,
       applyState: ['applied', 'pending', 'error'].includes(modes.applyState) ? modes.applyState : null,
@@ -481,6 +486,7 @@
   }
 
   function modeValueLabel(field) {
+    if (state.modes.motionAvailable === false) return text.motionUnavailable;
     if (state.modePending === (field === 'tabletEnabled' ? 'tablet' : 'recording')) return text.modeSaving;
     const value = state.modes[field];
     if (state.modes.available === true && typeof value === 'boolean') return value ? text.modeEnabled : text.modeDisabled;
@@ -512,7 +518,8 @@
     const code = state.modeError || (state.modes.applyState === 'error' ? state.modes.error || 'apply_error' : null);
     if (settingCode || code) {
       const failureCode = settingCode || code;
-      const message = failureCode === 'permission_required' ? text.modePermissionError
+      const message = failureCode === 'detector_unavailable' ? text.motionUnavailable
+        : failureCode === 'permission_required' ? text.modePermissionError
         : failureCode === 'modes_unavailable' || failureCode === 'settings_unavailable' ? text.modeUnavailable
           : state.modeError || state.settingError ? text.modeUpdateError : text.modeApplyError;
       const reference = state.settingErrorRef || (settingApplyFailed ? state.settings.errorRef : null);
@@ -530,7 +537,7 @@
     const panel = document.querySelector('.mode-panel');
     if (!panel) return;
     const controlsEnabled = state.authenticated && !state.replaced && !['ended', 'replaced'].includes(state.status) &&
-      state.modes.available === true && !state.modePending;
+      state.modes.available === true && state.modes.motionAvailable !== false && !state.modePending;
     for (const [mode, field] of [['tablet', 'tabletEnabled'], ['recording', 'recordingEnabled']]) {
       const input = panel.querySelector(`[data-mode="${mode}"]`);
       if (!input) continue;
@@ -591,7 +598,8 @@
     const field = mode === 'tablet' ? 'tabletEnabled' : mode === 'recording' ? 'recordingEnabled' : null;
     if (!field) return;
     const enabled = input.checked;
-    if (!state.authenticated || state.modePending || state.modes.available !== true || typeof state.modes[field] !== 'boolean') {
+    if (!state.authenticated || state.modePending || state.modes.available !== true
+        || state.modes.motionAvailable === false || typeof state.modes[field] !== 'boolean') {
       updateModePanel();
       return;
     }

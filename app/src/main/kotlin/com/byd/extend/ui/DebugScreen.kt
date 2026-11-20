@@ -172,8 +172,10 @@ private fun CameraDiagnostics(
                         onAction(BydExtendUiAction.Select(SelectionTarget.Simple(
                             if (direct) SelectionId.DirectMode else SelectionId.AvmMode), index))
                     }
-                    if (!available) Text(strings.text("Підтримку цього режиму відкладено",
-                        "Support for this mode is deferred"), color = colors.muted, fontSize = 12.sp)
+                    if (!available) Text(if (state.avmRenderer == "PI")
+                        strings.resource(com.byd.extend.R.string.camera_pi_mode_unavailable)
+                        else strings.text("Підтримку цього режиму відкладено", "Support for this mode is deferred"),
+                        color = colors.muted, fontSize = 12.sp)
                 }
             }
             ActionButton(strings.text("Зупинити", "Stop"), colors, Modifier.fillMaxWidth(),

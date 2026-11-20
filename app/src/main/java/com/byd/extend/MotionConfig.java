@@ -86,6 +86,10 @@ public final class MotionConfig {
         return new MotionConfig(json);
     }
 
+    public static MotionConfig readEffective(Context context) {
+        return MotionOemSupport.effective(context, read(context));
+    }
+
     public static MotionConfig parse(String json) throws JSONException {
         if (json == null || json.length() > 8192) throw new JSONException("invalid motion config");
         return new MotionConfig(new JSONObject(json));
@@ -104,6 +108,13 @@ public final class MotionConfig {
     }
 
     public boolean motionEnabled() { return warningEnabled || recordingEnabled; }
+    /** Effective runtime settings only; the app's saved choices are retained. */
+    MotionConfig withoutMotionDetection() {
+        try {
+            JSONObject json = new JSONObject(toJson()).put("warning", false).put("enabled", false);
+            return new MotionConfig(json);
+        } catch (JSONException impossible) { throw new IllegalStateException(impossible); }
+    }
     public boolean anyEnabled() { return motionEnabled() || remoteViewingEnabled; }
     public boolean requiresHelper() { return anyEnabled() || restoreCellular; }
     boolean onlyInPlaceMotionChangesDifferFrom(MotionConfig other) {

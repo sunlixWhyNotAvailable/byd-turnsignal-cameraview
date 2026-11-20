@@ -157,6 +157,9 @@ public final class TurnSignalShellMain {
         private volatile boolean nonAvasStopped;
         private boolean guardDetachPending;
         private volatile CameraRuntimeHost cameraRuntime;
+        private String cameraInitFailure;
+        private String cameraOemIdentity;
+        private long cameraRecoveryGeneration;
         private final AsyncServiceLog diagnosticEvents = new AsyncServiceLog(this::forwardEventLine, null);
         private volatile boolean appMotionTelemetry;
         private volatile boolean workerMotionTelemetry;
@@ -252,6 +255,15 @@ public final class TurnSignalShellMain {
             }
             try {
                 data.enforceInterface(TurnSignalShellProtocol.DESCRIPTOR);
+                if (code == TurnSignalShellProtocol.TX_LEGACY_ACCESSIBILITY_RESTART) {
+                    String reference = data.readString();
+                    if (!LegacyAccessibilityRecovery.applies() || reference == null
+                            || !reference.matches("weather-accessibility-[0-9]+-[a-f0-9]+") || data.dataAvail() != 0)
+                        throw new IllegalArgumentException("invalid legacy Accessibility restart request");
+                    handler.post(() -> attemptLegacyAccessibilityRestart(reference));
+                    reply.writeNoException();
+                    return true;
+                }
                 if (code == TurnSignalShellProtocol.TX_REPLAY_STEERING_KEY) {
                     long start = data.readLong();
                     int count = data.readInt();
@@ -300,17 +312,48 @@ public final class TurnSignalShellMain {
                     return true;
                 }
                 if (code == TurnSignalShellProtocol.TX_CAMERA_RUNTIME) {
+                    int position = data.dataPosition();
+                    int requestedOperation = data.readInt();
+                    if (requestedOperation == CameraRuntimeHost.REFRESH_OEM_PACKAGE) {
+                        if (Binder.getCallingUid() != appUid)
+                            throw new SecurityException("camera package refresh requires app UID");
+                        int explicit = data.readInt();
+                        android.os.Bundle metadata = data.readBundle(getClass().getClassLoader());
+                        if (data.dataAvail() != 0 || explicit < 0 || explicit > 1)
+                            throw new IllegalArgumentException("invalid camera package refresh");
+                        boolean metadataChanged = OemCameraApi.acceptMetadata(context, metadata);
+                        refreshCameraPackage(explicit == 1 || metadataChanged);
+                        reply.writeNoException();
+                        return true;
+                    }
+                    data.setDataPosition(position);
                     CameraRuntimeHost cameras;
                     boolean created;
                     synchronized (this) {
+                        if (cameraInitFailure != null) {
+                            if (requestedOperation != CameraRuntimeHost.ATTACH
+                                    && requestedOperation != CameraRuntimeHost.MOTION_BIND_WORKER)
+                                throw new IllegalStateException(cameraInitFailure);
+                            int failureCode = requestedOperation == CameraRuntimeHost.MOTION_BIND_WORKER
+                                    ? TurnSignalShellProtocol.MOTION_BIND_REJECTED_TERMINAL
+                                    : TurnSignalShellProtocol.CAMERA_INIT_TERMINAL;
+                            throw new CameraRuntimeFailure(failureCode, cameraInitFailure);
+                        }
                         created = cameraRuntime == null || cameraRuntime.isStopped();
+                        long recoveryGeneration = cameraRecoveryGeneration;
                         if (created) cameraRuntime = new CameraRuntimeHost(
                                 context, appUid, line -> {
                                     if (DiagnosticLogPolicy.shouldPersist(DiagnosticLogPolicy.kind(line))) {
                                         DiagnosticLogPolicy.print(line);
                                         scheduleStdoutFlush();
                                     }
-                                }, this::platformSignal, this::flushDiagnostics);
+                                }, this::platformSignal, this::flushDiagnostics, (failed, diagnostic) -> {
+                                    synchronized (ShellBinder.this) {
+                                        if (cameraRuntime == failed && recoveryGeneration == cameraRecoveryGeneration)
+                                            cameraInitFailure = diagnostic;
+                                    }
+                                    retireCameraRuntime(failed);
+                                });
                         if (created && avasRuntime != null)
                             cameraRuntime.seedCameraPowerState(avasRuntime.cameraPowerStateSnapshot());
                         cameras = cameraRuntime;
@@ -319,25 +362,17 @@ public final class TurnSignalShellMain {
                         if (cameraRuntime == cameras && !cameras.isStopped())
                             avasRuntime.setCameraTelemetryEnabled(true);
                     });
-                    int cameraOperation = cameras.transact(data, reply);
+                    int cameraOperation;
+                    try { cameraOperation = cameras.transact(data, reply); }
+                    finally {
+                        if (cameras.isStopped()) retireCameraRuntime(cameras);
+                    }
                     if (cameraOperation == CameraRuntimeHost.ATTACH
                             || cameraOperation == CameraRuntimeHost.MOTION_BIND_WORKER) handler.post(() -> {
                         runtime.reportStatus(); warningRuntime.reportStatus();
                         reverseGearRuntime.reportStatus(); reverseSteeringRuntime.reportStatus();
                         emitPowerState("camera_runtime", false);
                     });
-                    if (cameraOperation == CameraRuntimeHost.STOP) {
-                        synchronized (this) {
-                            if (cameraRuntime == cameras) {
-                                cameraRuntime = null;
-                            }
-                        }
-                        if (avasRuntime != null) handler.post(() -> {
-                            CameraRuntimeHost current = cameraRuntime;
-                            if (current == null || current.isStopped())
-                                avasRuntime.setCameraTelemetryEnabled(false);
-                        });
-                    }
                     return true;
                 }
                 if (code == TurnSignalShellProtocol.TX_CONFIGURE_LOGGING) {
@@ -702,7 +737,10 @@ public final class TurnSignalShellMain {
                     emit("hazard_thanks_transport_error", "code", code,
                             "error", android.util.Log.getStackTraceString(error));
                 }
-                if (reply != null) reply.writeException(new IllegalStateException(summary(error)));
+                if (reply != null) {
+                    if (error instanceof CameraRuntimeFailure) ((CameraRuntimeFailure) error).writeReply(reply);
+                    else reply.writeException(new IllegalStateException(summary(error)));
+                }
                 emit("shell_transaction_error", "code", code, "error", summary(error));
                 return true;
             }
@@ -1253,11 +1291,65 @@ public final class TurnSignalShellMain {
             }
         }
 
+        private void attemptLegacyAccessibilityRestart(String reference) {
+            if (recoveryCommandInFlight || !canRestartLegacyAccessibility(controllerToken)) {
+                emit("legacy_accessibility_restart", "status", "not_eligible", "correlation_id", reference);
+                return;
+            }
+            IBinder owner = controllerToken;
+            recoveryCommandInFlight = true;
+            int user = AvasNotificationAccess.userIdForUid(appUid);
+            recoveryWorker.execute(() -> {
+                boolean claimed = false;
+                String status = "binding_not_stranded";
+                Throwable failure = null;
+                RecoveryCommandResult launch = null;
+                try {
+                    if (LegacyAccessibilityRecovery.stranded(user) && canRestartLegacyAccessibility(owner)) {
+                        claimed = LegacyAccessibilityRecovery.claim(user);
+                        status = claimed ? "restore_attempted" : "already_attempted_this_on_session";
+                        if (claimed) {
+                            try { LegacyAccessibilityRecovery.stopAndRestore(user); }
+                            finally { launch = runRecoveryCommand(user); }
+                        }
+                    }
+                } catch (Exception error) {
+                    failure = error;
+                }
+                boolean restarted = claimed;
+                String outcome = status;
+                Throwable cause = failure;
+                RecoveryCommandResult result = launch;
+                handler.post(() -> {
+                    emit("legacy_accessibility_restart", "status", cause == null ? outcome : "failed",
+                            "correlation_id", reference, "android_user", user, "restart_claimed", restarted,
+                            "error", cause == null ? "" : com.byd.extend.remote.CameraViewingDiagnostics.describe(cause));
+                    if (result != null) finishRecoveryCommand(result);
+                    else recoveryCommandInFlight = false;
+                });
+            });
+        }
+
+        private boolean canRestartLegacyAccessibility(IBinder owner) {
+            CameraRuntimeHost host = cameraRuntime;
+            synchronized (this) {
+                return Process.myUid() == 2000 && recoveryEnabled
+                        && owner != null && owner == controllerToken && owner.isBinderAlive()
+                        && host != null && host.vehicleConfirmedOn();
+            }
+        }
+
         private static RecoveryCommandResult runRecoveryCommand() {
+            return runRecoveryCommand(0);
+        }
+
+        private static RecoveryCommandResult runRecoveryCommand(int user) {
             long startedAt = SystemClock.elapsedRealtime();
             java.lang.Process process = null;
             try {
-                process = new ProcessBuilder(recoveryCommandForTest())
+                String[] command = recoveryCommandForTest();
+                command[3] = Integer.toString(user);
+                process = new ProcessBuilder(command)
                         .redirectErrorStream(true)
                         .start();
                 if (!process.waitFor(RECOVERY_COMMAND_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
@@ -1436,9 +1528,41 @@ public final class TurnSignalShellMain {
             if (event != null) forwardEventLine(event.toString());
         }
 
+        private void refreshCameraPackage(boolean explicit) {
+            String identity = null;
+            try { identity = OemCameraApi.installedIdentity(context); }
+            catch (Exception error) {
+                emit("camera_package_identity_failed", "error", summary(error));
+            }
+            CameraRuntimeHost current;
+            boolean changed;
+            synchronized (this) {
+                changed = identity != null && cameraOemIdentity != null && !identity.equals(cameraOemIdentity);
+                if (identity != null) cameraOemIdentity = identity;
+                if (!changed && !explicit) return;
+                cameraRecoveryGeneration++;
+                cameraInitFailure = null;
+                current = cameraRuntime;
+            }
+            OemCameraApi.invalidateFailure();
+            if (current != null && !current.isStopped()) current.refreshOemPackage();
+            emit("camera_runtime_recovery", "reason", explicit ? "explicit_discovery" : "oem_package_changed");
+        }
+
+        private void retireCameraRuntime(CameraRuntimeHost failed) {
+            synchronized (this) {
+                if (cameraRuntime != failed) return;
+                cameraRuntime = null;
+            }
+            if (avasRuntime != null) handler.post(() -> {
+                CameraRuntimeHost current = cameraRuntime;
+                if (current == null || current.isStopped()) avasRuntime.setCameraTelemetryEnabled(false);
+            });
+        }
+
         private void forwardEventLine(String line) {
             CameraRuntimeHost cameras = cameraRuntime;
-            if (cameras != null) cameras.acceptTelemetry(line);
+            if (cameras != null && !cameras.isStopped()) cameras.acceptTelemetry(line);
             if (DiagnosticLogPolicy.shouldPersist(DiagnosticLogPolicy.kind(line))) {
                 DiagnosticLogPolicy.print(line);
                 scheduleStdoutFlush();

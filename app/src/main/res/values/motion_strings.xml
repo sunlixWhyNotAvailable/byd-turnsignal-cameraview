@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="motion_detector_unavailable">Motion alerts and recording are unavailable: the OEM detector or its libraries are missing. Remote viewing and archive cleanup remain available.</string>
+    <string name="camera_pi_mode_unavailable">This view is not supported by the installed OEM renderer.</string>
     <string name="motion_recording_sensitivity">"Recording sensitivity"</string>
     <string name="motion_sensitivity_low">"Low"</string>
     <string name="motion_sensitivity_medium">"Medium"</string>

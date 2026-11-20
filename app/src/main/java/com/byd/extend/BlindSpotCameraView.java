@@ -47,6 +47,7 @@ final class BlindSpotCameraView extends FrameLayout
     private Callback callback;
     private TextureView textureView;
     private DirectCameraSurface directView;
+    private float previewAlpha = 1.0f;
     private CameraGpuOutput directOutput;
     private float[] directGeometry = CameraGpuOutput.IDENTITY;
     private long directFrameTimestamp;
@@ -95,6 +96,11 @@ final class BlindSpotCameraView extends FrameLayout
     private DirectCameraCrop outputCrop = DirectCameraCrop.requireUiGeometry(
             0, 0, 1, 1, 0, CameraRotation.MODE_FIT);
     private boolean localResize;
+    private boolean legacyWindow;
+    private boolean legacyPresentationHidden;
+    private long legacyResumeAfterNanos;
+    private boolean legacyFrameReady;
+    private Runnable legacyFrameListener;
     private final Runnable resizeOutput = () -> {
         if (directOutput == null || handoverPresentation != 0 && !localResize) return;
         int[] size = desiredOutputSize();
@@ -116,6 +122,7 @@ final class BlindSpotCameraView extends FrameLayout
                                 cameraSurface, getWidth(), getHeight());
                 }
                 @Override public void destroyed() {
+                    if (legacyWindow && legacyPresentationHidden) return;
                     if (callback != null) callback.onCameraSurfaceDestroyed(BlindSpotCameraView.this);
                     retireCameraInput();
                 }
@@ -137,7 +144,18 @@ final class BlindSpotCameraView extends FrameLayout
         textureView = new TextureView(getContext());
         textureView.setOpaque(true);
         textureView.setSurfaceTextureListener(this);
+        textureView.setAlpha(previewAlpha);
         addView(textureView, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+    }
+
+    /**
+     * Settings preview of the overlay transparency. Applied to the camera surface child, so the
+     * view's own transition alpha (0/1 around dewarp swaps) stays independent.
+     */
+    void setPreviewAlpha(float alpha) {
+        previewAlpha = alpha;
+        if (directView != null) directView.setAlpha(alpha);
+        if (textureView != null) textureView.setAlpha(alpha);
     }
 
     TextureView textureView() { return textureView; }
@@ -268,6 +286,11 @@ final class BlindSpotCameraView extends FrameLayout
         int[] size = paneBoundedBufferSize(outputPaneWidth, outputPaneHeight, outputQuality, outputCrop, sourceWidth(), sourceHeight());
         size[0] = Math.min(size[0], captureWidth);
         size[1] = Math.min(size[1], captureHeight);
+        // Geometry and the dewarp mesh (capture aspect) are normalized, so any buffer aspect works.
+        if (android.os.Build.VERSION.SDK_INT == 29 && directView != null) {
+            size = CameraBufferQuality.matchPaneAspect(size, outputPaneWidth, outputPaneHeight,
+                    captureWidth, captureHeight);
+        }
         return size;
     }
 
@@ -328,13 +351,37 @@ final class BlindSpotCameraView extends FrameLayout
         if (isCameraSurfaceReady()) return inputGeneration.current();
         if (dewarpRenderer != null) return inputGeneration.current();
         if (directView != null) {
-            if (directView.available()) startDirectInput();
+            if (directView.available() || legacyWindow) startDirectInput();
             return inputGeneration.current();
         }
         SurfaceTexture texture = getSurfaceTexture();
         if (texture == null) return 0;
         requestCameraInput(texture, getWidth(), getHeight());
         return inputGeneration.current();
+    }
+
+    /** A hidden WMS root must not retire the independent producer queue. */
+    void prepareLegacyWindow(Runnable frameListener) {
+        if (directView == null) throw new IllegalStateException("legacy window requires direct camera output");
+        legacyWindow = true;
+        legacyFrameListener = frameListener;
+        setLegacyPresentationHidden(true);
+        startDirectInput();
+    }
+
+    void setLegacyPresentationHidden(boolean hidden) {
+        if (!legacyWindow || legacyPresentationHidden == hidden) return;
+        legacyPresentationHidden = hidden;
+        legacyFrameReady = false;
+        if (hidden) directView.suspendPresentation();
+        else {
+            legacyResumeAfterNanos = System.nanoTime();
+            directView.resumePresentation();
+        }
+    }
+
+    boolean legacyPresentationReady() {
+        return legacyFrameReady && directView != null && directView.available();
     }
 
     void setForceDewarpPipeline(boolean value) {
@@ -757,7 +804,8 @@ final class BlindSpotCameraView extends FrameLayout
     }
 
     private void startDirectInput() {
-        if (directOutput != null || directView == null || !directView.available()) return;
+        if (directOutput != null || directView == null || !directView.available() && !legacyWindow) return;
+        legacyFrameReady = false;
         if (automaticBufferQuality >= 0) {
             int[] capture = captureForPane(getWidth(), getHeight(), automaticBufferQuality);
             captureWidth = capture[0]; captureHeight = capture[1];
@@ -767,7 +815,7 @@ final class BlindSpotCameraView extends FrameLayout
         int[] size = desiredOutputSize();
         bufferWidth = size[0]; bufferHeight = size[1];
         int generation = inputGeneration.next();
-        DirectCameraSurface.Output layer = directView.createOutput(bufferWidth, bufferHeight);
+        DirectCameraSurface.Output layer = directView.createOutput(bufferWidth, bufferHeight, legacyWindow);
         directOutput = new CameraGpuOutput(bufferWidth, bufferHeight, captureWidth, captureHeight, dewarpConfig,
                 dewarpRequestToken, event -> mainHandler.post(() -> {
                     if (inputGeneration.current() != generation || cameraSurface != layer.surface
@@ -782,11 +830,15 @@ final class BlindSpotCameraView extends FrameLayout
                     || directOutput == null || handoverPresentation != 0
                     && !directOutput.acceptsFrame(presentation, mapping, geometry)) return;
             directFrameTimestamp = timestamp;
+            boolean becameLegacyReady = legacyWindow && !legacyPresentationHidden && !legacyFrameReady
+                    && timestamp > legacyResumeAfterNanos && directView.available();
+            if (becameLegacyReady) legacyFrameReady = true;
             if (callback != null) callback.onCameraFrameUpdated(this, generation);
             if (handoverPresentation == presentation && !handoverReady) {
                 handoverReady = true;
                 if (handoverListener != null) handoverListener.run();
             }
+            if (becameLegacyReady && legacyFrameListener != null) legacyFrameListener.run();
         }));
         directOutput.updateGeometry(directGeometry);
         CameraGpuOutput.register(layer.surface, directOutput);

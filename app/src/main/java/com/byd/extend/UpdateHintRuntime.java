@@ -279,6 +279,9 @@ public final class UpdateHintRuntime implements Application.ActivityLifecycleCal
                         value -> main.post(() -> updateDownloadProgress(attempt, value)), attempt);
             } catch (Exception error) {
                 failure = error;
+                if (!(error instanceof android.os.OperationCanceledException && attempt.isCanceled()
+                        && error.getSuppressed().length == 0))
+                    updateFailure("failed", "update_download", info, error);
             }
             File downloaded = file;
             Exception error = failure;
@@ -332,6 +335,7 @@ public final class UpdateHintRuntime implements Application.ActivityLifecycleCal
             notifyDownloadListener(current);
             return true;
         } catch (Exception error) {
+            updateFailure("install_failed", "update_install", current.info, error);
             synchronized (downloadLock) {
                 if (downloadOperation != null
                         && downloadOperation.info.resultId.equals(current.info.resultId)) {
@@ -722,6 +726,12 @@ public final class UpdateHintRuntime implements Application.ActivityLifecycleCal
     private void diagnostic(String kind, String detail) {
         Log.i("UpdateHintRuntime", kind + " " + detail);
         AvasRecoveryJournal.event(context, "update_" + kind, "source", "update_runtime", "detail", detail);
+    }
+
+    private void updateFailure(String kind, String operation, AppUpdateManager.UpdateInfo info, Throwable error) {
+        diagnostic(kind, CellularRecovery.diagnosticDetail(error, "operation=" + operation
+                + " version=" + info.version + " result_id=" + info.resultId
+                + " reason=" + AppUpdateManager.failureOf(error)));
     }
 
     @Override public void onActivityStarted(Activity activity) {

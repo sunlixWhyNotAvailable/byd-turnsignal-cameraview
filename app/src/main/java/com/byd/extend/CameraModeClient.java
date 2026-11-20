@@ -75,6 +75,17 @@ public final class CameraModeClient implements AutoCloseable {
         }
     }
 
+    IBinder connectBlindWindows(IBinder callback) throws Exception {
+        Bundle extras = new Bundle();
+        extras.putBinder("callback", callback);
+        try (ExternalProvider provider = new ExternalProvider(shellRuntimeContext)) {
+            Bundle result = provider.call(CameraModeSettings.METHOD_BLIND_WINDOWS, null, extras);
+            IBinder endpoint = result == null ? null : result.getBinder("windows");
+            if (endpoint == null) throw new IllegalStateException("blind-window endpoint missing");
+            return endpoint;
+        }
+    }
+
     private Bundle request(String method, String mode, Bundle extras) throws ModeException {
         try {
             try (ExternalProvider provider = new ExternalProvider(shellRuntimeContext)) {
@@ -110,6 +121,7 @@ public final class CameraModeClient implements AutoCloseable {
                     new IllegalStateException("app mode snapshot has an unknown apply state"));
         JSONObject result = new JSONObject()
                 .put("available", true)
+                .put("motionAvailable", response.getBoolean("motionAvailable", true))
                 .put("tabletEnabled", (Boolean) tablet)
                 .put("recordingEnabled", (Boolean) recording)
                 .put(CameraModeSettings.SETTING_MIRROR_CABIN, mirror)
@@ -162,12 +174,9 @@ public final class CameraModeClient implements AutoCloseable {
         ExternalProvider(Context shellContext) throws Exception {
             if (Process.myUid() != 2000)
                 throw new SecurityException("camera mode client must run as the shell helper");
-            Class<?> attributionType = Class.forName("android.content.AttributionSource");
-            attribution = invoke(Context.class.getMethod("getAttributionSource"), shellContext);
-            if (attribution == null) throw new SecurityException("shell AttributionSource unavailable");
-            int attributedUid = (Integer) invoke(attributionType.getMethod("getUid"), attribution);
-            if (attributedUid != Process.myUid())
-                throw new SecurityException("camera mode AttributionSource UID does not match shell process");
+            ShellProviderCaller caller = new ShellProviderCaller(shellContext);
+            Class<?> attributionType = caller.type;
+            attribution = caller.value;
 
             Class<?> providerType = Class.forName("android.content.IContentProvider");
             call = providerType.getMethod("call", attributionType, String.class, String.class,

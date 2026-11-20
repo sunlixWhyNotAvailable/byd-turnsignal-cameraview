@@ -88,7 +88,7 @@ final class RemoteInteriorCameraSources implements AutoCloseable {
                 Slot slot = slots[index];
                 InteriorCameraClient client = null;
                 try {
-                    int id = resolveId(index == 0 ? "ims" : "dms");
+                    int id = resolveId(shell, index == 0 ? "ims" : "dms");
                     client = index == 0 ? new ImsClient(id, failure -> fail(channel, failure))
                             : new DmsClient(id, failure -> fail(channel, failure));
                     synchronized (slot) { slot.client = client; }
@@ -319,10 +319,10 @@ final class RemoteInteriorCameraSources implements AutoCloseable {
 
     private static String channelName(int index) { return index == 0 ? "cabin" : "driver"; }
 
-    private static int resolveId(String tag) throws Exception {
+    private static int resolveId(Context context, String tag) throws Exception {
         Throwable managerFailure = null;
         try {
-            int id = (Integer) Class.forName("android.hardware.BmmCameraInfo")
+            int id = (Integer) OemCameraApi.load(context, "android.hardware.BmmCameraInfo")
                     .getMethod("getCameraId", String.class).invoke(null, tag);
             if (id >= 0) {
                 CameraViewingDiagnostics.detail("interior_camera_mapping", "shared",
@@ -518,7 +518,7 @@ final class RemoteInteriorCameraSources implements AutoCloseable {
 
         @Override void openOnThread(Context shell) throws Exception {
             CameraViewingDiagnostics.detail("interior_camera_permission", "shared",
-                    "camera=cabin uid=" + android.os.Process.myUid() + " package=" + shell.getOpPackageName()
+                    "camera=cabin uid=" + android.os.Process.myUid() + " package=" + ShellCameraAttribution.opPackageName(shell)
                             + " granted=" + (shell.checkSelfPermission("android.permission.CAMERA")
                             == android.content.pm.PackageManager.PERMISSION_GRANTED));
             camera = Camera.open(id);
@@ -589,7 +589,7 @@ final class RemoteInteriorCameraSources implements AutoCloseable {
 
         @Override void openOnThread(Context shell) throws Exception {
             CameraViewingDiagnostics.detail("interior_camera_permission", "shared",
-                    "camera=driver uid=" + android.os.Process.myUid() + " package=" + shell.getOpPackageName()
+                    "camera=driver uid=" + android.os.Process.myUid() + " package=" + ShellCameraAttribution.opPackageName(shell)
                             + " granted=" + (shell.checkSelfPermission("android.permission.CAMERA")
                             == android.content.pm.PackageManager.PERMISSION_GRANTED));
             cameraType = Class.forName("android.hardware.NormalCamera");

@@ -206,6 +206,17 @@ public final class StockAvmShellMain {
                             input.writeToParcel(reply, 0);
                         } catch (Throwable error) {
                             releaseBeforeTransfer(surfaceTransferred, surface::release);
+                            if (StockAvmShellProtocol.isPiConfigurationFailure(error)) {
+                                String reference = "pi_config:" + Process.myPid() + ":" + requestId + ":" + attempt;
+                                String diagnostic = StockAvmShellProtocol.diagnostic(error);
+                                emit("stock_pi_config_rejected", "error_ref", reference, "error", diagnostic);
+                                reply.writeNoException();
+                                reply.writeInt(StockAvmShellProtocol.OPEN_RESULT_PI_CONFIG);
+                                reply.writeInt(requestId); reply.writeInt(attempt);
+                                reply.writeInt(Process.myUid()); reply.writeInt(Process.myPid());
+                                reply.writeString(diagnostic);
+                                return true;
+                            }
                             BydStockAvm.CloudConfigStatException statFailure =
                                     findCloudConfigStatFailure(error);
                             if (statFailure != null

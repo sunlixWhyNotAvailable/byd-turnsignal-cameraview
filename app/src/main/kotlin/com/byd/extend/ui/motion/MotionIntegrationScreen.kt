@@ -122,19 +122,23 @@ internal fun FormScope.MotionIntegrationScreen(
 ): FormScope {
     val context = LocalContext.current
     val store = remember(context) { MotionTemplateStore(context) }
-    val config = remember(context) { MotionConfig.read(context) }
+    val config = remember(context) { MotionConfig.readEffective(context) }
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     var library by remember { mutableStateOf(store.read()) }
     var enabled by rememberSaveable { mutableStateOf(config.warningEnabled) }
     var anyModeEnabled by remember(context) { mutableStateOf(config.anyEnabled()) }
+    var detectorAvailable by remember(context) {
+        mutableStateOf(com.byd.extend.MotionOemSupport.isAvailable(context))
+    }
     var lock by rememberSaveable { mutableIntStateOf(config.lockCondition) }
     var recordingSensitivity by remember(context) { mutableIntStateOf(config.recordingSensitivity) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(store, lifecycle, context) {
         val main = Handler(Looper.getMainLooper())
         val reloadSettings = {
-            val latest = MotionConfig.read(context)
+            detectorAvailable = com.byd.extend.MotionOemSupport.isAvailable(context)
+            val latest = MotionConfig.readEffective(context)
             enabled = latest.warningEnabled
             anyModeEnabled = latest.anyEnabled()
             lock = MotionConfig.normalizeLockMode(latest.lockCondition)
@@ -242,6 +246,10 @@ internal fun FormScope.MotionIntegrationScreen(
         }
         Spacer(Modifier.height(12.dp))
     }
+    if (tab != 2 && !detectorAvailable) row("motion-unavailable") {
+        Text(strings.motionText(R.string.motion_detector_unavailable), color = colors.muted, fontSize = 13.sp)
+        Spacer(Modifier.height(12.dp))
+    }
     if (tab != 2) row("motion-shared-archive") {
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -280,16 +288,17 @@ internal fun FormScope.MotionIntegrationScreen(
             val toggle: (Boolean) -> Unit = {
                         try {
                             MotionRuntime.setModeEnabled(context, CameraModeSettings.MODE_TABLET, it)
-                            enabled = MotionConfig.read(context).warningEnabled
+                            enabled = MotionConfig.readEffective(context).warningEnabled
                         } catch (failure: Exception) {
                             android.util.Log.e("MotionIntegration", "tablet_mode_update_failed", failure)
-                            enabled = MotionConfig.read(context).warningEnabled
+                            enabled = MotionConfig.readEffective(context).warningEnabled
                             Toast.makeText(context, strings.motionText(R.string.motion_save_error), Toast.LENGTH_LONG).show()
                         }
             }
             Section(strings.motionText(R.string.motion_tablet_warnings), colors,
-                headerModifier = Modifier.switchRow(enabled, toggle, colors),
-                trailing = { AppSwitch(enabled, toggle, colors, compact = true, clearSemantics = true) }) {
+                headerModifier = if (detectorAvailable) Modifier.switchRow(enabled, toggle, colors) else Modifier,
+                trailing = { AppSwitch(enabled, toggle, colors, compact = true,
+                    enabled = detectorAvailable, clearSemantics = true) }) {
                 Text(strings.motionText(R.string.motion_timing), color = colors.muted, fontSize = 13.sp)
                     ChoiceField(strings.motionText(R.string.motion_lock), listOf(R.string.motion_locked, R.string.motion_any)
                         .map { strings.motionText(it) }, if (activationMode == 1) 0 else 1, { selected ->
@@ -339,6 +348,7 @@ internal fun FormScope.MotionIntegrationScreen(
     }
     CompositionLocalProvider(LocalMotionCameraHost provides cameraHost) {
         MotionRecordingScreen(colors, strings, archiveState, showContent = tab == 1, battery = battery,
+            detectorAvailable = detectorAvailable,
             onArchiveRefresh = { archiveRefreshKey++ })
     }
     if (tab == 2) CameraViewingScreen(colors, strings, chargeState)

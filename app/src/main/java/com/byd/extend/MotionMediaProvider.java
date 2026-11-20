@@ -59,12 +59,13 @@ interface MotionMediaProvider extends AutoCloseable {
         @Override public void close() { }
     }
 
-    /** Android 12 shell external-provider handle, using the shell Context's real AttributionSource. */
+    /** Shell external-provider handle using the installed framework ABI and real caller identity. */
     final class External implements MotionMediaProvider {
         private static final String TAG = "MotionMediaProvider";
         private static final String AUTHORITY = "media";
         private final Object provider;
         private final Object attribution;
+        private final boolean legacy;
         private final Context shellContext;
         private final Method query;
         private final Method insert;
@@ -78,24 +79,27 @@ interface MotionMediaProvider extends AutoCloseable {
 
         External(Context shellContext) throws Exception {
             this.shellContext = shellContext;
-            Class<?> attributionType = Class.forName("android.content.AttributionSource");
-            attribution = invoke(Context.class.getMethod("getAttributionSource"), shellContext);
-            if (attribution == null) throw new IllegalStateException("Shell AttributionSource unavailable");
-            int attributedUid = (Integer) invoke(attributionType.getMethod("getUid"), attribution);
-            if (attributedUid != Process.myUid())
-                throw new SecurityException("MediaStore AttributionSource UID does not match shell process");
+            ShellProviderCaller caller = new ShellProviderCaller(shellContext);
+            Class<?> attributionType = caller.type;
+            attribution = caller.value;
+            legacy = caller.legacy;
 
             Class<?> providerType = Class.forName("android.content.IContentProvider");
             query = providerType.getMethod("query", attributionType, Uri.class, String[].class,
                     Bundle.class, Class.forName("android.os.ICancellationSignal"));
-            insert = providerType.getMethod("insert", attributionType, Uri.class,
-                    ContentValues.class, Bundle.class);
-            update = providerType.getMethod("update", attributionType, Uri.class,
-                    ContentValues.class, Bundle.class);
-            delete = providerType.getMethod("delete", attributionType, Uri.class,
-                    Bundle.class);
-            openFile = providerType.getMethod("openFile", attributionType, Uri.class,
-                    String.class, Class.forName("android.os.ICancellationSignal"));
+            insert = legacy
+                    ? providerType.getMethod("insert", String.class, Uri.class, ContentValues.class)
+                    : providerType.getMethod("insert", attributionType, Uri.class, ContentValues.class, Bundle.class);
+            update = legacy
+                    ? providerType.getMethod("update", String.class, Uri.class, ContentValues.class, String.class, String[].class)
+                    : providerType.getMethod("update", attributionType, Uri.class, ContentValues.class, Bundle.class);
+            delete = legacy
+                    ? providerType.getMethod("delete", String.class, Uri.class, String.class, String[].class)
+                    : providerType.getMethod("delete", attributionType, Uri.class, Bundle.class);
+            Class<?> cancellation = Class.forName("android.os.ICancellationSignal");
+            openFile = legacy
+                    ? providerType.getMethod("openFile", String.class, Uri.class, String.class, cancellation, IBinder.class)
+                    : providerType.getMethod("openFile", attributionType, Uri.class, String.class, cancellation);
 
             token = new android.os.Binder();
             Class<?> activityManagerType = Class.forName("android.app.IActivityManager");
@@ -132,25 +136,29 @@ interface MotionMediaProvider extends AutoCloseable {
         }
 
         @Override public Uri insert(Uri uri, ContentValues values) {
-            try { return (Uri) call(insert, attribution, uri, values, null); }
+            try { return (Uri) (legacy ? call(insert, attribution, uri, values)
+                    : call(insert, attribution, uri, values, null)); }
             catch (Exception failure) { throw providerFailure("insert", failure); }
         }
 
         @Override public int update(Uri uri, ContentValues values, String selection, String[] args) {
             Bundle queryArgs = selectionArgs(selection, args);
-            try { return (Integer) call(update, attribution, uri, values, queryArgs); }
+            try { return (Integer) (legacy ? call(update, attribution, uri, values, selection, args)
+                    : call(update, attribution, uri, values, queryArgs)); }
             catch (Exception failure) { throw providerFailure("update", failure); }
         }
 
         @Override public int delete(Uri uri, String selection, String[] args) {
             Bundle queryArgs = selectionArgs(selection, args);
-            try { return (Integer) call(delete, attribution, uri, queryArgs); }
+            try { return (Integer) (legacy ? call(delete, attribution, uri, selection, args)
+                    : call(delete, attribution, uri, queryArgs)); }
             catch (Exception failure) { throw providerFailure("delete", failure); }
         }
 
         @Override public ParcelFileDescriptor openFileDescriptor(Uri uri, String mode) throws IOException {
             try {
-                return (ParcelFileDescriptor) call(openFile, attribution, uri, mode, null);
+                return (ParcelFileDescriptor) (legacy ? call(openFile, attribution, uri, mode, null, token)
+                        : call(openFile, attribution, uri, mode, null));
             } catch (Exception failure) {
                 throw new IOException("MediaStore openFile failed", failure);
             }
@@ -235,13 +243,14 @@ interface MotionMediaProvider extends AutoCloseable {
             @Override public void close() { }
         }
 
-        /** Shell CDR handle uses a real shell AttributionSource and the external provider API. */
+        /** Shell CDR handle uses the same caller identity and ABI as MediaStore. */
         final class External implements OemRecorder {
             private static final String TAG = "MotionMediaProvider";
             private static final String AUTHORITY = "cdr";
             private static final Uri URI = Uri.parse("content://cdr/cdr_video_normal");
             private final Object provider;
             private final Object attribution;
+            private final boolean legacy;
             private final Object activityManager;
             private final Method removeProvider;
             private final IBinder token;
@@ -250,16 +259,16 @@ interface MotionMediaProvider extends AutoCloseable {
             private boolean closed;
 
             External(Context shellContext) throws Exception {
-                Class<?> attributionType = Class.forName("android.content.AttributionSource");
-                attribution = invoke(Context.class.getMethod("getAttributionSource"), shellContext);
-                if (attribution == null) throw new IllegalStateException("Shell AttributionSource unavailable");
-                int attributedUid = (Integer) invoke(attributionType.getMethod("getUid"), attribution);
-                if (attributedUid != Process.myUid())
-                    throw new SecurityException("CDR AttributionSource UID does not match shell process");
+                ShellProviderCaller caller = new ShellProviderCaller(shellContext);
+                Class<?> attributionType = caller.type;
+                attribution = caller.value;
+                legacy = caller.legacy;
                 Class<?> providerType = Class.forName("android.content.IContentProvider");
                 query = providerType.getMethod("query", attributionType, Uri.class, String[].class,
                         Bundle.class, Class.forName("android.os.ICancellationSignal"));
-                delete = providerType.getMethod("delete", attributionType, Uri.class, Bundle.class);
+                delete = legacy
+                        ? providerType.getMethod("delete", String.class, Uri.class, String.class, String[].class)
+                        : providerType.getMethod("delete", attributionType, Uri.class, Bundle.class);
                 token = new android.os.Binder();
                 Class<?> activityManagerType = Class.forName("android.app.IActivityManager");
                 activityManager = invoke(Class.forName("android.app.ActivityManager")
@@ -290,7 +299,8 @@ interface MotionMediaProvider extends AutoCloseable {
 
             @Override public int deleteNormal(String selection, String[] selectionArgs) {
                 Bundle args = selectionArgs(selection, selectionArgs);
-                try { return (Integer) call(delete, attribution, URI, args); }
+                try { return (Integer) (legacy ? call(delete, attribution, URI, selection, selectionArgs)
+                        : call(delete, attribution, URI, args)); }
                 catch (Exception failure) { throw providerFailure("cdr_delete", failure); }
             }
 

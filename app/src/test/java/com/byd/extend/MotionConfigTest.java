@@ -5,6 +5,30 @@ import org.json.JSONObject;
 import static org.junit.Assert.*;
 
 public class MotionConfigTest {
+    @Test public void closingDetectorRetainsViewingStorageAndSavedIntent() throws Exception {
+        MotionConfig desired = MotionConfig.parse("{\"warning\":true,\"enabled\":true,"
+                + "\"remoteViewingEnabled\":true,\"restoreCellular\":true,\"oemCleanup\":true,"
+                + "\"oemQuota\":25,\"quality\":2,\"order\":\"3,2,1,0\",\"recordingSensitivity\":0}");
+        String saved = desired.toJson();
+        MotionConfig effective = desired.withoutMotionDetection();
+        assertFalse(effective.motionEnabled());
+        assertTrue(effective.remoteViewingEnabled);
+        assertTrue(effective.restoreCellular);
+        assertTrue(effective.requiresHelper());
+        JSONObject expected = new JSONObject(saved).put("warning", false).put("enabled", false);
+        JSONObject actual = new JSONObject(effective.toJson());
+        assertEquals(expected.length(), actual.length());
+        for (java.util.Iterator<String> keys = expected.keys(); keys.hasNext();) {
+            String key = keys.next();
+            assertEquals(key, expected.get(key), actual.get(key));
+        }
+        assertEquals(saved, desired.toJson());
+        assertTrue(MotionConfig.parse(saved).warningEnabled);
+        assertTrue(MotionConfig.parse(saved).recordingEnabled);
+        assertFalse(MotionConfig.parse("{\"warning\":true,\"enabled\":true}")
+                .withoutMotionDetection().requiresHelper());
+    }
+
     @Test public void absentOemLimitUsesExactCapacityAndPreservesSavedLimits() throws Exception {
         MotionConfig defaults = MotionConfig.parse("{\"oemCleanup\":true}");
         assertFalse(defaults.anyEnabled());

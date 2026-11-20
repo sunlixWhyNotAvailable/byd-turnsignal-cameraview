@@ -366,8 +366,9 @@ public final class CameraViewerServer implements AutoCloseable {
                     CameraViewingDiagnostics.failure("viewer_mode_set", "shared", failure);
                     String code = failure.code();
                     boolean permission = "permission_required".equals(code);
-                    json(socket, reply, permission ? 403 : 500,
-                            permission ? code : "modes_unavailable", null);
+                    boolean detector = "detector_unavailable".equals(code);
+                    json(socket, reply, permission ? 403 : detector ? 409 : 500,
+                            permission || detector ? code : "modes_unavailable", null);
                 } catch (Exception failure) {
                     CameraViewingDiagnostics.failure("viewer_mode_set", "shared", failure);
                     json(socket, reply, 500, "modes_unavailable", null);

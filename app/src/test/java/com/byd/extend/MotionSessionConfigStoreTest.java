@@ -31,12 +31,24 @@ public class MotionSessionConfigStoreTest {
             assertEquals(12, stopped.limitGb);
             assertFalse(new File(root, "oem-retention.json.tmp").exists());
 
-            try {
-                MotionOemRetentionState.read(retentionFile, 10_124);
-                fail("different app owner must not restore a destructive policy");
-            } catch (java.io.IOException expected) {
-                assertTrue(expected.getMessage().contains("ownership"));
-            }
+            MotionOemRetentionState newOwner = MotionOemRetentionState.read(retentionFile, 10_124);
+            assertFalse(newOwner.active());
+            assertFalse(newOwner.enabled);
+            assertTrue(newOwner.needsRewrite);
+            assertTrue(MotionOemRetentionState.read(retentionFile, 10_123).enabled);
+            MotionOemRetentionState disabled = new MotionOemRetentionState(false, false, 0, false);
+            assertTrue(disabled.sameAs(newOwner));
+            disabled.write(retentionFile, 10_124);
+            MotionOemRetentionState reopened = MotionOemRetentionState.read(retentionFile, 10_124);
+            assertFalse(reopened.needsRewrite);
+            assertFalse(reopened.active());
+            assertTrue(MotionOemRetentionState.read(retentionFile, 10_123).needsRewrite);
+            String current = new String(Files.readAllBytes(retentionFile.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+            Files.write(retentionFile.toPath(), new org.json.JSONObject(current).put("version", 2)
+                    .toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            java.io.IOException version = assertThrows(java.io.IOException.class,
+                    () -> MotionOemRetentionState.read(retentionFile, 10_123));
+            assertTrue(version.getMessage().contains("version=2"));
             Files.write(retentionFile.toPath(), "{broken".getBytes(java.nio.charset.StandardCharsets.UTF_8));
             try {
                 MotionOemRetentionState.read(retentionFile, 10_123);
@@ -125,13 +137,13 @@ public class MotionSessionConfigStoreTest {
     @Test public void persistedConfigCannotBeReadUnderDifferentInstalledOwner() throws Exception {
         File root = Files.createTempDirectory("motion-config-owner").toFile();
         try {
-            new MotionSessionConfigStore(root, 10_123).write("{\"enabled\":true}");
-            try {
-                new MotionSessionConfigStore(root, 10_124).read();
-                fail("owner mismatch must not reuse a prior app's Motion session");
-            } catch (java.io.IOException expected) {
-                assertTrue(expected.getMessage().contains("ownership"));
-            }
+            MotionSessionConfigStore.Snapshot old = new MotionSessionConfigStore(root, 10_123).write("{\"enabled\":true}");
+            MotionSessionConfigStore current = new MotionSessionConfigStore(root, 10_124);
+            assertNull(current.read());
+            MotionSessionConfigStore.Snapshot fresh = current.write("{\"warning\":true,\"after\":19}");
+            assertNotEquals(old.sessionId, fresh.sessionId);
+            assertEquals(19, new MotionSessionConfigStore(root, 10_124).read().config.afterSeconds);
+            assertNull(new MotionSessionConfigStore(root, 10_123).read());
         } finally {
             Files.deleteIfExists(new File(root, "config.json.tmp").toPath());
             Files.deleteIfExists(new File(root, "config.json").toPath());

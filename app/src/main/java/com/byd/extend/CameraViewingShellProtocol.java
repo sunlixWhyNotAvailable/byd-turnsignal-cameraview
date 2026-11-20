@@ -16,7 +16,7 @@ public final class CameraViewingShellProtocol {
     public static final String LOCK_PATH = "/data/local/tmp/bydextend_viewing.lock";
     public static final String LOG_PATH = "/data/local/tmp/bydextend_viewing.log";
     public static final String STATE_ROOT = "/data/local/tmp/bydextend_viewing";
-    public static final int VERSION = 7;
+    public static final int VERSION = 9;
     public static final int MAX_REQUEST_BYTES = 64 * 1024;
     public static final int MAX_REPLY_BYTES = 256 * 1024;
 
@@ -25,6 +25,7 @@ public final class CameraViewingShellProtocol {
     static final int TX_SNAPSHOT = IBinder.FIRST_CALL_TRANSACTION + 2;
     static final int TX_OBSERVE = IBinder.FIRST_CALL_TRANSACTION + 3;
     static final int TX_DETACH = IBinder.FIRST_CALL_TRANSACTION + 4;
+    static final int TX_CAMERA_METADATA = IBinder.FIRST_CALL_TRANSACTION + 5;
     static final int CB_SNAPSHOT = IBinder.FIRST_CALL_TRANSACTION;
 
     private CameraViewingShellProtocol() {}

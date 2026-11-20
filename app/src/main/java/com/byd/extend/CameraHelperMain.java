@@ -34,7 +34,7 @@ import java.util.UUID;
 import java.util.function.Consumer;
 
 final class CameraHelperMain {
-    enum DiscoveryResult { READY, RETRYABLE_FAILURE, TERMINAL_UNSUPPORTED_ID }
+    enum DiscoveryResult { READY, RETRYABLE_FAILURE, TERMINAL_UNSUPPORTED_ID, TERMINAL_UNSUPPORTED_API, TERMINAL_INITIALIZATION, WAITING_APP_METADATA }
 
     static final String PACKAGE_NAME = "com.byd.extend";
     static final String DESCRIPTOR = PACKAGE_NAME + ".ICameraProbeHelper";
@@ -99,6 +99,8 @@ final class CameraHelperMain {
         private PanoramaSource panorama;
         private String discoveryError;
         private boolean terminalUnsupportedDiscovery;
+        private boolean terminalUnsupportedApi;
+        private boolean waitingAppMetadata;
         private Object camera;
         private Object eventCallback;
         private boolean persistentPanoProducer;
@@ -249,6 +251,10 @@ final class CameraHelperMain {
 
         android.os.IBinder steeringReplayEndpoint() {
             return turnController.steeringReplayEndpoint();
+        }
+
+        void requestLegacyAccessibilityRestart(String reference) {
+            turnController.requestLegacyAccessibilityRestart(reference);
         }
 
         void replaySteeringKey(android.os.IBinder endpoint,
@@ -622,19 +628,23 @@ final class CameraHelperMain {
         }
 
         synchronized DiscoveryResult discoverCameraWithResult() {
+            if (cameraRuntime != null) cameraRuntime.requestDiscovery();
             terminalUnsupportedDiscovery = false;
+            terminalUnsupportedApi = false;
+            waitingAppMetadata = false;
             return discoverCameraInternal();
         }
 
         synchronized DiscoveryResult retryCameraDiscovery() {
-            return terminalUnsupportedDiscovery
+            return waitingAppMetadata ? DiscoveryResult.WAITING_APP_METADATA
+                    : terminalUnsupportedApi ? DiscoveryResult.TERMINAL_UNSUPPORTED_API
+                    : terminalUnsupportedDiscovery
                     ? DiscoveryResult.TERMINAL_UNSUPPORTED_ID : discoverCameraInternal();
         }
 
         private DiscoveryResult discoverCameraInternal() {
             if (cameraRuntime != null) {
-                return cameraRuntime.connect()
-                        ? DiscoveryResult.READY : DiscoveryResult.RETRYABLE_FAILURE;
+                return cameraRuntime.connectionResult();
             }
             try {
                 if (camera != null && panorama != null) {
@@ -643,7 +653,8 @@ final class CameraHelperMain {
                     return DiscoveryResult.READY;
                 }
                 exemptHiddenApis();
-                Class<?> info = Class.forName("android.hardware.BmmCameraInfo");
+                OemCameraApi.refresh(renderingContext);
+                Class<?> info = OemCameraApi.load(renderingContext, "android.hardware.BmmCameraInfo");
                 int count = (Integer) info.getMethod("getCameraNumbers").invoke(null);
                 Object tags = info.getMethod("getValidCameraTag").invoke(null);
                 String camSort = systemProperty("vehicle.config.cam_sort");
@@ -707,9 +718,15 @@ final class CameraHelperMain {
                 panorama = null;
                 cameraId = -1;
                 cameraTag = "none";
-                discoveryError = Log.getStackTraceString(error);
-                emit("camera_discovery", "ok", false, "error", discoveryError);
-                return DiscoveryResult.RETRYABLE_FAILURE;
+                discoveryError = com.byd.extend.remote.CameraViewingDiagnostics.describe(error);
+                terminalUnsupportedApi = error instanceof OemCameraApi.UnsupportedApi;
+                waitingAppMetadata = error instanceof OemCameraApi.MetadataUnavailable;
+                emit("camera_discovery", "ok", false, "error", discoveryError,
+                        "retryable", !terminalUnsupportedApi && !waitingAppMetadata,
+                        "waiting_app_metadata", waitingAppMetadata);
+                return waitingAppMetadata ? DiscoveryResult.WAITING_APP_METADATA
+                        : terminalUnsupportedApi ? DiscoveryResult.TERMINAL_UNSUPPORTED_API
+                        : DiscoveryResult.RETRYABLE_FAILURE;
             }
         }
 
@@ -827,10 +844,10 @@ final class CameraHelperMain {
 
             Object opened = null;
             try {
-                Class<?> avm = Class.forName("android.hardware.AVMCamera");
+                Class<?> avm = OemCameraApi.load(renderingContext, "android.hardware.AVMCamera");
                 opened = openAvmCamera(avm, requestedCameraId);
 
-                Class<?> callbackType = Class.forName("android.hardware.AVMCamera$IEventCallback");
+                Class<?> callbackType = OemCameraApi.load(renderingContext, "android.hardware.AVMCamera$IEventCallback");
                 Object callbackProxy = Proxy.newProxyInstance(
                         callbackType.getClassLoader(), new Class<?>[]{callbackType}, eventHandler(opened));
                 avm.getMethod("setEventCallback", callbackType).invoke(opened, callbackProxy);
@@ -1235,10 +1252,10 @@ final class CameraHelperMain {
             boolean[] attached = new boolean[indexes.length];
             boolean activityAttached = false;
             try {
-                Class<?> avm = Class.forName("android.hardware.AVMCamera");
+                Class<?> avm = OemCameraApi.load(renderingContext, "android.hardware.AVMCamera");
                 opened = openAvmCamera(avm, requestedCameraId);
 
-                Class<?> callbackType = Class.forName("android.hardware.AVMCamera$IEventCallback");
+                Class<?> callbackType = OemCameraApi.load(renderingContext, "android.hardware.AVMCamera$IEventCallback");
                 Object callbackProxy = Proxy.newProxyInstance(
                         callbackType.getClassLoader(), new Class<?>[]{callbackType}, eventHandler(opened));
                 avm.getMethod("setEventCallback", callbackType).invoke(opened, callbackProxy);
@@ -1948,7 +1965,7 @@ final class CameraHelperMain {
             }
             int requestedCameraId;
             try {
-                Class<?> info = Class.forName("android.hardware.BmmCameraInfo");
+                Class<?> info = OemCameraApi.load(renderingContext, "android.hardware.BmmCameraInfo");
                 requestedCameraId = (Integer) info.getMethod("getCameraId", String.class)
                         .invoke(null, requestedTag);
             } catch (Throwable error) {
@@ -2476,10 +2493,10 @@ final class CameraHelperMain {
             DirectCameraSourceHub openedHub = null;
             int openedProducerEpoch = producerEpoch + 1;
             try {
-                Class<?> avm = Class.forName("android.hardware.AVMCamera");
+                Class<?> avm = OemCameraApi.load(renderingContext, "android.hardware.AVMCamera");
                 opened = openAvmCamera(avm, requestedCameraId);
                 if (persistentSession.motionDetectionWanted) requireMotionDimensions(opened, persistentSession.motionLayout);
-                Class<?> callbackType = Class.forName("android.hardware.AVMCamera$IEventCallback");
+                Class<?> callbackType = OemCameraApi.load(renderingContext, "android.hardware.AVMCamera$IEventCallback");
                 Object callbackProxy = Proxy.newProxyInstance(
                         callbackType.getClassLoader(), new Class<?>[]{callbackType}, eventHandler(opened));
                 avm.getMethod("setEventCallback", callbackType).invoke(opened, callbackProxy);
@@ -3492,7 +3509,8 @@ final class CameraHelperMain {
         }
 
         private int panoCameraId() {
-            if (panorama == null && !terminalUnsupportedDiscovery) discoverCameraInternal();
+            if (panorama == null && !terminalUnsupportedDiscovery && !terminalUnsupportedApi
+                    && !waitingAppMetadata) discoverCameraInternal();
             return panorama != null && panorama.shared() ? panorama.id : -1;
         }
 
@@ -5457,6 +5475,10 @@ final class CameraHelperMain {
                             new Class<?>[]{Surface.class, int.class}, value, index);
                     if (added && probe != null) probe.attached(index);
                     return added;
+                } catch (Exception | LinkageError failure) {
+                    com.byd.extend.remote.CameraViewingDiagnostics.failure(
+                            "oem_output_add_index_" + index, "camera", failure);
+                    throw failure;
                 } finally {
                     CameraInputQueue.end(value, inputToken, added);
                 }

@@ -98,6 +98,14 @@ public final class CameraViewingShellClient implements AutoCloseable {
                 }
             }
             request("diagnostics", new JSONObject().put("extended", extendedLogsEnabled()));
+            Parcel metadata = Parcel.obtain(), accepted = Parcel.obtain();
+            try {
+                metadata.writeInterfaceToken(CameraViewingShellProtocol.DESCRIPTOR);
+                metadata.writeBundle(OemCameraApi.captureMetadata(context));
+                if (!helper.transact(CameraViewingShellProtocol.TX_CAMERA_METADATA, metadata, accepted, 0))
+                    throw new IllegalStateException("camera metadata transfer unsupported");
+                accepted.readException();
+            } finally { metadata.recycle(); accepted.recycle(); }
             CameraViewingDiagnostics.detail("helper_ready", "shared", "pid=" + helperPid
                     + " protocol=" + identity.protocol + " build=" + identity.build);
         }
