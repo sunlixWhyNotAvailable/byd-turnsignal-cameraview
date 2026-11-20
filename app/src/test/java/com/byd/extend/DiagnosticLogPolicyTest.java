@@ -43,6 +43,17 @@ public class DiagnosticLogPolicyTest {
         assertFalse(DiagnosticLogPolicy.shouldPersist("music_artwork_publish"));
     }
 
+    @Test public void musicFidSuccessFollowsExtendedModeAndFailuresRemainOrdinary() {
+        for (boolean extended : new boolean[]{false, true, false}) {
+            DiagnosticLogPolicy.configure(extended);
+            assertEquals(extended, DiagnosticLogPolicy.shouldProduce("music_metadata_fid_write"));
+            assertEquals(extended, DiagnosticLogPolicy.shouldPersist("music_metadata_fid_write"));
+            assertTrue(DiagnosticLogPolicy.shouldProduce("music_metadata_fid_write_failed"));
+            assertTrue(DiagnosticLogPolicy.shouldPersist("music_metadata_fid_write_failed"));
+            assertTrue(DiagnosticLogPolicy.shouldPersist("music_metadata_status"));
+        }
+    }
+
     @Test public void ordinaryModeKeepsFunctionalDeliveryAndUnknownEventsWithoutFps() {
         DiagnosticLogPolicy.configure(false);
         for (String kind : new String[]{"camera_fps_window_stats", "camera_source_output_stats",

@@ -1879,24 +1879,39 @@ final class MusicMetadataRuntime {
         private void writeIntArray(
                 int device, int[] fids, int[] values, String field) throws Exception {
             invoke(setIntArray, new Object[]{device, fids, values}, device, fids,
-                    field, "int_array", Arrays.toString(values));
+                    field, "int_array", values);
         }
 
         private void invoke(
                 Method method, Object[] arguments, int device, int[] fids,
                 String field, String payloadType, Object payload) throws Exception {
-            Object result = method.invoke(autoManager, arguments);
-            if (!(result instanceof Integer)) {
-                throw new IllegalStateException("unexpected set result for " + field);
+            int status;
+            try {
+                Object result = method.invoke(autoManager, arguments);
+                if (!(result instanceof Integer)) {
+                    String type = result == null ? "null" : result.getClass().getName();
+                    throw new IllegalStateException("unexpected " + method.getName() + " result type: " + type);
+                }
+                status = (Integer) result;
+            } catch (Exception failure) {
+                eventSink.accept("music_metadata_fid_write_failed", new Object[]{
+                        "operation", method.getName(), "field", field, "device", device,
+                        "fids", Arrays.toString(fids),
+                        "error", com.byd.extend.remote.CameraViewingDiagnostics.describe(failure)});
+                throw failure;
             }
-            int status = (Integer) result;
-            eventSink.accept("music_metadata_fid_write", new Object[]{
-                    "field", field, "device", device,
-                    "fids", Arrays.toString(fids),
-                    "payload_type", payloadType, "payload", payload,
-                    "framework_status", status});
             if (status != 0) {
+                eventSink.accept("music_metadata_fid_write_failed", new Object[]{
+                        "operation", method.getName(), "field", field, "device", device,
+                        "fids", Arrays.toString(fids), "framework_status", status});
                 throw new IllegalStateException(field + " framework status " + status);
+            }
+            if (DiagnosticLogPolicy.shouldProduce("music_metadata_fid_write")) {
+                eventSink.accept("music_metadata_fid_write", new Object[]{
+                        "field", field, "device", device, "fids", Arrays.toString(fids),
+                        "payload_type", payloadType,
+                        "payload", payload instanceof int[] ? Arrays.toString((int[]) payload) : payload,
+                        "framework_status", status});
             }
         }
 

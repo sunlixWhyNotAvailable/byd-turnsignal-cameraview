@@ -21,7 +21,7 @@ import java.nio.channels.FileLock;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Independent shell-UID owner of remote camera viewing and its native network runtime. */
-public final class CameraViewingShellMain {
+public final class CameraViewingShellMain implements AutoCloseable {
     public static void logViewingEvent(String stage, String provider, String detail) {
         AvasRecoveryJournal.event(new File("/data/local/tmp"), "bydextend_viewing-events.jsonl",
                 "viewing_event", "source", "viewing_helper", "stage", stage,
@@ -51,17 +51,18 @@ public final class CameraViewingShellMain {
                     stage = "runtime_create";
                     CameraViewingRuntime runtime = new CameraViewingRuntime(
                             shellContext.runtimeContext(), shellContext.privateDirectory(), ownerUid);
-                    CameraViewingShellMain daemon = new CameraViewingShellMain(runtime, shellContext,
-                            args[1], ownerUid);
-                    stage = "publish";
-                    daemon.publish();
-                    stage = "event_loop";
-                    Looper.loop();
-                    daemon.close();
+                    try (CameraViewingShellMain daemon = new CameraViewingShellMain(
+                            runtime, shellContext, args[1], ownerUid)) {
+                        stage = "publish";
+                        daemon.publish();
+                        stage = "event_loop";
+                        Looper.loop();
+                    }
                 }
             }
             System.exit(0);
         } catch (Throwable error) {
+            CameraViewingDiagnostics.failure("helper_" + stage + "_failed", "shared", error);
             System.err.println(java.time.Instant.now() + " camera_viewing_start_failed stage=" + stage
                     + " pid=" + Process.myPid() + " uid=" + Process.myUid() + "\n"
                     + CameraViewingDiagnostics.describe(error));
@@ -75,6 +76,7 @@ public final class CameraViewingShellMain {
     private final int ownerUid;
     private final ShellBinder binder = new ShellBinder();
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final AtomicBoolean stopScheduled = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
     private IBinder observer;
     private IBinder.DeathRecipient observerDeath;
@@ -120,6 +122,7 @@ public final class CameraViewingShellMain {
     private void setObserver(IBinder next) throws RemoteException {
         if (next == null || !next.isBinderAlive()) throw new IllegalArgumentException("viewing observer is dead");
         synchronized (this) {
+            if (closed.get()) throw new IllegalStateException("camera viewing helper is closing");
             if (observer == next) return;
             clearObserverLocked(observer);
             IBinder.DeathRecipient death = () -> clearObserver(next);
@@ -149,12 +152,23 @@ public final class CameraViewingShellMain {
         }
     }
 
-    private void close() {
+    @Override public void close() {
         if (!closed.compareAndSet(false, true)) return;
-        detachObserver(null);
-        try { runtime.close(); }
-        catch (Throwable error) { CameraViewingDiagnostics.failure("runtime_close", "shared", error); }
-        shellContext.close();
+        try (CameraViewingShellContext context = shellContext; CameraViewingRuntime viewing = runtime) {
+            detachObserver(null);
+        }
+    }
+
+    private void finishShutdown() {
+        int exitCode = 1;
+        try {
+            close();
+            exitCode = 0;
+        } catch (Throwable failure) {
+            CameraViewingDiagnostics.failure("helper_shutdown_failed", "shared", failure);
+        } finally {
+            System.exit(exitCode);
+        }
     }
 
     private final class ShellBinder extends Binder {
@@ -260,7 +274,9 @@ public final class CameraViewingShellMain {
         }
 
         private void scheduleStop() {
-            main.postDelayed(() -> main.getLooper().quitSafely(), 100L);
+            if (stopScheduled.compareAndSet(false, true)) {
+                main.postDelayed(CameraViewingShellMain.this::finishShutdown, 100L);
+            }
         }
     }
 }

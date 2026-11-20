@@ -70,6 +70,8 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
     @Volatile private var mirrorApplyErrorRef: String? = null
     private var enabled = false
     @Volatile private var closed = false
+    private var shutdownRequested = false
+    private var shutdownStopFailed = false
     @Volatile private var latest = "{}"
     @Volatile private var listener: Consumer<JSONObject>? = null
     private var chargeObservation: AutoCloseable? = null
@@ -205,6 +207,7 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
 
     fun request(operation: String, payload: JSONObject): JSONObject = try { owner.submit<JSONObject> {
         check(!closed)
+        check(!shutdownRequested || operation == "shutdown") { "viewing_shutting_down" }
         try { when (operation) {
             "provision" -> provision(payload)
             "configure" -> { presentation(payload); configure(payload.getBoolean("enabled")) }
@@ -253,7 +256,7 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
                 val p = profile(payload)
                 if (p.authorizationRequest == payload.getLong("request")) p.authorizationRequest = 0
             }
-            "shutdown" -> configure(false)
+            "shutdown" -> stopForShutdown()
             else -> throw IllegalArgumentException("unsupported_operation")
         } } catch (failure: Exception) {
             val method = payload.optString("transport").takeIf { it in METHODS }
@@ -1226,17 +1229,55 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
                     "validated=${capabilities?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true}")
         }
     }
+    private fun stopForShutdown() {
+        if (shutdownRequested) return
+        shutdownRequested = true
+        enabled = false
+        profiles.values.forEach { profile ->
+            try {
+                stop(profile)
+            } catch (failure: Throwable) {
+                shutdownStopFailed = true
+                CameraViewingDiagnostics.failure("shutdown_profile_stop_failed", profile.method, failure,
+                    profile.config.optString("password"), profile.config.optString("token"))
+                profile.phase = if (profile.pendingRevoke) "revoke_pending" else "error"
+                profile.error = "shutdown_failed"
+            }
+        }
+    }
+
     override fun close() {
         if (closed) return
-        owner.submit {
-            configure(false)
-            chargeObservation?.close(); chargeObservation = null
-            if (archiveDelegate.isInitialized()) archive.close()
-            modeSettings.close()
-            if (networkRegistered) connectivity.unregisterNetworkCallback(networkCallback)
-            networkRegistered = false; closed = true
-        }.get(30, TimeUnit.SECONDS)
-        owner.shutdown()
+        try {
+            owner.submit {
+                closed = true
+                stopForShutdown()
+                var failure: Throwable? = if (shutdownStopFailed)
+                    IllegalStateException("Profile shutdown failed; see shutdown_profile_stop_failed") else null
+                fun cleanup(operation: String, action: () -> Unit) {
+                    try {
+                        action()
+                    } catch (cause: Throwable) {
+                        val error = IllegalStateException(operation, cause)
+                        val primary = failure
+                        if (primary == null) failure = error else primary.addSuppressed(error)
+                    }
+                }
+                cleanup("close charge observation") { chargeObservation?.close(); chargeObservation = null }
+                cleanup("close archive") { if (archiveDelegate.isInitialized()) archive.close() }
+                cleanup("close mode settings") { modeSettings.close() }
+                cleanup("unregister network callback") {
+                    if (networkRegistered) connectivity.unregisterNetworkCallback(networkCallback)
+                    networkRegistered = false
+                }
+                failure?.let { throw it }
+            }.get(30, TimeUnit.SECONDS)
+        } catch (failure: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw failure
+        } finally {
+            owner.shutdown()
+        }
     }
     private class RuntimeFailure(val code: String, cause: Throwable? = null,
         val networkFailure: Boolean = false) : Exception(code, cause)

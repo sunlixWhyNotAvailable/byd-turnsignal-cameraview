@@ -20,7 +20,7 @@ public final class DiagnosticLogPolicy {
             "parking_radar_event_ignored", "parking_radar_recovery", "reverse_gear_read", "camera_source_hub_stats",
             "camera_dewarp_stats", "camera_overlay_frame", "reverse_overlay_frame",
             "camera_config_read", "camera_config_received", "camera_config_applied",
-            "overlay_geometry", "camera_overlay_geometry", "lifetime_counters",
+            "overlay_geometry", "camera_overlay_geometry", "lifetime_counters", "music_metadata_fid_write",
             "avm_event", "music_journal_snapshot", "music_metadata_publish", "music_artwork_publish", "music_artwork_direct_send",
             "avas_nav_state", "avas_route_call", "avas_audio_sample", "avas_audio_progress",
             "avas_telemetry_sample", "avas_telemetry_read", "avas_telemetry_callback",

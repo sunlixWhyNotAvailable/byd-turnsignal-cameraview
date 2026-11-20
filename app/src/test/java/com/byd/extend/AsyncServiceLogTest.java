@@ -92,6 +92,34 @@ public class AsyncServiceLogTest {
         } finally { log.close(); DiagnosticLogPolicy.configure(previous); }
     }
 
+    @Test public void musicFidDetailsFollowModeInTheWrittenJournal() throws Exception {
+        File file = temporary.newFile("music-fid.jsonl");
+        boolean previous = DiagnosticLogPolicy.extended();
+        AsyncServiceLog log = new AsyncServiceLog(() -> file, 0);
+        try {
+            boolean[] modes = {false, true, false};
+            for (int index = 0; index < modes.length; index++) {
+                DiagnosticLogPolicy.configure(modes[index]);
+                log.appendLifecycle("music_metadata_fid_write", index, "field", "timeline",
+                        "framework_status", 0);
+                log.appendLifecycle("music_metadata_fid_write_failed", index, "field", "progress",
+                        "framework_status", -1 - index);
+                flush(log);
+            }
+            java.util.List<org.json.JSONObject> records = new java.util.ArrayList<>();
+            for (String line : Files.readAllLines(file.toPath())) records.add(new org.json.JSONObject(line));
+            assertEquals(4, records.size());
+            assertEquals(-1, records.get(0).getInt("framework_status"));
+            assertEquals("music_metadata_fid_write", records.get(1).getString("kind"));
+            assertEquals(0, records.get(1).getInt("framework_status"));
+            assertEquals(-2, records.get(2).getInt("framework_status"));
+            assertEquals(-3, records.get(3).getInt("framework_status"));
+        } finally {
+            log.close();
+            DiagnosticLogPolicy.configure(previous);
+        }
+    }
+
     @Test public void distanceSourcesPersistBothMeasurementsOnlyInExtendedLocalLog() throws Exception {
         File directory=temporary.newFolder("captures");
         File file=new File(directory,"helper-service-distance.jsonl");
