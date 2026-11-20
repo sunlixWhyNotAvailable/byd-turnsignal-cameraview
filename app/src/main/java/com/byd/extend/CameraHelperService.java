@@ -2239,4 +2239,35 @@ public final class CameraHelperService extends Service {
             activeLog.appendLifecycle(kind, SystemClock.elapsedRealtime(), fields);
         }
     }
+
+    static void logSteeringKey(String kind, Object... fields) {
+        CameraHelperService service = activeInstance;
+        if (service != null) service.lifecycle(kind, fields);
+        else android.util.Log.i("SteeringKeys", kind + " " + java.util.Arrays.toString(fields));
+    }
+
+    private static CameraHelperMain.HelperBinder activeSteeringHelper() {
+        CameraHelperService service = activeInstance;
+        return service == null || !service.helperRuntimeStarted ? null : service.helper;
+    }
+
+    static android.os.IBinder steeringReplayEndpoint() {
+        CameraHelperMain.HelperBinder current = activeSteeringHelper();
+        return current == null ? null : current.steeringReplayEndpoint();
+    }
+
+    static void replaySteeringKey(android.os.IBinder endpoint,
+            java.util.List<android.view.KeyEvent> events, long start) {
+        CameraHelperMain.HelperBinder current = activeSteeringHelper();
+        if (endpoint == null || current == null || endpoint != current.steeringReplayEndpoint()) {
+            logSteeringKey("steering_replay", "id", start, "status", "helper_disconnected");
+            return;
+        }
+        try {
+            current.replaySteeringKey(endpoint, events, start);
+        } catch (RuntimeException error) {
+            logSteeringKey("steering_replay", "id", start, "status", "queue_failed",
+                    "error", android.util.Log.getStackTraceString(error));
+        }
+    }
 }

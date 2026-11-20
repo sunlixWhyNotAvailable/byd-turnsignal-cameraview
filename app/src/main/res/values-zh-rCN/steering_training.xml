@@ -1,0 +1,26 @@
+<resources>
+    <string name="wheel_keys">方向盘按键</string>
+    <string name="wheel_remember">学习按键</string>
+    <string name="wheel_empty">已学习的方向盘按键将显示在这里。</string>
+    <string name="wheel_mute">音量静音</string>
+    <string name="wheel_mic_mute">麦克风静音</string>
+    <string name="wheel_unknown">未知原车操作</string>
+    <string name="wheel_name_code">%1$s · 键码 %2$d</string>
+    <string name="wheel_assigned">按键已绑定</string>
+    <string name="wheel_advice">为更准确地识别手势，请在“设置 → 方向盘按键”中学习此按键。</string>
+    <string name="wheel_train">开始学习</string>
+    <string name="wheel_later">稍后</string>
+    <string name="wheel_remove">删除按键学习记录？</string>
+    <string name="wheel_remove_hint">已绑定的快捷操作将保留。</string>
+    <string name="wheel_short">短按</string>
+    <string name="wheel_alias">自定义名称（选填）</string>
+    <string name="wheel_do_short">短按并松开方向盘按键一次。此步骤必填。</string>
+    <string name="wheel_do_double">双击同一按键，然后确认识别出的键码。</string>
+    <string name="wheel_do_hold">长按同一按键，然后松开并确认识别出的键码。</string>
+    <string name="wheel_optional">若原车没有为此手势设置操作，或应用无法识别，可跳过此步骤。</string>
+    <string name="wheel_wrong">请按键码为 %1$d 的按键。</string>
+    <string name="wheel_next">下一步</string>
+    <string name="wheel_skip">跳过</string>
+    <string name="wheel_conflict">按键代码与已学习的按键冲突。</string>
+    <string name="wheel_access">正在等待方向盘按键访问权限…</string>
+</resources>

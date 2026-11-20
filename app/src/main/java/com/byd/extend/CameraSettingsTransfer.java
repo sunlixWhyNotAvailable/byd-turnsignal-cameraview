@@ -103,6 +103,9 @@ public final class CameraSettingsTransfer {
                         || isBlindHoldDurationKey(entry.getKey()))) continue;
                 settings.put(entry.getKey(), entry.getValue());
             }
+            if (version == VERSION && preferences.contains(SteeringKeyTraining.KEY)) {
+                settings.put(SteeringKeyTraining.KEY, SteeringKeyTraining.encode(SteeringKeyTraining.load(preferences)));
+            }
             result.put(SETTINGS, settings);
             return result.toString();
         } catch (Exception error) {
@@ -225,6 +228,7 @@ public final class CameraSettingsTransfer {
                 : null;
         SharedPreferences.Editor editor = preferences.edit();
         Set<String> clearKeys = cameraClearKeys(preserveMirror);
+        if (!settings.containsKey(SteeringKeyTraining.KEY)) clearKeys.remove(SteeringKeyTraining.KEY);
         if (preserveCabinMirror) clearKeys.remove(cabinMirrorKey);
         for (String key : clearKeys) if (preferences.contains(key)) editor.remove(key);
         // Optional front calibration is independent; a supplied old calibration must not
@@ -1077,6 +1081,11 @@ public final class CameraSettingsTransfer {
     }
 
     private static void validateCameraValue(String key, Object value) {
+        if (SteeringKeyTraining.KEY.equals(key)) {
+            if (!(value instanceof String)) throw new IllegalArgumentException("invalid steering key training");
+            SteeringKeyTraining.decode((String) value);
+            return;
+        }
         if (DistanceWidgetStore.transferKeys().contains(key)) { DistanceWidgetStore.validateTransfer(key, value); return; }
         if (value == null || value == JSONObject.NULL) throw new IllegalArgumentException("null camera value");
         if (isStringKey(key)) {
@@ -1359,6 +1368,7 @@ public final class CameraSettingsTransfer {
 
     private static Set<String> cameraPresetKeys() {
         LinkedHashSet<String> keys = new LinkedHashSet<>(DistanceWidgetStore.transferKeys());
+        keys.add(SteeringKeyTraining.KEY);
         keys.add(ReverseGearSwitching.KEY);
         keys.add(ReverseGearSwitching.LEGACY_KEY);
         keys.add(RemoteCameraView.MIRROR_CABIN_PREFERENCE_KEY);
@@ -1466,6 +1476,7 @@ public final class CameraSettingsTransfer {
     }
 
     private static boolean isOptionalCameraPresetKey(String key, int version) {
+        if (SteeringKeyTraining.KEY.equals(key)) return true;
         if (DistanceWidgetStore.transferKeys().contains(key)) return true;
         return key != null && (key.equals(ReverseGearSwitching.KEY) || key.equals(ReverseGearSwitching.LEGACY_KEY)
                 || key.startsWith("reverse_camera_front_1_") && !isBorderKey(key)
@@ -2036,6 +2047,7 @@ public final class CameraSettingsTransfer {
     }
 
     private static boolean isStringKey(String key) {
+        if (SteeringKeyTraining.KEY.equals(key)) return true;
         if (DistanceWidgetStore.transferKeys().contains(key)) return !key.equals(DistanceWidgetStore.ENABLED);
         return RearviewMirrorSettings.PREF_TARGET.equals(key);
     }

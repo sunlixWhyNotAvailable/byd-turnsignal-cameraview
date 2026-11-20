@@ -1,0 +1,26 @@
+<resources>
+    <string name="wheel_keys">Кнопки керма</string>
+    <string name="wheel_remember">Запам’ятати кнопку</string>
+    <string name="wheel_empty">Тут з’являться навчені кнопки керма.</string>
+    <string name="wheel_mute">Вимкнення звуку</string>
+    <string name="wheel_mic_mute">Вимкнення мікрофона</string>
+    <string name="wheel_unknown">Штатна дія невідома</string>
+    <string name="wheel_name_code">%1$s · Код %2$d</string>
+    <string name="wheel_assigned">Кнопку призначено</string>
+    <string name="wheel_advice">Для точнішого розпізнавання жестів навчіть цю кнопку в розділі «Налаштування → Кнопки керма».</string>
+    <string name="wheel_train">Навчити</string>
+    <string name="wheel_later">Пізніше</string>
+    <string name="wheel_remove">Видалити навчання кнопки?</string>
+    <string name="wheel_remove_hint">Призначення кнопки в інтеграціях збережуться.</string>
+    <string name="wheel_short">Коротке натискання</string>
+    <string name="wheel_alias">Власна назва (необов’язково)</string>
+    <string name="wheel_do_short">Один раз коротко натисніть і відпустіть кнопку керма. Цей крок обов’язковий.</string>
+    <string name="wheel_do_double">Двічі натисніть ту саму кнопку й підтвердьте розпізнаний код.</string>
+    <string name="wheel_do_hold">Утримуйте ту саму кнопку, потім відпустіть і підтвердьте розпізнаний код.</string>
+    <string name="wheel_optional">Якщо в авто немає штатної дії для цього жесту або застосунок її не розпізнає, цей крок можна пропустити.</string>
+    <string name="wheel_wrong">Натисніть кнопку з кодом %1$d.</string>
+    <string name="wheel_next">Далі</string>
+    <string name="wheel_skip">Пропустити</string>
+    <string name="wheel_conflict">Коди кнопки перетинаються з наявним навчанням.</string>
+    <string name="wheel_access">Очікуємо доступу до кнопок керма…</string>
+</resources>

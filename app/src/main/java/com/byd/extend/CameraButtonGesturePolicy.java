@@ -2,6 +2,8 @@ package com.byd.extend;
 
 import android.view.KeyEvent;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -32,6 +34,8 @@ final class CameraButtonGesturePolicy {
         int learnedKeyCode = CameraButtonBindings.UNASSIGNED;
         final EnumSet<CameraButtonBindings.Action> actions =
                 EnumSet.noneOf(CameraButtonBindings.Action.class);
+        final List<EnumSet<CameraButtonBindings.Action>> additionalActions = new ArrayList<>();
+        final List<List<KeyEvent>> stock = new ArrayList<>();
     }
 
     private final long holdTimeout;
@@ -41,6 +45,13 @@ final class CameraButtonGesturePolicy {
     private final Map<Integer, PendingSingle> pendingSingles = new HashMap<>();
     private final Map<Integer, Long> lateNativeTails = new HashMap<>();
     private CameraButtonBindings.Action learningAction;
+    private List<SteeringKeyTraining> training = Collections.emptyList();
+
+    void setTraining(List<SteeringKeyTraining> keys) {
+        cancelActions();
+        // Consumed UPs must still use the mapping they started with.
+        training = keys;
+    }
 
     CameraButtonGesturePolicy(long holdTimeout, long doubleTimeout) {
         this(holdTimeout, doubleTimeout, TAIL_TIMEOUT_MS);
@@ -89,11 +100,31 @@ final class CameraButtonGesturePolicy {
         lateNativeTails.clear();
     }
 
-    Result onKey(int rawKey, int action, int repeats, boolean cancelled,
-            long downTime, long eventTime, long now, List<Assignment> current) {
+    Result onKey(KeyEvent event, long now, List<Assignment> current, boolean helperReady,
+            boolean observing) {
+        int rawKey = event.getKeyCode();
+        int action = event.getAction();
+        int repeats = event.getRepeatCount();
+        boolean cancelled = event.isCanceled();
+        long downTime = event.getDownTime();
+        long eventTime = event.getEventTime();
         Result result = new Result();
         refresh(current);
-        int key = canonicalKeyCode(rawKey);
+        SteeringKeyTraining learnedProfile = SteeringKeyTraining.find(training, rawKey);
+        int key = physicalKey(rawKey);
+        CameraButtonBindings.Press nativeGesture = nativeGesture(rawKey, learnedProfile);
+        // A remap during a press must not release the UP of a DOWN we already consumed.
+        if (action == KeyEvent.ACTION_UP || repeats > 0) {
+            for (Map.Entry<Integer, ActivePress> entry : presses.entrySet()) {
+                ActivePress active = entry.getValue();
+                if (active.ownsTail(rawKey, downTime, event.getDeviceId())) {
+                    key = entry.getKey();
+                    nativeGesture = active.nativeInput != null
+                            && active.nativeInput.getKeyCode() == rawKey ? active.nativeGesture : null;
+                    break;
+                }
+            }
+        }
         expireLostPress(key, now);
         ActivePress press = presses.get(key);
         Long lateNativeTail = lateNativeTails.get(key);
@@ -106,7 +137,7 @@ final class CameraButtonGesturePolicy {
             if (rawKey == KeyEvent.KEYCODE_BACK && press == null) return result;
             result.consumed = true;
             if (lateNativeTail != null) {
-                if (isNativeLongAlias(rawKey)) {
+                if (nativeGesture != null) {
                     if (action == KeyEvent.ACTION_UP) lateNativeTails.remove(key);
                     return result;
                 }
@@ -123,14 +154,14 @@ final class CameraButtonGesturePolicy {
                 } else {
                     if (action == KeyEvent.ACTION_DOWN) {
                         press.lastSeen = now;
-                        if (isNativeLongAlias(rawKey)) {
+                        if (nativeGesture != null) {
                             press.nativeDown = true;
                             press.nativeSeen = true;
                         } else if (press.downTime == downTime) {
                             press.ordinaryDown = true;
                         }
                     } else if (action == KeyEvent.ACTION_UP) {
-                        if (isNativeLongAlias(rawKey)) {
+                        if (nativeGesture != null) {
                             press.nativeDown = false;
                         } else if (press.downTime == downTime) {
                             press.ordinaryDown = false;
@@ -153,24 +184,50 @@ final class CameraButtonGesturePolicy {
                 result.learnedKeyCode = key;
                 ActivePress tail = press == null || press.downTime != downTime
                         ? new ActivePress(downTime, eventTime, now, false,
-                                !isNativeLongAlias(rawKey), isNativeLongAlias(rawKey),
+                                nativeGesture == null, nativeGesture != null,
                                 new EnumMap<>(CameraButtonBindings.Action.class))
                         : press;
                 tail.cancelled = true;
+                if (nativeGesture == null) tail.append(event);
+                else {
+                    tail.nativeInput = new KeyEvent(event);
+                    tail.nativeGesture = nativeGesture;
+                }
                 presses.put(key, tail);
             }
             return result;
         }
 
         EnumMap<CameraButtonBindings.Action, Assignment> assigned = assignmentsFor(key, current);
-        boolean nativeAlias = isNativeLongAlias(rawKey);
+        boolean nativeAlias = nativeGesture != null;
         if (assigned.isEmpty() && press == null
                 && pendingSingles.get(key) == null
                 && !(nativeAlias && lateNativeTail != null)) return result;
+        if (press == null && lateNativeTail == null) {
+            if (action != KeyEvent.ACTION_DOWN || repeats != 0 || cancelled || observing
+                    || event.getDeviceId() < 0 || !SteeringKeyTraining.validCode(rawKey)) return result;
+            if (nativeAlias && !has(assigned, nativeGesture)
+                    && pendingSingles.get(key) == null) return result;
+            if (!nativeAlias && learnedProfile != null
+                    && !has(assigned, CameraButtonBindings.Press.Single)
+                    && !recognizesDouble(assigned, learnedProfile)
+                    && !recognizesHold(assigned, learnedProfile)
+                    && !hasSeparateGesture(assigned, learnedProfile)) return result;
+            boolean needsReplay = !has(assigned, CameraButtonBindings.Press.Single)
+                    || learnedProfile != null || has(assigned, CameraButtonBindings.Press.Double)
+                    || has(assigned, CameraButtonBindings.Press.Hold);
+            if (needsReplay && !helperReady) return result;
+        }
         result.consumed = true;
+        if (press != null && (repeats > 0 || action == KeyEvent.ACTION_UP)
+                && !press.ownsTail(rawKey, downTime, event.getDeviceId())
+                && !(nativeAlias && lateNativeTail != null)) {
+            result.consumed = false;
+            return result;
+        }
         if (nativeAlias) {
             onNativeLong(key, action, repeats, cancelled, downTime, eventTime, now,
-                    assigned, result);
+                    assigned, result, nativeGesture, event);
             return result;
         }
         if (cancelled) {
@@ -188,6 +245,9 @@ final class CameraButtonGesturePolicy {
 
         if (action == KeyEvent.ACTION_DOWN) {
             if (repeats != 0) {
+                if (press != null && press.ownsTail(rawKey, downTime, event.getDeviceId())) {
+                    press.append(event);
+                }
                 if (press == null) {
                     ActivePress tail = new ActivePress(downTime, eventTime, now, false,
                             true, false, new EnumMap<>(CameraButtonBindings.Action.class));
@@ -201,6 +261,10 @@ final class CameraButtonGesturePolicy {
                 press = null;
                 if (assigned.isEmpty()) return result;
             }
+            if (press != null && !press.ordinaryDown && press.nativeDown) {
+                result.consumed = false;
+                return result;
+            }
             if (press != null) {
                 press.lastSeen = now;
                 press.ordinaryDown = true;
@@ -208,36 +272,57 @@ final class CameraButtonGesturePolicy {
             }
             lateNativeTails.remove(key);
             PendingSingle first = pendingSingles.remove(key);
-            boolean second = first != null && eventTime >= first.upAt
-                    && eventTime - first.upAt <= doubleTimeout;
-            if (first != null && !second) emit(first.assignments,
-                    CameraButtonBindings.Press.Single, result);
+            boolean paired = first != null && eventTime >= first.upAt
+                    && eventTime - first.upAt <= doubleTimeout
+                    && first.deviceId == event.getDeviceId();
+            boolean second = paired && recognizesDouble(assigned, learnedProfile);
+            boolean waitForNativeDouble = paired && first.prior == null
+                    && hasNativeDouble(assigned, learnedProfile);
+            if (first != null && !second && !waitForNativeDouble) first.finish(result);
             EnumMap<CameraButtonBindings.Action, Assignment> candidates =
                     second ? first.assignments : assigned;
             press = new ActivePress(downTime, eventTime, now, second,
                     true, false, new EnumMap<>(candidates));
+            press.first = second || waitForNativeDouble ? first : null;
+            press.acceptTimedHold = learnedProfile == null
+                    || learnedProfile.holdCode <= 0 || learnedProfile.holdCode == rawKey;
+            press.waitForDouble = recognizesDouble(candidates, learnedProfile)
+                    || hasSeparateGesture(candidates, learnedProfile)
+                    || (learnedProfile == null && hasNativeLongAlias(key)
+                            && has(candidates, CameraButtonBindings.Press.Hold));
+            press.append(event);
             presses.put(key, press);
         } else if (action == KeyEvent.ACTION_UP && press != null && press.ordinaryDown
                 && press.downTime == downTime) {
             press.ordinaryDown = false;
+            press.append(event);
             if (!press.nativeDown) presses.remove(key);
             if (press.cancelled) return result;
             if (press.held) {
                 if (press.timerHeld && !press.nativeSeen && hasNativeLongAlias(key)) {
                     lateNativeTails.put(key, eventTime + doubleTimeout);
                 }
-            } else if (eventTime >= press.downAt
+                if (!press.executed && !press.nativeDown) press.replay(result);
+            } else if (press.acceptTimedHold && eventTime >= press.downAt
                     && eventTime - press.downAt >= holdTimeout) {
                 press.held = true;
                 press.timerHeld = true;
+                if (press.first != null) press.first.finish(result);
                 if (hasNativeLongAlias(key)) {
                     lateNativeTails.put(key, eventTime + doubleTimeout);
                 }
-                emit(press.assignments, CameraButtonBindings.Press.Hold, result);
+                press.executed = emit(press.assignments, CameraButtonBindings.Press.Hold, result);
+                if (!press.executed) press.replay(result);
             } else if (press.second) {
-                emit(press.assignments, CameraButtonBindings.Press.Double, result);
-            } else if (!press.assignments.isEmpty()) {
-                pendingSingles.put(key, new PendingSingle(eventTime, press.assignments));
+                if (!emit(press.assignments, CameraButtonBindings.Press.Double, result)) {
+                    press.first.finish(result);
+                    press.replay(result);
+                }
+            } else {
+                PendingSingle single = new PendingSingle(eventTime, press.assignments,
+                        press.events, press.first);
+                if (press.waitForDouble) pendingSingles.put(key, single);
+                else single.finish(result);
             }
         }
         return result;
@@ -256,9 +341,11 @@ final class CameraButtonGesturePolicy {
                 continue;
             }
             if (!press.cancelled && !press.held && now >= press.downAt + holdTimeout) {
+                if (!press.acceptTimedHold) continue;
                 press.held = true;
                 press.timerHeld = true;
-                emit(press.assignments, CameraButtonBindings.Press.Hold, result);
+                if (press.first != null) press.first.finish(result);
+                press.executed = emit(press.assignments, CameraButtonBindings.Press.Hold, result);
             }
         }
         Iterator<Map.Entry<Integer, PendingSingle>> pending = pendingSingles.entrySet().iterator();
@@ -267,7 +354,7 @@ final class CameraButtonGesturePolicy {
             PendingSingle single = entry.getValue();
             if (now > single.upAt + doubleTimeout) {
                 pending.remove();
-                emit(single.assignments, CameraButtonBindings.Press.Single, result);
+                single.finish(result);
             }
         }
         return result;
@@ -277,7 +364,7 @@ final class CameraButtonGesturePolicy {
         long next = Long.MAX_VALUE;
         for (ActivePress press : presses.values()) {
             if (!press.expiredTimerHold) next = Math.min(next, press.lastSeen + tailTimeout);
-            if (!press.cancelled && !press.held) {
+            if (!press.cancelled && !press.held && press.acceptTimedHold) {
                 next = Math.min(next, press.downAt + holdTimeout);
             }
         }
@@ -289,7 +376,8 @@ final class CameraButtonGesturePolicy {
 
     private void onNativeLong(int key, int action, int repeats, boolean cancelled,
             long downTime, long eventTime, long now,
-            EnumMap<CameraButtonBindings.Action, Assignment> assigned, Result result) {
+            EnumMap<CameraButtonBindings.Action, Assignment> assigned, Result result,
+            CameraButtonBindings.Press nativeGesture, KeyEvent event) {
         Long lateUntil = lateNativeTails.get(key);
         if (lateUntil != null) {
             if (eventTime <= lateUntil) {
@@ -316,12 +404,16 @@ final class CameraButtonGesturePolicy {
         }
         if (action == KeyEvent.ACTION_DOWN) {
             if (press != null) press.lastSeen = now;
-            if (repeats != 0) return;
+            if (repeats != 0) {
+                if (press != null) press.append(event);
+                return;
+            }
             if (press == null) {
                 PendingSingle first = pendingSingles.remove(key);
                 if (first != null && (eventTime < first.upAt
-                        || eventTime - first.upAt > doubleTimeout)) {
-                    emit(first.assignments, CameraButtonBindings.Press.Single, result);
+                        || eventTime - first.upAt > doubleTimeout
+                        || first.deviceId != event.getDeviceId())) {
+                    first.finish(result);
                 }
                 press = new ActivePress(downTime, eventTime, now, false,
                         false, true, assigned);
@@ -330,23 +422,37 @@ final class CameraButtonGesturePolicy {
                 press.nativeDown = true;
             }
             press.nativeSeen = true;
+            press.nativeGesture = nativeGesture;
+            press.nativeInput = new KeyEvent(event);
+            press.append(event);
             if (!press.cancelled && !press.held) {
+                if (nativeGesture == CameraButtonBindings.Press.Hold && press.first != null) {
+                    press.first.finish(result);
+                }
                 press.held = true;
-                emit(press.assignments, CameraButtonBindings.Press.Hold, result);
+                press.executed = emit(press.assignments, nativeGesture, result);
             }
-        } else if (action == KeyEvent.ACTION_UP && press != null && press.nativeDown) {
+        } else if (action == KeyEvent.ACTION_UP && press != null && press.nativeDown
+                && press.ownsTail(event.getKeyCode(), downTime, event.getDeviceId())) {
+            press.append(event);
             press.nativeDown = false;
-            if (!press.ordinaryDown) presses.remove(key);
+            if (!press.ordinaryDown) {
+                presses.remove(key);
+                if (!press.cancelled && !press.executed) press.replay(result);
+            }
         }
     }
 
     private void refresh(List<Assignment> current) {
-        for (ActivePress press : presses.values()) retainCurrent(press.assignments, current);
+        for (ActivePress press : presses.values()) {
+            retainCurrent(press.assignments, current);
+            if (press.first != null) press.first.retain(current);
+        }
         Iterator<PendingSingle> pending = pendingSingles.values().iterator();
         while (pending.hasNext()) {
             PendingSingle single = pending.next();
-            retainCurrent(single.assignments, current);
-            if (single.assignments.isEmpty()) pending.remove();
+            single.retain(current);
+            if (single.assignments.isEmpty() && single.events.isEmpty()) pending.remove();
         }
     }
 
@@ -363,14 +469,14 @@ final class CameraButtonGesturePolicy {
         }
     }
 
-    private static EnumMap<CameraButtonBindings.Action, Assignment> assignmentsFor(
+    private EnumMap<CameraButtonBindings.Action, Assignment> assignmentsFor(
             int key, List<Assignment> values) {
         EnumMap<CameraButtonBindings.Action, Assignment> result =
                 new EnumMap<>(CameraButtonBindings.Action.class);
         if (values == null) return result;
         for (Assignment value : values) {
             if (value != null && value.binding != null && value.binding.isAssigned()
-                    && canonicalKeyCode(value.binding.keyCode) == key) {
+                    && physicalKey(value.binding.keyCode) == key) {
                 result.put(value.action, value);
             }
         }
@@ -385,11 +491,63 @@ final class CameraButtonGesturePolicy {
         return null;
     }
 
-    private static void emit(EnumMap<CameraButtonBindings.Action, Assignment> assignments,
+    private static boolean emit(EnumMap<CameraButtonBindings.Action, Assignment> assignments,
             CameraButtonBindings.Press press, Result result) {
+        EnumSet<CameraButtonBindings.Action> actions = EnumSet.noneOf(CameraButtonBindings.Action.class);
         for (Assignment assignment : assignments.values()) {
-            if (assignment.binding.press == press) result.actions.add(assignment.action);
+            if (assignment.binding.press == press) actions.add(assignment.action);
         }
+        if (!Collections.disjoint(result.actions, actions)) result.additionalActions.add(actions);
+        else result.actions.addAll(actions);
+        return !actions.isEmpty();
+    }
+
+    private int physicalKey(int rawCode) {
+        SteeringKeyTraining profile = SteeringKeyTraining.find(training, rawCode);
+        if (profile != null) return profile.shortCode;
+        int canonical = canonicalKeyCode(rawCode);
+        return SteeringKeyTraining.find(training, canonical) == null ? canonical : rawCode;
+    }
+
+    private CameraButtonBindings.Press nativeGesture(int code, SteeringKeyTraining profile) {
+        if (profile != null) {
+            if (code != profile.shortCode && code == profile.holdCode) return CameraButtonBindings.Press.Hold;
+            if (code != profile.shortCode && code == profile.doubleCode) return CameraButtonBindings.Press.Double;
+        } else if (isNativeLongAlias(code) && physicalKey(code) != code) {
+            return CameraButtonBindings.Press.Hold;
+        }
+        return null;
+    }
+
+    private static boolean has(EnumMap<CameraButtonBindings.Action, Assignment> assigned,
+            CameraButtonBindings.Press press) {
+        for (Assignment item : assigned.values()) if (item.binding.press == press) return true;
+        return false;
+    }
+
+    private static boolean recognizesDouble(EnumMap<CameraButtonBindings.Action, Assignment> assigned,
+            SteeringKeyTraining profile) {
+        return has(assigned, CameraButtonBindings.Press.Double)
+                && (profile == null || profile.doubleCode <= 0 || profile.doubleCode == profile.shortCode);
+    }
+
+    private static boolean recognizesHold(EnumMap<CameraButtonBindings.Action, Assignment> assigned,
+            SteeringKeyTraining profile) {
+        return has(assigned, CameraButtonBindings.Press.Hold)
+                && (profile == null || profile.holdCode <= 0 || profile.holdCode == profile.shortCode);
+    }
+
+    private static boolean hasSeparateGesture(EnumMap<CameraButtonBindings.Action, Assignment> assigned,
+            SteeringKeyTraining profile) {
+        return hasNativeDouble(assigned, profile) || (profile != null
+                && has(assigned, CameraButtonBindings.Press.Hold) && profile.holdCode > 0
+                && profile.holdCode != profile.shortCode);
+    }
+
+    private static boolean hasNativeDouble(EnumMap<CameraButtonBindings.Action, Assignment> assigned,
+            SteeringKeyTraining profile) {
+        return profile != null && has(assigned, CameraButtonBindings.Press.Double)
+                && profile.doubleCode > 0 && profile.doubleCode != profile.shortCode;
     }
 
     private void expireLostPress(int key, long now) {
@@ -417,12 +575,31 @@ final class CameraButtonGesturePolicy {
 
     private static final class PendingSingle {
         final long upAt;
+        final int deviceId;
         final EnumMap<CameraButtonBindings.Action, Assignment> assignments;
+        final List<KeyEvent> events;
+        final PendingSingle prior;
 
         PendingSingle(long upAt,
-                EnumMap<CameraButtonBindings.Action, Assignment> assignments) {
+                EnumMap<CameraButtonBindings.Action, Assignment> assignments, List<KeyEvent> events,
+                PendingSingle prior) {
             this.upAt = upAt;
             this.assignments = new EnumMap<>(assignments);
+            this.events = events;
+            this.deviceId = events.isEmpty() ? 0 : events.get(0).getDeviceId();
+            this.prior = prior;
+        }
+
+        void finish(Result result) {
+            if (prior != null) prior.finish(result);
+            if (!emit(assignments, CameraButtonBindings.Press.Single, result) && !events.isEmpty()) {
+                result.stock.add(events);
+            }
+        }
+
+        void retain(List<Assignment> current) {
+            retainCurrent(assignments, current);
+            if (prior != null) prior.retain(current);
         }
     }
 
@@ -439,6 +616,30 @@ final class CameraButtonGesturePolicy {
         boolean nativeSeen;
         boolean expiredTimerHold;
         boolean cancelled;
+        boolean executed;
+        boolean acceptTimedHold = true;
+        boolean waitForDouble = true;
+        PendingSingle first;
+        KeyEvent nativeInput;
+        CameraButtonBindings.Press nativeGesture;
+        final List<KeyEvent> events = new ArrayList<>();
+
+        void append(KeyEvent event) {
+            if (event.getRepeatCount() == 0 || events.size() < SteeringKeyReplay.MAX_EVENTS - 4) {
+                events.add(new KeyEvent(event));
+            }
+        }
+
+        boolean ownsTail(int code, long time, int device) {
+            return (nativeInput != null && nativeInput.getKeyCode() == code
+                    && nativeInput.getDownTime() == time && nativeInput.getDeviceId() == device)
+                    || (!events.isEmpty() && ordinaryDown && events.get(0).getKeyCode() == code
+                    && downTime == time && events.get(0).getDeviceId() == device);
+        }
+
+        void replay(Result result) {
+            if (!events.isEmpty()) result.stock.add(events);
+        }
 
         ActivePress(long downTime, long downAt, long lastSeen, boolean second,
                 boolean ordinaryDown, boolean nativeDown,

@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.KeyEvent;
@@ -15,6 +16,7 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.function.Consumer;
 
 /** Listens for the stock WeatherData refresh click and global camera-button bindings. */
 public final class WeatherRefreshAccessibilityService extends AccessibilityService {
@@ -28,10 +30,13 @@ public final class WeatherRefreshAccessibilityService extends AccessibilityServi
     private static volatile boolean connected;
     private final Handler steeringHandler = new Handler(Looper.getMainLooper());
     private final CameraButtonGesturePolicy steeringGestures = new CameraButtonGesturePolicy(
-            ViewConfiguration.getLongPressTimeout(), getMultiPressTimeout());
+            ViewConfiguration.getLongPressTimeout(), steeringMultiPressTimeout());
     private final MusicMediaKeyPolicy.RoutedKeys routedMusicKeys =
             new MusicMediaKeyPolicy.RoutedKeys();
     private final Runnable steeringTimeout = this::handleSteeringTimeout;
+    private static Consumer<KeyEvent> wheelKeyObserver;
+    private final List<ReplayMark> replayMarks = new ArrayList<>();
+    private IBinder steeringEndpoint;
     private SharedPreferences steeringPreferences;
     private String foregroundPackage = "";
     private AvasMicrophoneCapture microphone;
@@ -57,6 +62,9 @@ public final class WeatherRefreshAccessibilityService extends AccessibilityServi
                         microphone.processing(preferences);
                 }
                 if (!isSteeringPreference(key)) return;
+                if (key == null || SteeringKeyTraining.KEY.equals(key)) {
+                    steeringGestures.setTraining(SteeringKeyTraining.load(preferences));
+                }
                 steeringGestures.bindingsChanged(currentAssignments(preferences));
                 syncSteeringTimeout();
             };
@@ -122,6 +130,18 @@ public final class WeatherRefreshAccessibilityService extends AccessibilityServi
         return true;
     }
 
+    /** Only the open training dialog observes keys, including on top of an OEM screen. */
+    public static void observeWheelKeys(Context context, Consumer<KeyEvent> observer) {
+        wheelKeyObserver = observer;
+        WeatherRefreshAccessibilityService service = activeService;
+        if (service != null) service.clearSteeringState();
+        else CameraHelperService.requestWeatherAccessibilityRecovery(context, "wheel_training");
+    }
+
+    public static void stopObservingWheelKeys(Consumer<KeyEvent> observer) {
+        if (wheelKeyObserver == observer) wheelKeyObserver = null;
+    }
+
     static void cancelSteeringButtonLearning() {
         cancelCameraButtonLearning();
     }
@@ -143,19 +163,19 @@ public final class WeatherRefreshAccessibilityService extends AccessibilityServi
         return service != null && service.steeringGestures.isLearning();
     }
 
-    interface ConnectionListener {
+    public interface ConnectionListener {
         void onAccessibilityConnectionChanged(boolean connected);
     }
 
-    static boolean isConnected() {
+    public static boolean isConnected() {
         return connected;
     }
 
-    static void addConnectionListener(ConnectionListener listener) {
+    public static void addConnectionListener(ConnectionListener listener) {
         if (listener != null) connectionListeners.add(listener);
     }
 
-    static void removeConnectionListener(ConnectionListener listener) {
+    public static void removeConnectionListener(ConnectionListener listener) {
         if (listener != null) connectionListeners.remove(listener);
     }
 
@@ -219,6 +239,7 @@ public final class WeatherRefreshAccessibilityService extends AccessibilityServi
                     steeringPreferenceListener);
         }
         steeringPreferences = getSharedPreferences("settings", MODE_PRIVATE);
+        steeringGestures.setTraining(SteeringKeyTraining.load(steeringPreferences));
         refreshEngineConfig(steeringPreferences);
         if (microphone != null) microphone.stop(false);
         microphone = new AvasMicrophoneCapture(this);
@@ -262,22 +283,26 @@ public final class WeatherRefreshAccessibilityService extends AccessibilityServi
     @Override
     public boolean onKeyEvent(KeyEvent event) {
         if (event == null) return false;
+        if (isReplay(event)) return false;
         if (dispatchRoutedMusicKeyTail(event)) return true;
+        long now = SystemClock.uptimeMillis();
+        IBinder endpoint = refreshSteeringEndpoint();
         if (GuardRecovery.isUserShutdownActive(this)
                 || LegacySettingsImporter.blocksRuntime(this)) {
             // Stop accepting new cycles, but finish consuming any cycle this filter already owns.
             clearSteeringState();
-            return dispatchSteeringResult(steeringGestures.onKey(
-                    event.getKeyCode(), event.getAction(), event.getRepeatCount(),
-                    event.isCanceled(), event.getDownTime(), event.getEventTime(),
-                    SystemClock.uptimeMillis(), new ArrayList<>()), preferences());
+            return dispatchSteeringResult(steeringGestures.onKey(event, now,
+                    java.util.Collections.emptyList(), false, true), preferences());
         }
         SharedPreferences preferences = preferences();
-        CameraButtonGesturePolicy.Result result = steeringGestures.onKey(
-                event.getKeyCode(), event.getAction(), event.getRepeatCount(),
-                event.isCanceled(), event.getDownTime(), event.getEventTime(),
-                SystemClock.uptimeMillis(), currentAssignments(preferences));
+        Consumer<KeyEvent> observer = wheelKeyObserver;
+        CameraButtonGesturePolicy.Result result = steeringGestures.onKey(event, now,
+                currentAssignments(preferences), endpoint != null, observer != null);
         syncSteeringTimeout();
+        if (observer != null) {
+            if (!result.consumed && event.getDeviceId() >= 0) observer.accept(event);
+            return result.consumed;
+        }
         if (dispatchSteeringResult(result, preferences)) {
             logInitialMediaKey(event, "camera_assignment_or_learning");
             return true;
@@ -336,6 +361,7 @@ public final class WeatherRefreshAccessibilityService extends AccessibilityServi
             return;
         }
         SharedPreferences preferences = preferences();
+        refreshSteeringEndpoint();
         dispatchSteeringResult(steeringGestures.advance(
                 SystemClock.uptimeMillis(), currentAssignments(preferences)), preferences);
         syncSteeringTimeout();
@@ -343,38 +369,97 @@ public final class WeatherRefreshAccessibilityService extends AccessibilityServi
 
     private boolean dispatchSteeringResult(CameraButtonGesturePolicy.Result result,
             SharedPreferences preferences) {
+        for (List<KeyEvent> sequence : result.stock) {
+            long start = SystemClock.uptimeMillis();
+            if (!SteeringKeyReplay.valid(sequence)) {
+                CameraHelperService.logSteeringKey("steering_replay", "id", start,
+                        "status", "incomplete_physical_sequence", "events", sequence.size());
+                continue;
+            }
+            replayMarks.removeIf(mark -> mark.until < start);
+            KeyEvent first = sequence.get(0);
+            for (KeyEvent event : sequence) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                    replayMarks.add(new ReplayMark(event.getKeyCode(), event.getSource(),
+                            event.getScanCode(), SteeringKeyReplay.shiftedDownTime(event, first, start),
+                            start + 65_000L));
+                }
+            }
+            CameraHelperService.logSteeringKey("steering_replay", "id", start,
+                    "status", "requested", "key", first.getKeyCode(), "events", sequence.size());
+            CameraHelperService.replaySteeringKey(steeringEndpoint, sequence, start);
+        }
         if (result.learnedAction != null) {
             CameraButtonBindings.Binding current = CameraButtonBindings.load(
                     preferences, result.learnedAction);
             CameraButtonBindings.save(preferences, result.learnedAction,
-                    new CameraButtonBindings.Binding(result.learnedKeyCode, current.press));
+                    CameraButtonBindings.Binding.observed(result.learnedKeyCode, current.press));
             CameraProbeActivity.publishCameraSteeringButtonCaptured(result.learnedAction);
             if (result.learnedAction == CameraButtonBindings.Action.AvasEngine) {
                 CameraHelperService.configureAvas(this);
             }
         }
-        if (result.actions.contains(CameraButtonBindings.Action.ReverseSource)) {
+        dispatchSteeringActions(result.actions, preferences);
+        for (java.util.EnumSet<CameraButtonBindings.Action> actions : result.additionalActions) {
+            dispatchSteeringActions(actions, preferences);
+        }
+        return result.consumed;
+    }
+
+    private void dispatchSteeringActions(java.util.EnumSet<CameraButtonBindings.Action> actions,
+            SharedPreferences preferences) {
+        if (actions.isEmpty()) return;
+        CameraHelperService.logSteeringKey("steering_action", "actions", actions.toString());
+        if (actions.contains(CameraButtonBindings.Action.ReverseSource)) {
             CameraHelperService.requestReverseSteeringToggle(this);
         }
-        if (result.actions.contains(CameraButtonBindings.Action.DistanceVisibility)) CameraHelperService.distanceToggle(this);
-        boolean source = result.actions.contains(CameraButtonBindings.Action.MirrorSource);
-        boolean visibility = result.actions.contains(
+        if (actions.contains(CameraButtonBindings.Action.DistanceVisibility)) CameraHelperService.distanceToggle(this);
+        boolean source = actions.contains(CameraButtonBindings.Action.MirrorSource);
+        boolean visibility = actions.contains(
                 CameraButtonBindings.Action.MirrorVisibility);
         if (source || visibility) {
             CameraHelperService.requestMirrorButtonAction(this, source, visibility);
         }
-        if (result.actions.contains(CameraButtonBindings.Action.AvasMicrophone)
+        if (actions.contains(CameraButtonBindings.Action.AvasMicrophone)
                 && microphone != null) microphone.toggle();
-        if (result.actions.contains(CameraButtonBindings.Action.AvasEngine)) {
+        if (actions.contains(CameraButtonBindings.Action.AvasEngine)) {
             CameraHelperService.toggleAvasEngine(this);
         }
-        if (result.actions.contains(CameraButtonBindings.Action.HazardThanks)) {
+        if (actions.contains(CameraButtonBindings.Action.HazardThanks)) {
             CameraButtonBindings.Binding binding = CameraButtonBindings.load(
                     preferences, CameraButtonBindings.Action.HazardThanks);
             CameraHelperService.requestHazardThanks(this,
                     "steering key " + binding.keyCode + " " + binding.press.name());
         }
-        return result.consumed;
+    }
+
+    private IBinder refreshSteeringEndpoint() {
+        IBinder endpoint = CameraHelperService.steeringReplayEndpoint();
+        if (steeringEndpoint != null && steeringEndpoint != endpoint) steeringGestures.cancelActions();
+        steeringEndpoint = endpoint;
+        return endpoint;
+    }
+
+    private boolean isReplay(KeyEvent event) {
+        if (event.getDeviceId() != android.view.KeyCharacterMap.VIRTUAL_KEYBOARD) return false;
+        long now = SystemClock.uptimeMillis();
+        replayMarks.removeIf(mark -> mark.until < now);
+        return replayMarks.stream().anyMatch(mark -> mark.code == event.getKeyCode()
+                && mark.source == event.getSource() && mark.scan == event.getScanCode()
+                && mark.down == event.getDownTime());
+    }
+
+    private static final class ReplayMark {
+        final int code, source, scan;
+        final long down, until;
+
+        ReplayMark(int code, int source, int scan, long down, long until) {
+            this.code = code;
+            this.source = source;
+            this.scan = scan;
+            this.down = down;
+            this.until = until;
+        }
     }
 
     private void syncSteeringTimeout() {
@@ -463,6 +548,7 @@ public final class WeatherRefreshAccessibilityService extends AccessibilityServi
 
     private static boolean isSteeringPreference(String key) {
         return key == null
+                || SteeringKeyTraining.KEY.equals(key)
                 || CameraButtonBindings.MICROPHONE_KEY_CODE.equals(key)
                 || CameraButtonBindings.MICROPHONE_PRESS.equals(key)
                 || CameraButtonBindings.MICROPHONE_SOURCE.equals(key)
@@ -487,7 +573,7 @@ public final class WeatherRefreshAccessibilityService extends AccessibilityServi
                 || RearviewMirrorSettings.PREF_FRONT_INTEGRATED.equals(key);
     }
 
-    private static int getMultiPressTimeout() {
+    public static int steeringMultiPressTimeout() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             return ViewConfiguration.getMultiPressTimeout();
         }

@@ -412,6 +412,34 @@ final class TurnSignalController {
         return healthy && value != null && value.isBinderAlive();
     }
 
+    IBinder steeringReplayEndpoint() {
+        IBinder value = helper;
+        return healthy && value != null && value.isBinderAlive() ? value : null;
+    }
+
+    void replaySteeringKey(IBinder endpoint, java.util.List<android.view.KeyEvent> events, long start) {
+        worker.execute(() -> {
+            Parcel data = Parcel.obtain();
+            Parcel reply = Parcel.obtain();
+            try {
+                if (endpoint != steeringReplayEndpoint()) {
+                    throw new IllegalStateException("steering replay helper connection changed");
+                }
+                data.writeInterfaceToken(TurnSignalShellProtocol.DESCRIPTOR);
+                data.writeLong(start);
+                data.writeInt(events.size());
+                for (android.view.KeyEvent event : events) event.writeToParcel(data, 0);
+                requireTransact(endpoint, TurnSignalShellProtocol.TX_REPLAY_STEERING_KEY, data, reply);
+            } catch (Throwable error) {
+                emit("steering_replay", "id", start, "status", "transport_failed",
+                        "error", android.util.Log.getStackTraceString(error));
+            } finally {
+                data.recycle();
+                reply.recycle();
+            }
+        });
+    }
+
     void configureParkingRadar(boolean anyEnabled) {
         settings.edit().putBoolean("parking_any_enabled", anyEnabled).apply();
         applyParkingRadar(anyEnabled);

@@ -339,6 +339,8 @@ public final class CameraProbeActivity extends ComponentActivity
             if (snapshot.activity.productionUi != null) {
                 snapshot.activity.productionUi.dismissCameraButtonCaptureDialog(action);
                 snapshot.activity.productionUi.reload();
+                snapshot.activity.productionUi.onCameraButtonAssigned(
+                        CameraButtonBindings.load(snapshot.activity.preferences, action).keyCode);
             }
         });
     }
@@ -3693,8 +3695,9 @@ public final class CameraProbeActivity extends ComponentActivity
                 cancelReverseButtonLearning();
                 CameraButtonBindings.Binding before = CameraButtonBindings.load(
                         preferences, change.getAction());
-                CameraButtonBindings.Binding candidate = new CameraButtonBindings.Binding(
-                        before.source, before.keyCode, change.getPress());
+                CameraButtonBindings.Binding candidate = before.source == CameraButtonBindings.Source.AndroidKey
+                        ? CameraButtonBindings.Binding.observed(before.keyCode, change.getPress())
+                        : new CameraButtonBindings.Binding(before.source, change.getPress());
                 if (CameraButtonBindings.supports(change.getAction(), candidate.source,
                         candidate.press)
                         && CameraButtonBindings.hasRescueConflict(preferences, change.getAction(), candidate)) {

@@ -127,6 +127,10 @@ public final class TurnSignalShellMain {
         private final Runnable processTerminator;
         private final ExecutorService recoveryWorker = Executors.newSingleThreadExecutor();
         private final ExecutorService avasCloseWorker = Executors.newSingleThreadExecutor();
+        private final ExecutorService steeringReplayWorker = new java.util.concurrent.ThreadPoolExecutor(
+                1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+                new java.util.concurrent.ArrayBlockingQueue<>(4),
+                task -> new Thread(task, "steering-replay"));
         private final Runnable recoveryRunnable = this::attemptRecovery;
         private final Runnable wakeCheckRunnable = this::checkDeferredRecovery;
         private final AwakeSessionState awakeSession;
@@ -141,7 +145,7 @@ public final class TurnSignalShellMain {
         private long guardDetachGeneration;
         private IBinder callback;
         private IBinder.DeathRecipient callbackDeathRecipient;
-        private IBinder controllerToken;
+        private volatile IBinder controllerToken;
         private boolean guardEnabled;
         private boolean recoveryEnabled;
         private boolean recoveryCommandInFlight;
@@ -150,7 +154,7 @@ public final class TurnSignalShellMain {
         private boolean stdoutFlushScheduled;
         private boolean processTerminationRequested;
         private boolean avasCloseClaimed;
-        private boolean nonAvasStopped;
+        private volatile boolean nonAvasStopped;
         private boolean guardDetachPending;
         private volatile CameraRuntimeHost cameraRuntime;
         private final AsyncServiceLog diagnosticEvents = new AsyncServiceLog(this::forwardEventLine, null);
@@ -222,6 +226,7 @@ public final class TurnSignalShellMain {
             handler.removeCallbacks(recoveryRunnable);
             handler.removeCallbacks(wakeCheckRunnable);
             recoveryWorker.shutdownNow();
+            steeringReplayWorker.shutdownNow();
             clearCallback();
             musicRuntime.stop();
             reverseGearRuntime.stop();
@@ -247,6 +252,38 @@ public final class TurnSignalShellMain {
             }
             try {
                 data.enforceInterface(TurnSignalShellProtocol.DESCRIPTOR);
+                if (code == TurnSignalShellProtocol.TX_REPLAY_STEERING_KEY) {
+                    long start = data.readLong();
+                    int count = data.readInt();
+                    long now = SystemClock.uptimeMillis();
+                    if (start < 0 || start > now || now - start > SteeringKeyReplay.MAX_QUEUE_AGE
+                            || count < 2 || count > SteeringKeyReplay.MAX_EVENTS) {
+                        throw new IllegalArgumentException("invalid steering replay request");
+                    }
+                    java.util.List<android.view.KeyEvent> events = new java.util.ArrayList<>(count);
+                    for (int i = 0; i < count; i++) {
+                        events.add(android.view.KeyEvent.CREATOR.createFromParcel(data));
+                    }
+                    if (data.dataAvail() != 0 || !SteeringKeyReplay.valid(events)) {
+                        throw new IllegalArgumentException("invalid steering replay sequence");
+                    }
+                    IBinder owner = controllerToken;
+                    if (owner == null || nonAvasStopped) {
+                        throw new IllegalStateException("steering replay controller unavailable");
+                    }
+                    steeringReplayWorker.execute(() -> {
+                        try {
+                            SteeringKeyReplay.replay(events, start, () -> owner == controllerToken
+                                    && owner.isBinderAlive() && !nonAvasStopped);
+                            emit("steering_replay", "id", start, "events", count, "status", "accepted");
+                        } catch (Throwable error) {
+                            emit("steering_replay", "id", start, "events", count, "status", "failed",
+                                    "error", android.util.Log.getStackTraceString(error));
+                        }
+                    });
+                    reply.writeNoException();
+                    return true;
+                }
                 if (code == TurnSignalShellProtocol.TX_LOG_SHARE) {
                     synchronized (this) {
                         if (logShareHost == null) logShareHost = new LogShareShellHost(appUid,
@@ -656,6 +693,10 @@ public final class TurnSignalShellMain {
                 }
                 return false;
             } catch (Throwable error) {
+                if (code == TurnSignalShellProtocol.TX_REPLAY_STEERING_KEY) {
+                    emit("steering_replay", "status", "request_failed",
+                            "error", android.util.Log.getStackTraceString(error));
+                }
                 if (code == TurnSignalShellProtocol.TX_CONFIGURE_HAZARD_THANKS
                         || code == TurnSignalShellProtocol.TX_START_HAZARD_THANKS) {
                     emit("hazard_thanks_transport_error", "code", code,

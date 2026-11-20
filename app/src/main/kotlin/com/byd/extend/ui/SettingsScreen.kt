@@ -34,6 +34,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
+import com.byd.extend.R
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -82,8 +84,13 @@ internal fun SettingsScreen(
                                 visualClick()
                             }.padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically) {
-                            Icon(icons[index], null, tint = if (selected) colors.accent else colors.muted,
-                                modifier = Modifier.size(22.dp))
+                            val tint = if (selected) colors.accent else colors.muted
+                            if (index == SettingsCategory.WheelKeys.ordinal) {
+                                Icon(painterResource(R.drawable.ic_steering_wheel), null, tint = tint,
+                                    modifier = Modifier.size(22.dp))
+                            } else {
+                                Icon(icons[index], null, tint = tint, modifier = Modifier.size(22.dp))
+                            }
                             Spacer(Modifier.width(12.dp))
                             Text(title, color = if (selected) colors.accent else colors.muted, fontSize = 14.sp,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, maxLines = 2)
@@ -106,6 +113,9 @@ internal fun SettingsScreen(
                     }
                     SettingsCategory.CameraOutput -> CameraOutputSettings(state, strings, colors, onAction, onPreview)
                     SettingsCategory.Logs -> LogSettings(state, strings, colors, onAction)
+                    SettingsCategory.WheelKeys -> LocalWheelKeys.current?.let {
+                        WheelKeySettings(it, colors, strings)
+                    } ?: this
                 }
             }
         }

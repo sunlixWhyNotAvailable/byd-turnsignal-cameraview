@@ -60,10 +60,18 @@ public final class CameraButtonBindings {
         }
 
         public Binding(Source source, int keyCode, Press press) {
+            this(source, keyCode, press, false);
+        }
+
+        private Binding(Source source, int keyCode, Press press, boolean preserveRaw) {
             this.source = source == null ? Source.AndroidKey : source;
             this.keyCode = this.source == Source.AndroidKey
-                    ? (keyCode < 0 ? UNASSIGNED : canonicalKeyCode(keyCode)) : UNASSIGNED;
+                    ? (keyCode < 0 ? UNASSIGNED : preserveRaw ? keyCode : canonicalKeyCode(keyCode)) : UNASSIGNED;
             this.press = press == null ? Press.Single : press;
+        }
+
+        static Binding observed(int rawKey, Press press) {
+            return new Binding(Source.AndroidKey, rawKey, press, true);
         }
 
         public boolean isAssigned() {
@@ -98,7 +106,7 @@ public final class CameraButtonBindings {
     private static Binding load(SharedPreferences preferences, Action action, Source requestedSource) {
         if (action == null) return new Binding(UNASSIGNED, Press.Single);
         if (action == Action.ReverseSource) {
-            return new Binding(ReverseSteeringButtonPreferences.load(preferences), Press.Single);
+            return Binding.observed(ReverseSteeringButtonPreferences.load(preferences), Press.Single);
         }
         String keyCodeKey = keyCodeKey(action);
         String pressKey = pressKey(action);
@@ -135,7 +143,7 @@ public final class CameraButtonBindings {
             if (!supports(action, source, press)) press = Press.Single;
         }
         return new Binding(source, keyCode,
-                action == Action.AvasMicrophone ? Press.Single : press);
+                action == Action.AvasMicrophone ? Press.Single : press, true);
     }
 
     public static void save(SharedPreferences preferences, Action action, Binding binding) {
@@ -144,7 +152,7 @@ public final class CameraButtonBindings {
                 ? new Binding(Source.AndroidKey, UNASSIGNED, Press.Single) : binding;
         if (value.source == Source.AndroidKey
                 && (action == Action.ReverseSource || action == Action.AvasMicrophone)) {
-            value = new Binding(Source.AndroidKey, value.keyCode, Press.Single);
+            value = Binding.observed(value.keyCode, Press.Single);
         }
         if (!supports(action, value.source, value.press)) return;
         if (action == Action.ReverseSource) {

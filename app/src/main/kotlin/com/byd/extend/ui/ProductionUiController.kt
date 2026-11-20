@@ -100,6 +100,12 @@ class ProductionUiController @JvmOverloads constructor(
     internal val backend: ProductionUiBackend,
     private val context: Context? = null,
 ) {
+    internal val wheelKeys = WheelKeys(preferences)
+
+    fun onCameraButtonAssigned(keyCode: Int) {
+        wheelKeys.assigned(keyCode)
+    }
+
     private var pendingDialogCommand: CommandId? = null
     /** Last accepted slider previews, keyed by stable target identity until final commit. */
     private val previewValues = linkedMapOf<NumberTarget, String>()
@@ -560,6 +566,7 @@ class ProductionUiController @JvmOverloads constructor(
     /** Re-read validated values while preserving navigation and live runtime feedback. */
     fun reload() {
         syncLegacyRuntimeBlock()
+        wheelKeys.reload()
         val old = state
         val fresh = readState()
         state = applyPreviewValues(fresh.copy(
@@ -1383,14 +1390,16 @@ object ProductionUiInstaller {
             val host: @Composable (CameraHostSlot) -> Unit = { slot ->
                 ProductionCameraHost(controller, slot)
             }
-            BydExtendApp(
-                state = controller.state,
-                onAction = controller::dispatch,
-                cameraHost = host,
-                onPreview = { target, value, sessionId ->
-                    controller.preview(target, value, sessionId)
-                },
-            )
+            androidx.compose.runtime.CompositionLocalProvider(LocalWheelKeys provides controller.wheelKeys) {
+                BydExtendApp(
+                    state = controller.state,
+                    onAction = controller::dispatch,
+                    cameraHost = host,
+                    onPreview = { target, value, sessionId ->
+                        controller.preview(target, value, sessionId)
+                    },
+                )
+            }
         }
     }
 }

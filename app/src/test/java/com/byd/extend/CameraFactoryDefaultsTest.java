@@ -31,6 +31,23 @@ public final class CameraFactoryDefaultsTest {
         settings = preferences("settings");
     }
 
+    @Test public void steeringTrainingRoundTripsAndOlderPresetPreservesIt() {
+        SteeringKeyTraining.save(settings, new SteeringKeyTraining(293, -1, 309, "Mute"));
+        CameraSettingsTransfer.GeometryResolver geometry = geometry(1920, 1080, 1920, 720);
+        SharedPreferences destination = preferences("wheel-transfer");
+        CameraSettingsTransfer.applyCameraPreset(destination, CameraSettingsTransfer.parseCameraPreset(
+                CameraSettingsTransfer.exportCameraPreset(settings, geometry)));
+        SteeringKeyTraining saved = SteeringKeyTraining.load(destination).get(0);
+        assertEquals(293, saved.shortCode);
+        assertEquals(309, saved.holdCode);
+        assertEquals("Mute", saved.alias);
+
+        SharedPreferences old = preferences("wheel-transfer-older");
+        CameraSettingsTransfer.applyCameraPreset(destination, CameraSettingsTransfer.parseCameraPreset(
+                CameraSettingsTransfer.exportCameraPreset(old, geometry)));
+        assertEquals(309, SteeringKeyTraining.load(destination).get(0).holdCode);
+    }
+
     @Test public void freshInstallSeedsApprovedGeometryWithoutChangingFunctionalDefaults()
             throws Exception {
         CameraFactoryDefaults.initialize(settings, false);

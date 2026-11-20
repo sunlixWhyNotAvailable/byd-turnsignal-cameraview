@@ -235,6 +235,13 @@ fun BydExtendApp(
                 BottomNavigation(state.activeTab, strings, colors) { dispatchAction(BydExtendUiAction.Navigate(it)) }
             }
             state.dialog?.let { AppDialog(it, strings, colors, dispatchAction) }
+            LocalWheelKeys.current?.let { keys ->
+                WheelKeyDialogs(keys, colors, strings) {
+                    dispatchAction(BydExtendUiAction.Navigate(RootTab.Settings))
+                    dispatchAction(BydExtendUiAction.Select(
+                        SelectionTarget.Simple(SelectionId.SettingsCategory), SettingsCategory.WheelKeys.ordinal))
+                }
+            }
             LogShareUi(colors, strings)
         }
     }

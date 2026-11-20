@@ -1,0 +1,26 @@
+<resources>
+    <string name="wheel_keys">Кнопки руля</string>
+    <string name="wheel_remember">Запомнить кнопку</string>
+    <string name="wheel_empty">Здесь появятся обученные кнопки руля.</string>
+    <string name="wheel_mute">Отключение звука</string>
+    <string name="wheel_mic_mute">Отключение микрофона</string>
+    <string name="wheel_unknown">Штатное действие неизвестно</string>
+    <string name="wheel_name_code">%1$s · Код %2$d</string>
+    <string name="wheel_assigned">Кнопка назначена</string>
+    <string name="wheel_advice">Для более точного распознавания жестов обучите эту кнопку в разделе «Настройки → Кнопки руля».</string>
+    <string name="wheel_train">Обучить</string>
+    <string name="wheel_later">Позже</string>
+    <string name="wheel_remove">Удалить обучение кнопки?</string>
+    <string name="wheel_remove_hint">Назначения кнопки в интеграциях сохранятся.</string>
+    <string name="wheel_short">Короткое нажатие</string>
+    <string name="wheel_alias">Своё название (необязательно)</string>
+    <string name="wheel_do_short">Один раз коротко нажмите и отпустите кнопку руля. Этот шаг обязателен.</string>
+    <string name="wheel_do_double">Дважды нажмите ту же кнопку и подтвердите распознанный код.</string>
+    <string name="wheel_do_hold">Удерживайте ту же кнопку, затем отпустите и подтвердите распознанный код.</string>
+    <string name="wheel_optional">Если для этого жеста нет штатного действия или приложение его не распознаёт, этот шаг можно пропустить.</string>
+    <string name="wheel_wrong">Нажмите кнопку с кодом %1$d.</string>
+    <string name="wheel_next">Далее</string>
+    <string name="wheel_skip">Пропустить</string>
+    <string name="wheel_conflict">Коды кнопки совпадают с уже обученными.</string>
+    <string name="wheel_access">Ожидание доступа к кнопкам руля…</string>
+</resources>

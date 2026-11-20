@@ -1,0 +1,26 @@
+<resources>
+    <string name="wheel_keys">Steering wheel buttons</string>
+    <string name="wheel_remember">Learn a button</string>
+    <string name="wheel_empty">Learned steering wheel buttons will appear here.</string>
+    <string name="wheel_mute">Mute audio</string>
+    <string name="wheel_mic_mute">Mute microphone</string>
+    <string name="wheel_unknown">Unknown factory action</string>
+    <string name="wheel_name_code">%1$s · Code %2$d</string>
+    <string name="wheel_assigned">Button assigned</string>
+    <string name="wheel_advice">For better gesture recognition, learn this button in Settings → Steering wheel buttons.</string>
+    <string name="wheel_train">Learn now</string>
+    <string name="wheel_later">Later</string>
+    <string name="wheel_remove">Delete button training?</string>
+    <string name="wheel_remove_hint">Your assigned shortcuts will stay in place.</string>
+    <string name="wheel_short">Short press</string>
+    <string name="wheel_alias">Custom name (optional)</string>
+    <string name="wheel_do_short">Press and release the steering wheel button once. This step is required.</string>
+    <string name="wheel_do_double">Press the same button twice, then confirm the detected code.</string>
+    <string name="wheel_do_hold">Hold the same button, then release it and confirm the detected code.</string>
+    <string name="wheel_optional">If the car has no action for this gesture or the app cannot detect it, you can skip this step.</string>
+    <string name="wheel_wrong">Press the button with code %1$d.</string>
+    <string name="wheel_next">Next</string>
+    <string name="wheel_skip">Skip</string>
+    <string name="wheel_conflict">Steering button codes overlap with existing training.</string>
+    <string name="wheel_access">Waiting for access to steering wheel buttons…</string>
+</resources>

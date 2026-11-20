@@ -247,6 +247,15 @@ final class CameraHelperMain {
             return turnController.isHealthy();
         }
 
+        android.os.IBinder steeringReplayEndpoint() {
+            return turnController.steeringReplayEndpoint();
+        }
+
+        void replaySteeringKey(android.os.IBinder endpoint,
+                java.util.List<android.view.KeyEvent> events, long start) {
+            turnController.replaySteeringKey(endpoint, events, start);
+        }
+
         void configureParkingRadar(boolean anyEnabled) {
             turnController.configureParkingRadar(anyEnabled);
         }
