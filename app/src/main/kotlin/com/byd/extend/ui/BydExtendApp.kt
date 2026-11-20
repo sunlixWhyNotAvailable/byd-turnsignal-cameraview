@@ -222,9 +222,13 @@ fun BydExtendApp(
                         RootTab.Distance -> com.byd.extend.ui.distance.DistanceWidgetScreen(colors, strings, dispatchAction)
                         RootTab.Reverse -> ReverseScreen(state.reverse, strings, colors, dispatchAction, cameraHost, onPreview)
                         RootTab.Mirror -> MirrorScreen(state.mirror, strings, colors, dispatchAction, cameraHost, onPreview)
-                        RootTab.Settings -> SettingsScreen(state.settings, state.legacyRuntimeBlocked,
-                            state.language, state.theme == UiTheme.Dark, strings, colors, dispatchAction,
-                            sidebarScroll, onPreview)
+                        RootTab.Settings -> androidx.compose.runtime.CompositionLocalProvider(
+                            com.byd.extend.ui.motion.LocalMotionCameraHost provides cameraHost
+                        ) {
+                            SettingsScreen(state.settings, state.legacyRuntimeBlocked,
+                                state.language, state.theme == UiTheme.Dark, strings, colors, dispatchAction,
+                                sidebarScroll, onPreview)
+                        }
                         RootTab.Debug -> DebugScreen(state.debug, state.signals.guard.enabled, strings, colors, dispatchAction, cameraHost)
                     }
                 }

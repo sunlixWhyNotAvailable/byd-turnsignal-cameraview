@@ -107,6 +107,9 @@ final class MotionGpuComposer implements AutoCloseable {
     private boolean startupMissingReported;
     private boolean firstCompositionLogged;
     private MotionInputLayout sharedLayout;
+    private CameraChannelBindings packedChannels = CameraChannelBindings.DEFAULT;
+
+    void setPackedChannels(CameraChannelBindings channels) { packedChannels = channels; }
     private final boolean[] firstInputLogged = new boolean[6];
     private final boolean[] firstFrameLogged = new boolean[6];
     private long lastFrameMs;
@@ -234,12 +237,7 @@ final class MotionGpuComposer implements AutoCloseable {
                     if (closed) return;
                     for (int direction = 0; direction < 4; direction++) {
                         names[direction] = pump.frames[slot].texture;
-                        android.opengl.Matrix.setIdentityM(transforms[direction], 0);
-                        transforms[direction][0] = .5f;
-                        transforms[direction][5] = .5f;
-                        // The negotiated OEM index puts front, rear, left and right into this order.
-                        transforms[direction][12] = (direction % 2) * .5f;
-                        transforms[direction][13] = direction < 2 ? .5f : 0f;
+                        packedChannels.writePackedTransform(direction, transforms[direction]);
                         seen[direction] = true;
                         frame(direction);
                     }

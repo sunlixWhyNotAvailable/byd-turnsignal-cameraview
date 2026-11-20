@@ -146,6 +146,10 @@ final class ReverseSteeringModelConfig {
         Selection resolveResources(RendererMarker marker) throws Exception {
             RendererResolution renderer = resolveRenderer(marker, carType, subCarType,
                     model, modelValue);
+            return resolveResources(renderer);
+        }
+
+        Selection resolveResources(RendererResolution renderer) throws Exception {
             String path = configurationPath(carType, subCarType, modelValue,
                     renderer.renderer, model);
             boolean ts = "TS".equals(renderer.renderer);

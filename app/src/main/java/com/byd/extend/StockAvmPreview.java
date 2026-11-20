@@ -251,35 +251,44 @@ final class StockAvmPreview {
             stage(currentStage, "ok");
 
             currentStage = "select_renderer";
-            if (config.usesLegacyTsRenderer()) {
-                // Preserve the proven whole-view TS layout without changing steering resource selection.
-                stage(currentStage, "TS;source=legacy_uked_286");
-            } else {
-                ReverseSteeringModelConfig.RendererMarker marker = ReverseSteeringModelConfig.readRendererMarkerFromApp();
-                if (config.usesPiRenderer(marker)) {
-                    stage(currentStage, "PI;marker=" + marker.status + ";uid=" + android.os.Process.myUid());
-                    currentStage = "initialize_pi";
-                    pi = new PiStockAvm(stageSink);
-                    inputSurface = pi.open(stockContext, config, requestedSurface, requestedViewpoint, horizontal);
-                    surface = requestedSurface;
-                    viewpoint = requestedViewpoint;
-                    return true;
-                }
+            String sdk = null;
+            Throwable lookupFailure = null;
+            try {
+                sdk = rendererName(loader, stockContext, config);
+            } catch (Exception | LinkageError failure) {
+                lookupFailure = failure;
+                stage("renderer_lookup_error", android.util.Log.getStackTraceString(failure));
+            }
+            ReverseSteeringModelConfig.RendererMarker marker = sdk == null && !config.usesLegacyTsRenderer()
+                    ? ReverseSteeringModelConfig.readRendererMarkerFromApp() : null;
+            ReverseSteeringModelConfig.RendererResolution renderer;
+            try {
+                renderer = config.stockRenderer(sdk, marker);
+            } catch (Exception selectionError) {
+                if (lookupFailure != null) selectionError.addSuppressed(lookupFailure);
+                throw selectionError;
+            }
+            stage(currentStage, renderer.renderer + ";source=" + renderer.source + ";marker=" + renderer.markerStatus);
+            if ("PI".equals(renderer.renderer)) {
+                currentStage = "initialize_pi";
+                pi = new PiStockAvm(stageSink);
+                inputSurface = pi.open(stockContext, config, requestedSurface, requestedViewpoint, horizontal);
+                surface = requestedSurface;
+                viewpoint = requestedViewpoint;
+                return true;
+            }
+            if ("BYD".equals(renderer.renderer)) {
                 ReverseSteeringModelConfig.Selection selection = new ReverseSteeringModelConfig.PreparedModel(
                         stockContext, stockContext.getPackageManager().getPackageInfo(STOCK_PACKAGE, 0),
                         config.carType + "/" + config.subCarType, config.modelValue,
-                        config.carType, config.subCarType)
-                        .resolveResources(marker);
-                stage(currentStage, selection.renderer + ";resource=" + selection.resourceSuffix);
-                if ("BYD".equals(selection.renderer)) {
-                    currentStage = "initialize_byd";
-                    if (byd == null) byd = new BydStockAvm(stageSink);
-                    byd.open(stockContext, config, selection, requestedSurface, requestedViewpoint, horizontal);
-                    inputSurface = byd.input();
-                    surface = requestedSurface;
-                    viewpoint = requestedViewpoint;
-                    return true;
-                }
+                        config.carType, config.subCarType).resolveResources(renderer);
+                currentStage = "initialize_byd";
+                if (byd == null) byd = new BydStockAvm(stageSink);
+                byd.open(stockContext, config, selection, requestedSurface, requestedViewpoint, horizontal);
+                inputSurface = byd.input();
+                surface = requestedSurface;
+                viewpoint = requestedViewpoint;
+                return true;
             }
 
             currentStage = "set_sub_car_type";
@@ -561,6 +570,25 @@ final class StockAvmPreview {
 
     private void stage(String name, String detail) {
         stageSink.accept(name, detail);
+    }
+
+    private static String rendererName(ClassLoader loader, Context stock, Config config) throws Exception {
+        if (config.panoramaState == 5) return "APA";
+        String cars = "com.byd.avc.util.devicestates.car.";
+        Object manager = invokeStatic(loader, cars + "CarManager", "getInstance");
+        // Use the OEM model dispatcher without starting its unrelated CarBusManager.
+        invokeStatic(loader, cars + "config.CarInfoUtils", "initCarInfo", new Class<?>[]{Context.class}, stock);
+        java.lang.reflect.Method select = manager.getClass().getDeclaredMethod("initCar");
+        select.setAccessible(true);
+        select.invoke(manager);
+        Object car = invoke(manager, "getCurCar", new Class<?>[0]);
+        if (car == null || car.getClass().getName().equals(cars + "series.DefaultCar"))
+            throw new IllegalStateException("OEM car dispatcher did not recognize " + config.detail());
+        Object sdk = invokeStatic(loader, "com.byd.avc.sdk.RenderSdkHelper", "getInstance");
+        Object name = invoke(sdk, "getSDKTypeName", new Class<?>[0]);
+        if (!(name instanceof String) || ((String) name).trim().isEmpty())
+            throw new IllegalStateException("OEM renderer name missing for " + car.getClass().getName());
+        return ((String) name).trim();
     }
 
     private static void applyConfig(ClassLoader loader, Context stockContext, Config config)
@@ -1095,6 +1123,21 @@ final class StockAvmPreview {
             if ("ok".equals(marker.status)) return "PI".equals(marker.renderer);
             return ("missing".equals(marker.status) || "denied".equals(marker.status))
                     && modelValue == 243 && "sa3ev".equals(carType) && "sa3ev".equals(subCarType);
+        }
+
+        ReverseSteeringModelConfig.RendererResolution stockRenderer(String sdk,
+                ReverseSteeringModelConfig.RendererMarker marker) throws java.io.IOException {
+            if (sdk != null) {
+                if (!"TS".equals(sdk) && !"PI".equals(sdk) && !"BYD".equals(sdk))
+                    throw new IllegalStateException("unsupported OEM renderer " + sdk + "; " + detail());
+                return new ReverseSteeringModelConfig.RendererResolution(sdk, "oem_sdk", "unused", "");
+            }
+            if (usesLegacyTsRenderer()) return new ReverseSteeringModelConfig.RendererResolution(
+                    "TS", "legacy_uked_286", "unused", "");
+            if (marker != null && usesPiRenderer(marker)) return new ReverseSteeringModelConfig.RendererResolution(
+                    "PI", "ok".equals(marker.status) ? "marker" : "oem_model_fallback", marker.status, marker.path);
+            return ReverseSteeringModelConfig.resolveRenderer(marker, carType, subCarType,
+                    carType + "/" + subCarType, modelValue);
         }
 
         boolean usesLegacyTsRenderer() {

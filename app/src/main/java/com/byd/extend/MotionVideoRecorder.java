@@ -118,6 +118,7 @@ public final class MotionVideoRecorder implements AutoCloseable {
     private volatile boolean buffering;
     private volatile boolean recording;
     private volatile boolean stopRequested;
+    private volatile boolean switchChannels;
     private volatile boolean audioRunning;
     private volatile boolean audioFailed;
     private volatile AudioRecord audioRecord;
@@ -257,6 +258,7 @@ public final class MotionVideoRecorder implements AutoCloseable {
             videoEos = false;
             videoFailed = false;
             stopRequested = false;
+            switchChannels = false;
             stopReason = null;
             frameTimestamp = MotionFrameTimestamp.capture();
             MediaCodec encoder = null;
@@ -318,6 +320,10 @@ public final class MotionVideoRecorder implements AutoCloseable {
 
     /** Acknowledges that camera and composer no longer reference the retained encoder input. */
     public void releaseInputSurface() { inputSurfaceLease.acknowledgeRelease(); }
+    void updateChannelsAfterClip(CameraChannelBindings next) {
+        switchChannels = config != null && !next.equals(config.channels);
+    }
+
     public int width() { return config == null ? MotionConfig.read(context).width() : config.width(); }
     public int height() { return config == null ? MotionConfig.read(context).height() : config.height(); }
     MotionFrameTimestamp frameTimestamp() { return frameTimestamp; }
@@ -619,6 +625,10 @@ public final class MotionVideoRecorder implements AutoCloseable {
         long nextPermissionCheckMs = SystemClock.elapsedRealtime();
         try {
             while (!stopRequested) {
+                if (switchChannels && activeClip == null) {
+                    requestStop("channel_assignment");
+                    break;
+                }
                 long now = SystemClock.elapsedRealtime();
                 applyFinishState();
                 if (shellMediaContext != null && now >= nextPermissionCheckMs) {
@@ -1119,7 +1129,7 @@ public final class MotionVideoRecorder implements AutoCloseable {
 
     private boolean openSegment(long startElapsedMs, List<EncodedPacket> initialPackets, long requiredBytes,
             String firstAttemptVolumeId) {
-        if (stopRequested || videoFormat == null) return false;
+        if (stopRequested || switchChannels || videoFormat == null) return false;
         String timestamp = new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US)
                 .format(new Date(wallFromElapsed(startElapsedMs)));
         String name = "Motion_" + timestamp + "_" + UUID.randomUUID().toString().substring(0, 8) + ".mp4";

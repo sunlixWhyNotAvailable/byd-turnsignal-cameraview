@@ -199,4 +199,7 @@
     <string name="runtime_status_camera_discovery_failed">Camera discovery failed: %1$s</string>
     <string name="runtime_status_detected">Detected %1$s</string>
     <string name="runtime_recovery_service_label">BYD Extend recovery</string>
+    <string name="camera_channel_bindings">Camera channel assignment</string>
+    <string name="camera_channel_left">Left</string>
+    <string name="camera_channel_right">Right</string>
 </resources>

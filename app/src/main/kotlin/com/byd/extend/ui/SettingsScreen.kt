@@ -212,6 +212,14 @@ private fun FormScope.PermissionsSettings(state: SettingsUiState, strings: UiStr
     return this
 }
 
+internal fun cameraChannelName(slot: Int, strings: UiStrings) = strings.resource(when (slot) {
+    1 -> com.byd.extend.R.string.runtime_profile_rear
+    2 -> com.byd.extend.R.string.camera_channel_left
+    3 -> com.byd.extend.R.string.camera_channel_right
+    4 -> com.byd.extend.R.string.runtime_profile_front
+    else -> throw IllegalArgumentException("Invalid directional slot $slot")
+})
+
 @Composable
 private fun FormScope.CameraOutputSettings(state: SettingsUiState, strings: UiStrings, colors: UiPalette,
     onAction: (BydExtendUiAction) -> Unit,
@@ -244,6 +252,27 @@ private fun FormScope.CameraOutputSettings(state: SettingsUiState, strings: UiSt
             },
             onCommitSession = { value, session -> onAction(BydExtendUiAction.CommitNumber(
                 NumberTarget.Output(OutputNumber.Transparency), value, session)) }) }
+    }
+
+    FormSection(strings.resource(com.byd.extend.R.string.camera_channel_bindings), colors,
+        key = "camera-channel-bindings") {
+        val choices = listOf(SelectionId.CameraChannelFront, SelectionId.CameraChannelRear,
+            SelectionId.CameraChannelLeft, SelectionId.CameraChannelRight)
+        choices.forEachIndexed { direction, selection ->
+            val slot = com.byd.extend.MotionDirectionIcon.sourceIndexFor(direction)
+            row("channel-$slot") {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    com.byd.extend.ui.motion.MotionCameraTile(direction, Modifier.size(132.dp, 76.dp))
+                    Text(cameraChannelName(slot, strings), Modifier.weight(1f), color = colors.text)
+                    Segmented(listOf("1", "2", "3", "4"), state.cameraOutput.bindings.physical(slot) - 1,
+                        colors, Modifier.weight(2f)) {
+                        onAction(BydExtendUiAction.Select(SelectionTarget.Simple(selection), it))
+                    }
+                }
+            }
+        }
+        this
     }
     return this
 }

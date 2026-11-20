@@ -14,7 +14,8 @@ final class MotionSharedSource {
     private EGLDisplay display = EGL14.EGL_NO_DISPLAY;
     private EGLContext root = EGL14.EGL_NO_CONTEXT;
     private CameraFramePump pump;
-    private volatile MotionGpuComposer composer;
+    private MotionGpuComposer composer;
+    private volatile MotionGpuComposer frameTarget;
     private long windowStart, acquiredFrames, copiedFrames;
 
     MotionSharedSource(MotionInputLayout layout, Consumer<Throwable> errors) throws Exception {
@@ -34,7 +35,7 @@ final class MotionSharedSource {
             require(root != EGL14.EGL_NO_CONTEXT, "Motion EGL context");
             pump = new CameraFramePump(display, configs[0], root, 3, layout.index, layout.width, layout.height, new CameraFramePump.Listener() {
                 @Override public void available() {
-                    MotionGpuComposer target = composer;
+                    MotionGpuComposer target = frameTarget;
                     int slot = pump.mailbox.acquire();
                     if (slot < 0) return;
                     if (target == null || !target.offerComposition(pump, slot, layout)) pump.releaseRead(slot);
@@ -67,18 +68,22 @@ final class MotionSharedSource {
     }
 
     void startRecording(Context context, Surface encoder, int width, int height,
-            int[] order, String session, MotionFrameTimestamp clock, Consumer<String> errors) throws Exception {
+            int[] order, String session, MotionFrameTimestamp clock, CameraChannelBindings channels,
+            Consumer<String> errors) throws Exception {
         if (composer != null) throw new IllegalStateException("Motion composer already owned");
         MotionGpuComposer next = new MotionGpuComposer(context, width, height, order,
                 session, clock, root, 3, errors);
         composer = next; // Retain cleanup even if initialization times out.
+        next.setPackedChannels(channels);
         next.initialize(encoder);
         MotionCompositionLayout.Rect cell =
                 MotionCompositionLayout.cameraRectForCell(0, width, height);
         pump.setOutputSize(cell.width() * 2, cell.height() * 2);
+        frameTarget = next;
     }
 
     void stopRecording(Runnable closed) {
+        frameTarget = null;
         pump.setOutputSize(0, 0);
         MotionGpuComposer old = composer;
         if (old == null) return;

@@ -214,6 +214,7 @@ enum class ToggleId {
 }
 
 enum class SelectionId {
+    CameraChannelFront, CameraChannelRear, CameraChannelLeft, CameraChannelRight,
     Root,
     Language,
     Theme,
@@ -733,6 +734,7 @@ internal fun ReverseUiState.sourceFor(
 
 @Immutable
 data class CameraOutputUiState(
+    val bindings: com.byd.extend.CameraChannelBindings = com.byd.extend.CameraChannelBindings.DEFAULT,
     val quality: Int = 1,
     val cornerRadius: String = "10",
     val transparency: String = "0",
@@ -777,6 +779,7 @@ data class CallsUiState(
 
 @Immutable
 data class DebugUiState(
+    val bindings: com.byd.extend.CameraChannelBindings = com.byd.extend.CameraChannelBindings.DEFAULT,
     val mode: DiagnosticMode = DiagnosticMode.Signals,
     val manualSignalsAllowed: Boolean = false,
     val manualSignalStatus: StatusUiState = StatusUiState(),

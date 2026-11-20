@@ -70,6 +70,7 @@ public final class CameraHelperService extends Service {
             "com.byd.extend.action.CAMERA_PREVIEW_STARTED";
     private static final String ACTION_CAMERA_PREVIEW_STOPPED =
             "com.byd.extend.action.CAMERA_PREVIEW_STOPPED";
+    private static final String ACTION_CAMERA_CHANNELS_CHANGED = "com.byd.extend.action.CAMERA_CHANNELS_CHANGED";
     private static final String ACTION_CAMERA_SETTINGS_CHANGED =
             "com.byd.extend.action.CAMERA_SETTINGS_CHANGED";
     private static final String ACTION_CAMERA_WARNING_SETTINGS_CHANGED =
@@ -592,6 +593,11 @@ public final class CameraHelperService extends Service {
 
     static void distanceToggle(Context context) {
         context.startService(new Intent(context, CameraHelperService.class).setAction(ACTION_DISTANCE_TOGGLE));
+    }
+
+    static void cameraChannelsChanged(Context context) {
+        context.startService(new Intent(context, CameraHelperService.class)
+                .setAction(ACTION_CAMERA_CHANNELS_CHANGED));
     }
 
     static void cameraSettingsChanged(Context context) {
@@ -1207,6 +1213,9 @@ public final class CameraHelperService extends Service {
                     settings.getBoolean("music_engine_visualization_enabled", false));
         } else if (ACTION_CAMERA_SETTINGS_CHANGED.equals(action)) {
             cameraRuntime.settingsChanged("all");
+        } else if (ACTION_CAMERA_CHANNELS_CHANGED.equals(action)) {
+            cameraRuntime.settingsChanged("sync");
+            if (motionRuntime != null) motionRuntime.refresh();
         } else if (ACTION_CAMERA_WARNING_SETTINGS_CHANGED.equals(action)) {
             cameraRuntime.settingsChanged("warning");
         } else if (ACTION_CAMERA_TRIGGER_SETTINGS_CHANGED.equals(action)) {

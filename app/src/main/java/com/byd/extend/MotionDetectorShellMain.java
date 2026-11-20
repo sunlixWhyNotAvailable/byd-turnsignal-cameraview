@@ -1127,7 +1127,9 @@ public final class MotionDetectorShellMain {
         if (!sameSession(id) || teardownPending || shuttingDown || sessionRuntime.suspended()
                 || previous == null || !next.config.onlyInPlaceMotionChangesDifferFrom(previous))
             throw new IllegalStateException("Motion session cannot accept an in-place update");
-        if (next.config.onlyCellularChangesDifferFrom(previous)) {
+        if (recorder != null && !next.config.channels.equals(previous.channels))
+            recorder.updateChannelsAfterClip(next.config.channels);
+        if (next.config.onlyCellularOrChannelChangesDifferFrom(previous)) {
             sessionRuntime.updateInPlaceConfig(next.config, SystemClock.elapsedRealtime());
             config = next.config;
             return true;
@@ -4013,7 +4015,7 @@ public final class MotionDetectorShellMain {
             // Retain cleanup ownership even when initialization times out on the GL thread.
             composer.initialize(encoderSurface);
             if (sharedSource == null) throw new IllegalStateException("Motion shared source is not attached");
-            composer.startLocal(mediaContext.ownerResourcesContext(), sharedSource);
+            composer.startLocal(mediaContext.ownerResourcesContext(), sharedSource, recordingConfig.channels);
             recordingRequestId = recordingRequestId == Integer.MAX_VALUE ? 1 : recordingRequestId + 1;
             recordingTailActive = false;
             recordingTailDeadlineElapsedMs = 0L;
@@ -4048,9 +4050,14 @@ public final class MotionDetectorShellMain {
             return;
         }
         if (detail != null && detail.startsWith("input_release_required:")) {
-            if (!recordingStopRequested) blockRecordingRetry(id, detail);
+            String reason = detail.substring("input_release_required:".length());
+            boolean remapping = "channel_assignment".equals(reason);
+            if (!recordingStopRequested && !remapping) blockRecordingRetry(id, detail);
             if (teardownPending) continuePendingTeardown();
-            else stopRecording(detail.substring("input_release_required:".length()));
+            else {
+                boolean stopped = stopRecording(reason);
+                if (remapping && stopped) finishRecordingStop(id, reason, true);
+            }
             updateCameraDemand();
             return;
         }

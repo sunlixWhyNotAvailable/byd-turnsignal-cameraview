@@ -25,6 +25,7 @@ public final class MotionConfig {
     public final boolean primarySd, fallbackEnabled, internalKeepFree, sdKeepFree, oemCleanup;
     public final int internalLimitGb, sdLimitGb, internalFreeGb, sdFreeGb, oemLimitGb;
     public final int[] cameraOrder;
+    final CameraChannelBindings channels;
 
     private MotionConfig(JSONObject json) {
         restoreCellular = json.optBoolean("restoreCellular", false);
@@ -59,6 +60,7 @@ public final class MotionConfig {
         oemCleanup = json.optBoolean("oemCleanup", false);
         // Zero is an absent user limit: use the selected volume's full byte capacity.
         oemLimitGb = json.has("oemQuota") ? Math.max(1, json.optInt("oemQuota", 1)) : 0;
+        channels = CameraChannelBindings.decode(json.optString(CameraChannelBindings.KEY));
         cameraOrder = order(json.optString("order", "0,1,2,3"));
     }
 
@@ -69,6 +71,7 @@ public final class MotionConfig {
         int lock = normalizeLockMode(screen.getInt("lock", 1));
         try {
             SharedPreferences settings = context.getSharedPreferences("settings", Context.MODE_PRIVATE);
+            json.put(CameraChannelBindings.KEY, CameraChannelBindings.load(settings).toString());
             json.put("restoreCellular", settings.getBoolean(CELLULAR_PREF, false));
             json.put("screenOffAfterCellular", settings.getBoolean(CELLULAR_SCREEN_OFF_PREF, true));
             json.put("cellularGeneration", settings.getLong(CELLULAR_GENERATION_PREF, 0));
@@ -106,12 +109,13 @@ public final class MotionConfig {
     boolean onlyInPlaceMotionChangesDifferFrom(MotionConfig other) {
         return other != null && (warningEnabled != other.warningEnabled
                 || recordingEnabled != other.recordingEnabled
+                || !channels.equals(other.channels)
                 || recordingSensitivity != other.recordingSensitivity
                 || restoreCellular != other.restoreCellular || cellularGeneration != other.cellularGeneration
                 || screenOffAfterCellular != other.screenOffAfterCellular)
                 && sameOutsideInPlaceMotionChanges(other);
     }
-    boolean onlyCellularChangesDifferFrom(MotionConfig other) {
+    boolean onlyCellularOrChannelChangesDifferFrom(MotionConfig other) {
         return other != null && warningEnabled == other.warningEnabled
                 && recordingEnabled == other.recordingEnabled && recordingSensitivity == other.recordingSensitivity
                 && onlyInPlaceMotionChangesDifferFrom(other);
@@ -147,6 +151,7 @@ public final class MotionConfig {
     public String toJson() {
         try {
             return new JSONObject().put("warning", warningEnabled).put("enabled", recordingEnabled)
+                    .put(CameraChannelBindings.KEY, channels.toString())
                     .put("restoreCellular", restoreCellular).put("cellularGeneration", cellularGeneration)
                     .put("screenOffAfterCellular", screenOffAfterCellular)
                     .put("remoteViewingEnabled", remoteViewingEnabled)

@@ -346,9 +346,9 @@ final class MotionRecordingOutput {
         }
     }
 
-    void startLocal(Context context, MotionSharedSource source) throws Exception {
+    void startLocal(Context context, MotionSharedSource source, CameraChannelBindings channels) throws Exception {
         localSource = source;
-        source.startRecording(context, surfaces[0], width, height, order, session, clock, this::failed);
+        source.startRecording(context, surfaces[0], width, height, order, session, clock, channels, this::failed);
     }
 
     void close(Runnable onClosed) {

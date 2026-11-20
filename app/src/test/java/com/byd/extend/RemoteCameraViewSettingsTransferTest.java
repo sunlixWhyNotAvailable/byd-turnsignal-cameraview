@@ -177,6 +177,27 @@ public final class RemoteCameraViewSettingsTransferTest {
         assertFalse(preset.getJSONObject("settings").has(CameraButtonBindings.HAZARD_THANKS_SOURCE));
     }
 
+    @Test public void assigningPhysicalCamerasSurvivesPresetsAndHelperReconnect() throws Exception {
+        Context app = RuntimeEnvironment.getApplication();
+        CameraChannelBindings.assign(settings, 4, 3);
+        CameraChannelBindings assigned = CameraChannelBindings.load(settings);
+        assertEquals(3, assigned.physical(4));
+        assertEquals(4, assigned.physical(3));
+
+        JSONObject preset = new JSONObject(CameraSettingsTransfer.exportCameraPreset(app, settings));
+        assertFalse(preset.getJSONObject("settings").has(CameraChannelBindings.KEY));
+        preset.getJSONObject("settings").put(CameraChannelBindings.KEY, "4321");
+        CameraSettingsTransfer.applyCameraPreset(settings, CameraSettingsTransfer.parseCameraPreset(preset.toString()));
+        assertEquals(assigned, CameraChannelBindings.load(settings));
+
+        CameraRuntimePreferences replica = new CameraRuntimePreferences();
+        replica.reconcile(CameraRuntimePreferences.snapshot(settings), true);
+        assertEquals(assigned, CameraChannelBindings.load(replica));
+        CameraChannelBindings.assign(settings, 2, 1);
+        replica.updateFromClient(CameraRuntimePreferences.snapshot(settings));
+        assertEquals(CameraChannelBindings.load(settings), CameraChannelBindings.load(replica));
+    }
+
     @Test public void currentPresetTransfersCabinMirrorAndOldPresetPreservesIt() throws Exception {
         Context app = RuntimeEnvironment.getApplication();
         settings.edit().putBoolean(RemoteCameraView.MIRROR_CABIN_PREFERENCE_KEY, true).commit();

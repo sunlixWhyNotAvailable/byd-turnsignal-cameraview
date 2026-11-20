@@ -199,4 +199,7 @@
     <string name="runtime_status_camera_discovery_failed">Не вдалося знайти камеру: %1$s</string>
     <string name="runtime_status_detected">Виявлено %1$s</string>
     <string name="runtime_recovery_service_label">Відновлення BYD Extend</string>
+    <string name="camera_channel_bindings">Прив’язка каналів камер</string>
+    <string name="camera_channel_left">Ліва</string>
+    <string name="camera_channel_right">Права</string>
 </resources>

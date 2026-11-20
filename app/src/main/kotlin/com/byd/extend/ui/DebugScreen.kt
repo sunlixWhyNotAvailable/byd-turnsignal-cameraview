@@ -146,7 +146,9 @@ private fun CameraDiagnostics(
     val selection = if (direct) state.directSelection else state.avmSelection
     val operation = if (direct) state.directOperation else state.avmOperation
     val modes = if (direct) {
-        listOf("Index 0 • all", "Index 1 • rear", "Index 2 • left", "Index 3 • right", "Index 4 • front")
+        listOf("Index 0 • all") + (1..4).map { index ->
+            "Index $index • ${cameraChannelName(state.bindings.direction(index), strings)}"
+        }
     } else AvmModeNames.mapIndexed { index, name ->
         "${(index + 1).toString().padStart(2, '0')} • $name"
     }

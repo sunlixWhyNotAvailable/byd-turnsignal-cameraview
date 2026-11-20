@@ -4957,6 +4957,12 @@ public final class CameraProbeActivity extends ComponentActivity
             }
         } else if (id == SelectionId.AvmOrientation) {
             selectDebugOrientation(index == 0);
+        } else if (id == SelectionId.CameraChannelFront || id == SelectionId.CameraChannelRear
+                || id == SelectionId.CameraChannelLeft || id == SelectionId.CameraChannelRight) {
+            int slot = id == SelectionId.CameraChannelFront ? 4 : id == SelectionId.CameraChannelRear ? 1
+                    : id == SelectionId.CameraChannelLeft ? 2 : 3;
+            CameraChannelBindings.assign(preferences, slot, index + 1);
+            CameraHelperService.cameraChannelsChanged(this);
         } else if (id == SelectionId.CameraQuality) {
             int quality = clamp(index, 0, 3);
             preferences.edit().putInt(CameraBufferQuality.PREF_QUALITY, quality).apply();
@@ -6849,7 +6855,7 @@ public final class CameraProbeActivity extends ComponentActivity
     }
 
     static boolean slotBelongsToTab(CameraHostSlot slot, int tab) {
-        if (isMotionPreviewKind(slot.getKind())) return tab == TAB_GUARD;
+        if (isMotionPreviewKind(slot.getKind())) return tab == TAB_GUARD || tab == TAB_SETTINGS;
         if (slot.getProfile() instanceof CameraProfileId.Mirror) {
             return tab == TAB_REARVIEW_MIRROR;
         }
@@ -9524,7 +9530,7 @@ public final class CameraProbeActivity extends ComponentActivity
                 "preview_index", index, "request_id", requestId,
                 "exclusive", true);
         ipcExecutor.execute(() -> transactOpenDirect(
-                current, surface, PanoramaSource.REQUEST, index, requestId, true));
+                current, surface, PanoramaSource.REQUEST, index, requestId, true, true));
     }
 
     private void maybeOpenReversePreview() {
@@ -9713,7 +9719,7 @@ public final class CameraProbeActivity extends ComponentActivity
         updateControls();
         boolean exclusive = activityPreviewUsesExclusiveConsumer(!calibration);
         ipcExecutor.execute(() -> transactOpenDirect(
-                current, surface, cameraTag, index, requestId, exclusive));
+                current, surface, cameraTag, index, requestId, exclusive, !calibration));
     }
 
     static boolean activityPreviewUsesExclusiveConsumer(boolean manualOrDebug) {
@@ -10761,6 +10767,12 @@ public final class CameraProbeActivity extends ComponentActivity
     private void transactOpenDirect(
             IBinder current, Surface surface, String cameraTag, int index, int requestId,
             boolean exclusive) {
+        transactOpenDirect(current, surface, cameraTag, index, requestId, exclusive, false);
+    }
+
+    private void transactOpenDirect(
+            IBinder current, Surface surface, String cameraTag, int index, int requestId,
+            boolean exclusive, boolean physicalIndex) {
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();
         try {
@@ -10770,6 +10782,7 @@ public final class CameraProbeActivity extends ComponentActivity
             data.writeInt(index);
             data.writeInt(requestId);
             data.writeInt(exclusive ? 1 : 0);
+            data.writeInt(physicalIndex ? 1 : 0);
             requireTransaction(current, CameraHelperMain.TX_OPEN_DIRECT, data, reply);
             record("ipc_reply", "operation", "open_direct",
                     "camera_tag", cameraTag, "preview_index", index,

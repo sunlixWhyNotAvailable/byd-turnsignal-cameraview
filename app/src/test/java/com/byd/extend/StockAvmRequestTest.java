@@ -27,6 +27,17 @@ public class StockAvmRequestTest {
         assertEquals(5, PiStockAvm.nativeView(StockAvmPreview.VIEW_REAR_DUAL, true));
     }
 
+    @Test public void stockSdkNameTakesPriorityOnSealAndExistingModels() throws Exception {
+        StockAvmPreview.Config seal = new StockAvmPreview.Config(4, 140, 1280, 960, "ocean", "hx", "hx");
+        StockAvmPreview.Config legacy = new StockAvmPreview.Config(1, 286, 1920, 1300, "ocean", "uked", "uked");
+        for (String name : new String[]{"TS", "PI", "BYD"}) {
+            assertEquals(name, seal.stockRenderer(name, null).renderer);
+            assertEquals("oem_sdk", legacy.stockRenderer(name, null).source);
+        }
+        assertEquals("TS", legacy.stockRenderer(null, null).renderer);
+        assertThrows(IllegalStateException.class, () -> seal.stockRenderer("APA", null));
+    }
+
     @Test public void cancellationBeforeDispatchPreventsRemoteOpen() {
         TurnSignalController.StockAvmOpenState request =
                 new TurnSignalController.StockAvmOpenState(1, true);

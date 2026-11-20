@@ -118,6 +118,18 @@ final class CameraRuntimeHost {
         viewingHelperApkIdentity = CameraViewingShellProtocol.currentApkIdentity(system);
         context = new CameraRuntimeContext(system, appUid, this::readAvmConfig,
                 value -> platformSignal.accept(POWER, value));
+        // A remote viewer can start the camera host before the app supplies its settings.
+        try {
+            MotionSessionConfigStore.Snapshot saved = new MotionSessionConfigStore(appUid).read();
+            if (saved != null) {
+                Bundle initial = new Bundle();
+                initial.putString(CameraChannelBindings.KEY, saved.config.channels.toString());
+                context.settings.updateFromClient(initial);
+            }
+        } catch (java.io.IOException error) {
+            journal.accept(new DiagnosticEvent("camera_runtime", "camera_channel_restore_error",
+                    "error", android.util.Log.getStackTraceString(error)).line());
+        }
         CameraShellMain.initializeSystemFontsForShell();
         thread.start();
         handler = new Handler(thread.getLooper());
@@ -208,6 +220,7 @@ final class CameraRuntimeHost {
                     boolean initialAppSnapshot = !appSettingsReceived;
                     Bundle changes = context.settings.reconcile(settings, initialAppSnapshot);
                     appSettingsReceived = true;
+                    helper.updateCameraChannels();
                     if (!lifetime.started()) {
                         visible = initialVisible; preview = initialPreview;
                         context.uiVisible = visible;
@@ -231,6 +244,7 @@ final class CameraRuntimeHost {
                 case SETTINGS:
                     context.overlayAllowed = flag;
                     Bundle unsaved = context.settings.updateFromClient(settings);
+                    helper.updateCameraChannels();
                     CameraMeshPreparation.warmSettings(context);
                     if (!"sync".equals(scope)) applySettings(scope);
                     return unsaved;

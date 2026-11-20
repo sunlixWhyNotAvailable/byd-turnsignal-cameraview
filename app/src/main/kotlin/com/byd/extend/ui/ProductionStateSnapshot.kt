@@ -33,6 +33,7 @@ fun readProductionUiState(
             SettingsCategory.Permissions),
         automaticStart = automaticStart,
         cameraOutput = CameraOutputUiState(
+            bindings = com.byd.extend.CameraChannelBindings.load(preferences),
             quality = CameraBufferQuality.load(preferences),
             cornerRadius = BlindSpotOverlayController.readCornerRadius(preferences).toString(),
             transparency = BlindSpotOverlayController.readTransparencyPercent(preferences).toString(),
@@ -44,6 +45,7 @@ fun readProductionUiState(
         restoreLegacyAccessVisible = legacyAccessRestoreVisible,
     ),
     debug = DebugUiState(
+        bindings = com.byd.extend.CameraChannelBindings.load(preferences),
         mode = enumPreference(preferences, UiSelectionPreferences.DEBUG_MODE,
             DiagnosticMode.Signals),
         avmOrientation = if (preferences.getBoolean("debug_avm_horizontal", true)) AvmOrientation.Horizontal else AvmOrientation.Vertical,

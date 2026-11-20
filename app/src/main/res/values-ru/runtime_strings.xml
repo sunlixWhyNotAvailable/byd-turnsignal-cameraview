@@ -199,4 +199,7 @@
     <string name="runtime_status_camera_discovery_failed">Не удалось обнаружить камеру: %1$s</string>
     <string name="runtime_status_detected">Обнаружено: %1$s</string>
     <string name="runtime_recovery_service_label">Восстановление BYD Extend</string>
+    <string name="camera_channel_bindings">Привязка каналов камер</string>
+    <string name="camera_channel_left">Левая</string>
+    <string name="camera_channel_right">Правая</string>
 </resources>

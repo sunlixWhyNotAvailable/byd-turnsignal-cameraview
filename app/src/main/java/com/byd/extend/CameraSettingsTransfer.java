@@ -129,6 +129,7 @@ public final class CameraSettingsTransfer {
             Set<String> actual = names(settingsObject);
             // Older files carried the distance-widget button; buttons are not configuration.
             actual.removeAll(DistanceWidgetStore.BUTTON_KEYS);
+            actual.remove(CameraChannelBindings.KEY);
             for (String key : actual) {
                 if (!expected.contains(key)) {
                     throw new IllegalArgumentException("unexpected camera preset field");
@@ -207,6 +208,7 @@ public final class CameraSettingsTransfer {
         if (preferences == null || parsed == null) throw new IllegalArgumentException("null argument");
         int version = presetVersion(parsed);
         Map<String, Object> settings = new LinkedHashMap<>(cameraSettingsMap(parsed));
+        settings.remove(CameraChannelBindings.KEY);
         ReverseGearSwitching.normalizeImport(settings);
         validateCameraSettings(settings, version);
         // Mirror's active state is replaced only when the file carries its

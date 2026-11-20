@@ -165,6 +165,7 @@ final class CameraHelperMain {
             CameraInputQueue.initialize(context);
             counters = context.getSharedPreferences(COUNTER_PREFS, Context.MODE_PRIVATE);
             settings = context.getSharedPreferences("settings", Context.MODE_PRIVATE);
+            persistentSession.channels = CameraChannelBindings.load(settings);
             if (!(context instanceof CameraRuntimeContext)) migrateLegacyCounters(context);
             turnController = new TurnSignalController(
                     context, callbackHandler, this::acceptShellEvent, this::acceptControllerEvent);
@@ -476,9 +477,10 @@ final class CameraHelperMain {
                     int requestedIndex = data.readInt();
                     int requestId = data.readInt();
                     boolean exclusive = data.readInt() != 0;
+                    boolean physicalIndex = data.dataAvail() >= 4 && data.readInt() != 0;
                     requireActivityRequestId(requestId);
-                    String result = openDirectCamera(
-                            requestedSurface, requestedTag, requestedIndex, requestId, exclusive);
+                    int index = physicalIndex ? persistentSession.channels.direction(requestedIndex) : requestedIndex;
+                    String result = openDirectCamera(requestedSurface, requestedTag, index, requestId, exclusive);
                     reply.writeNoException();
                     reply.writeString(result);
                     return true;
@@ -1379,6 +1381,21 @@ final class CameraHelperMain {
                 }
                 persistentSession.reconcileIfOpen(persistentPort());
             });
+        }
+
+        synchronized void updateCameraChannels() throws Exception {
+            CameraChannelBindings next = CameraChannelBindings.load(settings);
+            if (persistentSession.channels.equals(next) && !persistentSession.channelsPending) return;
+            persistentSession.channelsPending = true;
+            try {
+                persistentSession.rebindDirectionalSources(persistentPort(), next);
+                persistentSession.channelsPending = false;
+            } catch (Exception failure) {
+                emit("camera_error", "stage", "channel_reassignment", "requested", next.toString(),
+                        "producer_epoch", producerEpoch, "error_stack", android.util.Log.getStackTraceString(failure));
+                throw failure;
+            }
+            emit("camera_channel_assignment", "rear_left_right_front", next.toString());
         }
 
         synchronized void setBlindSourceDemand(boolean rearEnabled, boolean frontEnabled) {
@@ -2808,8 +2825,9 @@ final class CameraHelperMain {
                     final String tag = cameraTag;
                     outputProbe = new PanoramaOutputProbe(opened, callbackHandler, new PanoramaOutputProbe.Listener() {
                         public void measured(int index, int width, int height) {
-                            hubForStart.setSourceSize(index, width, height);
-                            reportSize(index, width, height, tag, requestedCameraId, openedProducerEpoch);
+                            int slot = persistentSession.channels.direction(index);
+                            hubForStart.setSourceSize(slot, width, height);
+                            reportSize(slot, width, height, tag, requestedCameraId, openedProducerEpoch);
                         }
                         public void failed(int index, String operation, Throwable failure) {
                             emit("camera_source_geometry_error", "camera_tag", tag, "camera_id", requestedCameraId,
@@ -3833,6 +3851,26 @@ final class CameraHelperMain {
                     detachedConsumerIdentities = new IdentityHashMap<>();
             final Surface[] sourceSurfaces = new Surface[5];
             final boolean[] sourceAttached = new boolean[5];
+            final int[] attachedPhysical = {0, 1, 2, 3, 4};
+            final boolean[] sourceConfirmed = new boolean[5];
+            volatile CameraChannelBindings channels = CameraChannelBindings.DEFAULT;
+            boolean channelsPending;
+
+            void rebindDirectionalSources(PersistentCameraPort port, CameraChannelBindings next) throws Exception {
+                if (port == null) { channels = next; return; }
+                // Detach all displaced inputs before reusing either OEM index. Targets and encoder stay alive.
+                for (int slot = 1; slot <= 4; slot++) {
+                    if (!sourceAttached[slot] || sourceConfirmed[slot] && attachedPhysical[slot] == next.physical(slot)) continue;
+                    if (!port.remove(sourceSurfaces[slot], attachedPhysical[slot]))
+                        throw new IllegalStateException("rmPreviewSurface rejected channel reassignment: slot="
+                                + slot + " attached_index=" + attachedPhysical[slot]);
+                    sourceAttached[slot] = false;
+                }
+                channels = next;
+                reconcileIfOpen(port);
+                Throwable failure = takeVehiclePowerOffReconcileFailure();
+                if (failure != null) throw new IllegalStateException("OFF-vehicle channel reassignment", failure);
+            }
             boolean producerOpen;
             boolean vehiclePowerOff;
             private Throwable vehiclePowerOffReconcileFailure;
@@ -5200,10 +5238,10 @@ final class CameraHelperMain {
                     if (sourceAttached[index]) {
                         Surface source = sourceSurfaces[index];
                         try {
-                            if (!port.remove(source, index)) {
+                            if (!port.remove(source, attachedPhysical[index])) {
                                 throw new IllegalStateException(
-                                        "rmPreviewSurface returned false for idle RAW source index "
-                                                + index);
+                                        "rmPreviewSurface returned false for idle RAW slot "
+                                                + index + " physical index " + attachedPhysical[index]);
                             }
                         } catch (Exception error) {
                             if (!vehiclePowerOff) throw error;
@@ -5265,10 +5303,14 @@ final class CameraHelperMain {
                         // From this call onward AVMCamera ownership is ambiguous on failure.
                         sourceSurfaces[index] = source;
                         sourceAttached[index] = true;
-                        if (!port.add(source, index)) {
+                        sourceConfirmed[index] = false;
+                        attachedPhysical[index] = channels.physical(index);
+                        if (!port.add(source, attachedPhysical[index])) {
                             throw new IllegalStateException(
-                                    "addPreviewSurface returned false for RAW index " + index);
+                                    "addPreviewSurface returned false for RAW slot " + index
+                                            + " physical index " + attachedPhysical[index]);
                         }
+                        sourceConfirmed[index] = true;
                     }
                 } catch (Throwable error) {
                     // A source that reached AVMCamera stays pristine and attached for this epoch.
@@ -5288,9 +5330,10 @@ final class CameraHelperMain {
                 for (int index = 0; index < sourceAttached.length; index++) {
                     if (!sourceAttached[index]) continue;
                     try {
-                        if (!port.remove(sourceSurfaces[index], index)) {
+                        if (!port.remove(sourceSurfaces[index], attachedPhysical[index])) {
                             first = mergeFailure(first, new IllegalStateException(
-                                    "rmPreviewSurface returned false for RAW index " + index));
+                                    "rmPreviewSurface returned false for RAW slot " + index
+                                            + " physical index " + attachedPhysical[index]));
                         } else {
                             sourceAttached[index] = false;
                             sourceSurfaces[index] = null;

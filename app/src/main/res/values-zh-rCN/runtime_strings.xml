@@ -199,4 +199,7 @@
     <string name="runtime_status_camera_discovery_failed">摄像头发现失败：%1$s</string>
     <string name="runtime_status_detected">检测到 %1$s</string>
     <string name="runtime_recovery_service_label">BYD Extend 恢复服务</string>
+    <string name="camera_channel_bindings">摄像头通道分配</string>
+    <string name="camera_channel_left">左侧</string>
+    <string name="camera_channel_right">右侧</string>
 </resources>
