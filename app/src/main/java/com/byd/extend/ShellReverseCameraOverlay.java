@@ -21,6 +21,7 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
     private final Context context;
     private final BiConsumer<String, Object[]> eventSink;
     private final int displayTarget;
+    private final ReverseVisibilityFence visibilityFence;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private WindowlessOverlayHost windowless;
@@ -49,17 +50,15 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
     private final Runnable steeringExpired = this::applySteering;
     private long[] armedTiming;
 
-    ShellReverseCameraOverlay(Context context, BiConsumer<String, Object[]> eventSink) {
-        this(context, CameraDisplayTarget.TABLET, eventSink);
-    }
-
     ShellReverseCameraOverlay(
-            Context context, int displayTarget, BiConsumer<String, Object[]> eventSink) {
+            Context context, int displayTarget, ReverseVisibilityFence visibilityFence,
+            BiConsumer<String, Object[]> eventSink) {
         if (!CameraDisplayTarget.isValid(displayTarget)) {
             throw new IllegalArgumentException("invalid Reverse display target");
         }
         this.context = context;
         this.displayTarget = displayTarget;
+        this.visibilityFence = visibilityFence;
         this.eventSink = eventSink;
     }
 
@@ -126,7 +125,6 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
                 }
             }
         }
-        if (!active || requestId != spec.requestId) visibilityFence.newSession();
         requestId = spec.requestId;
         phase("reuse_checks", requestId, timing);
         rearSteeringShift = spec.rearSteeringShift;
@@ -192,7 +190,7 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
 
     void updateSteering(int expectedRequestId, ReverseSteeringSample sample) {
         if (!active || root == null || expectedRequestId != requestId
-                || !visibilityFence.permits(expectedRequestId, surfaceGenerations)) return;
+                || !visibilityFence.permits(expectedRequestId)) return;
         steeringSample = sample;
         applySteering();
     }
@@ -226,9 +224,8 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
         requireRequest(expectedRequestId);
         if (!Arrays.equals(expectedGenerations, surfaceGenerations))
             throw new IllegalStateException("stale reverse Surface generations");
-        if (nextVisible && !visibilityFence.permits(expectedRequestId, expectedGenerations))
-            throw new IllegalStateException("reverse request already hidden");
         if (nextVisible) {
+            if (!visibilityFence.permits(expectedRequestId)) return;
             if (!root.framesReady(expectedRequestId, expectedGenerations)
                     || completedFrameRequestId != expectedRequestId) {
                 if (!blockedRevealReported) {
@@ -243,8 +240,9 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
         }
         try {
             if (!nextVisible) setControlsVisible(false);
-            windowless.setVisible(nextVisible, imageAlpha);
-            if (nextVisible) {
+            if (!windowless.setVisible(nextVisible, imageAlpha,
+                    nextVisible ? () -> visibilityFence.permits(expectedRequestId) : null)) return;
+            if (nextVisible && visibilityFence.permits(expectedRequestId)) {
                 try {
                     setControlsVisible(true);
                 } catch (Throwable controlError) {
@@ -261,12 +259,10 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
                 "surface_generations", Arrays.toString(expectedGenerations));
     }
 
-    private final ReverseVisibilityFence visibilityFence = new ReverseVisibilityFence();
     void hideRequest(int expectedRequestId, int[] expectedGenerations) {
         if (!isOpenForRequest(expectedRequestId)) return;
         if (!Arrays.equals(expectedGenerations, surfaceGenerations))
             throw new IllegalStateException("stale reverse hide Surface generations");
-        visibilityFence.hide(expectedRequestId, expectedGenerations);
         setVisible(expectedRequestId, expectedGenerations, false);
     }
 

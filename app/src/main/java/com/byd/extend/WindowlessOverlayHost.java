@@ -17,6 +17,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 
 /** The shell's trusted, non-touchable display surface. */
 @SuppressLint({
@@ -188,6 +189,10 @@ final class WindowlessOverlayHost {
     }
 
     void setVisible(boolean visible, float visibleAlpha) throws Exception {
+        setVisible(visible, visibleAlpha, null);
+    }
+
+    boolean setVisible(boolean visible, float visibleAlpha, BooleanSupplier mayReveal) throws Exception {
         requireAttached();
         if (!Float.isFinite(visibleAlpha) || visibleAlpha < 0.0f || visibleAlpha > 1.0f) {
             throw new IllegalArgumentException("visible alpha must be 0..1");
@@ -197,10 +202,12 @@ final class WindowlessOverlayHost {
         try (SurfaceControl.Transaction transaction = new SurfaceControl.Transaction()) {
             transaction.setVisibility(root, true);
             transaction.setAlpha(root, visible ? visibleAlpha : 0.0f);
+            if (visible && mayReveal != null && !mayReveal.getAsBoolean()) return false;
             transaction.apply();
         }
         emitLifecycle("visibility", visibilityStart, attachedView, root, surfacePackage, host,
                 null, "visible", visible);
+        return true;
     }
 
     void setStrictVisible(boolean visible, float visibleAlpha) throws Exception {

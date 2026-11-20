@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -135,6 +136,11 @@ func zrokFailure(code, stage string, err error, root *memoryRoot, secrets ...str
 		secrets = append(secrets, root.Environment().AccountToken)
 	}
 	result := failureWithDiagnostic(code, stage, err, secrets...)
+	var requestError *url.Error
+	if result.ErrorCode == "zrok_identity_listener_failed" && stage == "start.open_share_listener" &&
+		errors.As(err, &requestError) && errors.Is(requestError, io.EOF) {
+		result.NetworkFailure = true
+	}
 	var apiErr *runtime.APIError
 	if err != nil && errors.As(err, &apiErr) {
 		result.ErrorDetail += fmt.Sprintf(" http_status=%d api_operation=%s", apiErr.Code,
@@ -655,6 +661,10 @@ func openZrokListener(token string) (edge.Listener, ziti.Context, error) {
 			ctx.Close()
 		}
 	}()
+	// ListenWithOptions would authenticate this new context and flatten the cause with %v.
+	if err := ctx.Authenticate(); err != nil {
+		return nil, nil, fmt.Errorf("authenticate Ziti: %w", err)
+	}
 	listener, err := ctx.ListenWithOptions(token, &ziti.ListenOptions{
 		ConnectTimeout: 30 * time.Second, WaitForNEstablishedListeners: 1,
 	})

@@ -4,18 +4,24 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class ReverseVisibilityFenceTest {
-    @Test public void lateShowCannotUndoHideAndAnotherSurfaceGenerationRemainsIndependent() {
-        ReverseVisibilityFence tablet = new ReverseVisibilityFence(), cluster = new ReverseVisibilityFence();
-        int[] generations = {2, 3, 4};
-        assertTrue(tablet.permits(7, generations));
-        tablet.hide(7, generations); cluster.hide(7, new int[]{5, 6, 7});
-        generations[0] = 100;
-        assertFalse(tablet.permits(7, new int[]{2, 3, 4}));
-        assertFalse(cluster.permits(7, new int[]{5, 6, 7}));
-        assertTrue(tablet.permits(8, new int[]{2, 3, 4}));
-        assertTrue(tablet.permits(7, new int[]{8, 9, 10}));
-        tablet.newSession();
-        assertTrue(tablet.permits(7, new int[]{2, 3, 4}));
-        assertFalse(cluster.permits(7, new int[]{5, 6, 7}));
+    @Test public void cancellationBlocksPendingRevealBeforeUiHide() {
+        ReverseVisibilityFence fence = new ReverseVisibilityFence();
+        fence.prepare(7);
+        assertTrue(fence.permits(7));
+        fence.cancel(7);
+        assertFalse(fence.permits(7));
+        fence.prepare(7);
+        assertFalse(fence.permits(7));
+    }
+
+    @Test public void staleCancellationDoesNotBlockNewRequest() {
+        ReverseVisibilityFence fence = new ReverseVisibilityFence();
+        fence.prepare(Integer.MAX_VALUE);
+        fence.cancel(Integer.MAX_VALUE);
+        fence.prepare(1);
+        fence.cancel(Integer.MAX_VALUE);
+        assertThrows(IllegalArgumentException.class, () -> fence.prepare(0));
+        assertTrue(fence.permits(1));
+        assertFalse(fence.permits(Integer.MAX_VALUE));
     }
 }

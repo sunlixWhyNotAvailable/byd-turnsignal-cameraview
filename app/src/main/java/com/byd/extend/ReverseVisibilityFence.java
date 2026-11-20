@@ -1,14 +1,22 @@
 package com.byd.extend;
 
-import java.util.Arrays;
-
-/** UI-thread state: a completed hide cannot be undone by an already-sent show. */
+/** Rejects pending reveals as soon as the Reverse stop arrives over Binder. */
 final class ReverseVisibilityFence {
     private int requestId;
-    private int[] generations;
-    void hide(int request, int[] surfaces) { requestId = request; generations = surfaces.clone(); }
-    boolean permits(int request, int[] surfaces) {
-        return requestId != request || !Arrays.equals(generations, surfaces);
+    private boolean cancelled;
+
+    synchronized void prepare(int request) {
+        if (request <= 0) throw new IllegalArgumentException("invalid reverse request id");
+        if (requestId == request) return;
+        requestId = request;
+        cancelled = false;
     }
-    void newSession() { requestId = 0; generations = null; }
+
+    synchronized void cancel(int request) {
+        if (requestId == request) cancelled = true;
+    }
+
+    synchronized boolean permits(int request) {
+        return request > 0 && requestId == request && !cancelled;
+    }
 }

@@ -147,6 +147,7 @@ public final class CameraShellMain {
                 new ShellCameraOverlay[CameraOverlayProfile.COUNT];
         private final ShellReverseCameraOverlay[] reverseOverlays =
                 new ShellReverseCameraOverlay[2];
+        private final ReverseVisibilityFence reverseVisibility = new ReverseVisibilityFence();
         private final Runnable processTerminator;
         private final DisplayManager displayManager;
         private final DisplayManager.DisplayListener displayListener =
@@ -187,9 +188,9 @@ public final class CameraShellMain {
                 overlays[profile.id] = new ShellCameraOverlay(context, profile.id, this::emit);
             }
             reverseOverlays[CameraDisplayTarget.TABLET] = new ShellReverseCameraOverlay(
-                    context, CameraDisplayTarget.TABLET, this::emit);
+                    context, CameraDisplayTarget.TABLET, reverseVisibility, this::emit);
             reverseOverlays[CameraDisplayTarget.CLUSTER] = new ShellReverseCameraOverlay(
-                    context, CameraDisplayTarget.CLUSTER, this::emit);
+                    context, CameraDisplayTarget.CLUSTER, reverseVisibility, this::emit);
             for (ShellReverseCameraOverlay output : reverseOverlays) output.setModeRequest(this::setReverseSideMode);
             displayManager = (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
             if (displayManager != null) displayManager.registerDisplayListener(displayListener, handler);
@@ -362,6 +363,7 @@ public final class CameraShellMain {
                 if (code == CameraShellProtocol.TX_REVERSE_PREPARE) {
                     CameraShellProtocol.ReverseOverlaySpec spec =
                             CameraShellProtocol.ReverseOverlaySpec.readFromParcel(data);
+                    reverseVisibility.prepare(spec.requestId);
                     int prepareResult;
                     try {
                         runOnMain("prepare", spec.requestId, -1, () -> {
@@ -467,6 +469,7 @@ public final class CameraShellMain {
                         targets[i] = readReverseDisplayTarget(data); generations[i] = readReverseGenerations(data);
                         if (i > 0 && targets[0] == targets[i]) throw new IllegalArgumentException("duplicate reverse target");
                     }
+                    reverseVisibility.cancel(requestId);
                     runOnMain("hide_batch", requestId, -1, () -> {
                         Throwable primary = null;
                         for (int i = 0; i < count; i++) {
