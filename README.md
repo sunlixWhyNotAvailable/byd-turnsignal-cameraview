@@ -643,9 +643,12 @@ Use JDK 17 and the Android SDK required by the Gradle project. Distribution buil
 
 On Windows, use `.\gradlew.bat :app:assemblePerformance`. The APK is copied to `build_output/byd-extend-v<version>.apk`.
 
-The embedded camera tunnels also require Windows PowerShell, Go **1.26.10** on `PATH`,
-and Android NDK **30.0.15729638-beta2** (SDK directory `ndk/30.0.15729638`). Gradle
-builds the current APK for `arm64-v8a` from pinned sources into `app/build/generated/tunnelJniLibs`;
+The embedded camera tunnels also require Windows PowerShell on Windows or PowerShell 7
+(`pwsh`) on Linux, Go **1.26.10**, and Android NDK **30.0.15729638-beta2**
+(SDK directory `ndk/30.0.15729638`). Go must be on `PATH`; Windows also supports the
+existing `../.build-tunnel-native/go/bin/go.exe` fallback. Gradle builds for
+`arm64-v8a` by default, with `-PtargetAbis=...` selecting other ABIs. Native outputs go to
+`app/build/generated/tunnelJniLibs`;
 the first build downloads the Go dependencies. See the [native build notes](app/src/main/native/tunnel/README.md).
 
 The current build script uses the existing `debug` signing configuration for update continuity; its name does not make this variant debuggable. A local build can update an installed copy only if its signing certificate matches. Do not confuse the source version with a published release.
