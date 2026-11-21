@@ -5,6 +5,8 @@ import org.junit.Test;
 import org.junit.Rule;
 import org.junit.rules.TemporaryFolder;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
 import java.io.IOException;
 
 public class StockAvmRequestTest {
@@ -50,6 +52,59 @@ public class StockAvmRequestTest {
         }
         assertEquals("TS", legacy.stockRenderer(null, null).renderer);
         assertThrows(IllegalStateException.class, () -> seal.stockRenderer("APA", null));
+    }
+
+    @Test public void activePiCalibrationIsScopedToTheObservedSongPlusProfile() {
+        assertTrue(PiStockAvm.isSongPlus960p(
+                new StockAvmPreview.Config(4, 243, 1280, 960, "ocean", "sa3ev", "sa3ev")));
+        assertFalse(PiStockAvm.isSongPlus960p(
+                new StockAvmPreview.Config(1, 243, 1280, 960, "ocean", "sa3ev", "sa3ev")));
+        assertFalse(PiStockAvm.isSongPlus960p(
+                new StockAvmPreview.Config(4, 243, 1920, 1300, "ocean", "sa3ev", "sa3ev")));
+        assertFalse(PiStockAvm.isSongPlus960p(
+                new StockAvmPreview.Config(4, 140, 1280, 960, "ocean", "hx", "hx")));
+        assertFalse(PiStockAvm.isSongPlus960p(
+                new StockAvmPreview.Config(1, 286, 1920, 1300, "ocean", "uked", "uked")));
+    }
+
+    @Test public void snapshotsCopyBothActiveParametersWithoutWritingToTheOemFiles() throws Exception {
+        Path oem = temporary.newFolder().toPath();
+        Path initial = temporary.newFolder().toPath();
+        Path recalibrated = temporary.newFolder().toPath();
+        byte[] param = {'a', 'b', 'c'};
+        byte[] enparam = {0, -1, 3};
+        Files.write(oem.resolve("param.txt"), param);
+        Files.write(oem.resolve("enparam.txt"), enparam);
+
+        String diagnostic = PiStockAvm.copyActiveParameters(oem, initial);
+        assertTrue(diagnostic.contains("param.txt_sha256=ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+        assertArrayEquals(param, Files.readAllBytes(initial.resolve("param.txt")));
+        assertArrayEquals(enparam, Files.readAllBytes(initial.resolve("enparam.txt")));
+
+        byte[] updated = {7, 8};
+        Files.write(initial.resolve("param.txt"), updated);
+        assertArrayEquals(param, Files.readAllBytes(oem.resolve("param.txt")));
+        Files.write(oem.resolve("param.txt"), updated);
+        PiStockAvm.copyActiveParameters(oem, recalibrated);
+        assertArrayEquals(updated, Files.readAllBytes(recalibrated.resolve("param.txt")));
+        assertArrayEquals(enparam, Files.readAllBytes(recalibrated.resolve("enparam.txt")));
+    }
+
+    @Test public void incompleteActiveCalibrationRetainsTheMissingOemFileInTheDiagnostic() throws Exception {
+        Path oem = temporary.newFolder().toPath();
+        Path snapshot = temporary.newFolder().toPath();
+        Files.write(oem.resolve("param.txt"), new byte[]{1});
+        NoSuchFileException missing = assertThrows(NoSuchFileException.class,
+                () -> PiStockAvm.copyActiveParameters(oem, snapshot));
+        assertEquals(oem.resolve("enparam.txt").toString(), missing.getFile());
+        assertFalse(Files.exists(snapshot.resolve("param.txt")));
+
+        StockAvmPreview.StageException openFailure = new StockAvmPreview.StageException("initialize_pi",
+                new PiStockAvm.ConfigurationException("Song Plus PI active calibration snapshot failed", missing));
+        assertTrue(StockAvmShellProtocol.isPiConfigurationFailure(openFailure));
+        String diagnostic = StockAvmShellProtocol.diagnostic(openFailure);
+        assertTrue(diagnostic.contains("NoSuchFileException"));
+        assertTrue(diagnostic.contains("enparam.txt"));
     }
 
     @Test public void cancellationBeforeDispatchPreventsRemoteOpen() {

@@ -13,7 +13,7 @@ final class StockAvmShellProtocol {
     static final String CANCELLATION_DESCRIPTOR = "com.byd.extend.IStockAvmCancellation";
     static final String LOCK_PATH = "/data/local/tmp/bydextend_avm.lock";
     static final String LOG_PATH = "/data/local/tmp/bydextend_avm.log";
-    static final int VERSION = 14;
+    static final int VERSION = 15;
     static final int OPEN_RESULT_OK = 0;
     static final int OPEN_RESULT_BYD_CONFIG_EACCES = 1;
     static final int OPEN_RESULT_RENDERER_CONFIG = 2;
@@ -58,7 +58,8 @@ final class StockAvmShellProtocol {
 
     static boolean isPiConfigurationFailure(Throwable error) {
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
-            if (cause instanceof LegacyStockAvm.ConfigurationException) return true;
+            if (cause instanceof LegacyStockAvm.ConfigurationException
+                    || cause instanceof PiStockAvm.ConfigurationException) return true;
             if (cause instanceof StockAvmPreview.StageException
                     && "initialize_legacy_pi".equals(((StockAvmPreview.StageException) cause).stage)) {
                 for (Throwable nested = cause; nested != null; nested = nested.getCause())

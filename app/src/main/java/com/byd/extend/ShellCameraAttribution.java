@@ -8,13 +8,17 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
-/** Initializes the viewing app_process with its own existing shell UID/package. */
+/** Initializes the camera app_process with its own existing shell UID/package. */
 final class ShellCameraAttribution {
     private static final String PACKAGE = "com.android.shell";
 
     private ShellCameraAttribution() {}
 
-    static synchronized Context initialize() throws Exception {
+    static Context initialize() throws Exception {
+        return initialize("bydextend_viewing");
+    }
+
+    static synchronized Context initialize(String processName) throws Exception {
         // Camera1 and NormalCamera read ActivityThread rather than the camera caller's Context.
         // This must never relabel an application or acquire another UID's permissions.
         if (Process.myUid() != 2000) throw new SecurityException("camera attribution requires actual shell UID");
@@ -56,7 +60,7 @@ final class ShellCameraAttribution {
         constructor.setAccessible(true);
         Object binding = constructor.newInstance();
         field(bindType, "appInfo").set(binding, shell.getApplicationInfo());
-        field(bindType, "processName").set(binding, "bydextend_viewing");
+        field(bindType, "processName").set(binding, processName);
         field(bindType, "info").set(binding, loaded);
         Application ownApplication = new ShellApplication(shell);
         try {
