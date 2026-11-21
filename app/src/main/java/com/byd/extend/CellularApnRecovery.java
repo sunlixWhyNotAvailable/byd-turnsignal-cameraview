@@ -94,8 +94,12 @@ final class CellularApnRecovery implements AutoCloseable {
                 catch (Exception error) {
                     synchronized (lock) {
                         boolean current = !stopping && epoch == checkEpoch;
-                        log("check_error", CellularRecovery.diagnosticDetail(error,
-                                "stage=check_process epoch=" + checkEpoch + " current=" + current));
+                        String context = "stage=check_process epoch=" + checkEpoch + " current=" + current;
+                        if (isCancelledCheck(current, error)) {
+                            log("check_cancelled", context + " reason=" + (stopping ? "monitor_stopped" : "power_transition"));
+                        } else {
+                            log("check_error", CellularRecovery.diagnosticDetail(error, context));
+                        }
                     }
                 }
                 synchronized (lock) {
@@ -107,6 +111,13 @@ final class CellularApnRecovery implements AutoCloseable {
             unregisterNetworkCallback();
             log("monitor_stopped", "no_sleep_requested=true");
         }
+    }
+
+    static boolean isCancelledCheck(boolean current, Exception error) {
+        if (current || error.getSuppressed().length != 0) return false;
+        Throwable cause = error instanceof OwnedShellProcess.Failure ? error.getCause() : error;
+        return (cause instanceof OwnedShellProcess.Cancelled || cause instanceof InterruptedException)
+                && cause.getSuppressed().length == 0;
     }
 
     private void registerNetworkCallback() {

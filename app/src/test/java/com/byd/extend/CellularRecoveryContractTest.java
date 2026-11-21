@@ -17,6 +17,29 @@ import static org.junit.Assert.*;
 public class CellularRecoveryContractTest {
     @Rule public TemporaryFolder temporary = new TemporaryFolder();
 
+    @Test public void apnCheckSeparatesAnInvalidatedChildFromARealStartError() {
+        try (OwnedShellProcess child = new OwnedShellProcess()) {
+            long staleToken = child.token();
+            child.cancel();
+            OwnedShellProcess.Cancelled cancelled = assertThrows(OwnedShellProcess.Cancelled.class,
+                    () -> child.run(staleToken, "unused", "bydextend_apn2_check", 0));
+            assertTrue(CellularApnRecovery.isCancelledCheck(false, cancelled));
+            assertFalse(CellularApnRecovery.isCancelledCheck(true, cancelled));
+
+            java.io.IOException failure = assertThrows(java.io.IOException.class,
+                    () -> child.run(child.token(), "unused", "invalid name", 0));
+            assertFalse(CellularApnRecovery.isCancelledCheck(false, failure));
+        }
+    }
+
+    @Test public void apnCheckClassifiesAnInterruptedWaitOnlyForAnInvalidatedCheck() {
+        Thread.currentThread().interrupt();
+        InterruptedException interrupted = assertThrows(InterruptedException.class, () -> Thread.sleep(1L));
+        OwnedShellProcess.Failure failure = new OwnedShellProcess.Failure("bydextend_apn2_check", "", interrupted);
+        assertTrue(CellularApnRecovery.isCancelledCheck(false, failure));
+        assertFalse(CellularApnRecovery.isCancelledCheck(true, failure));
+    }
+
     @Test public void offCycleChecksEveryFiveSecondsForThirtySecondsThenEveryThirty() {
         CellularApnSchedule schedule = new CellularApnSchedule();
         assertTrue(schedule.powerChanged(0, 100_000));

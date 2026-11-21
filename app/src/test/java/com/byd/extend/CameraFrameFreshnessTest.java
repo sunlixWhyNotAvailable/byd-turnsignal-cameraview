@@ -4,6 +4,22 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class CameraFrameFreshnessTest {
+    @Test public void frameDeliveryCanPauseAndRearmAcrossABindRace() {
+        CameraGpuOutput.FrameNotifications notifications = new CameraGpuOutput.FrameNotifications();
+        notifications.update(true);
+        notifications.bind(false);
+        assertTrue(notifications.enabled());
+
+        notifications.update(false);
+        assertFalse(notifications.enabled());
+        notifications.update(true);
+        assertTrue(notifications.enabled());
+
+        CameraGpuOutput.FrameNotifications replacement = new CameraGpuOutput.FrameNotifications();
+        replacement.bind(false);
+        assertFalse(replacement.enabled());
+    }
+
     @Test public void onlyAdvancingAcquiredFramesRenewReadiness() {
         CameraFrameFreshness frames = new CameraFrameFreshness();
         assertFalse(CameraFrameFreshness.fresh(frames.lastAdvanceMs(), 100));

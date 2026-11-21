@@ -24,6 +24,7 @@ final class CameraGpuOutput extends Binder {
     private static final int GEOMETRY = BIND + 7;
     private static final int PRESENTATION = BIND + 8;
     private static final int SIZED_PRESENTATION = BIND + 9;
+    private static final int FRAME_NOTIFICATIONS = BIND + 10;
     static final float[] IDENTITY = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     private static final Map<Surface, Endpoint> OUTPUTS = new WeakHashMap<>();
     private static final class Endpoint {
@@ -47,6 +48,7 @@ final class CameraGpuOutput extends Binder {
     private java.util.function.BiConsumer<Integer, Integer> stockCanvas;
     interface FrameListener { void frame(long timestamp, long presentation, long mapping, long geometry); }
     private FrameListener frameListener;
+    private boolean frameNotificationsEnabled = true;
     private Surface alternateSurface;
     private boolean staging;
     private int outputSlot;
@@ -121,6 +123,20 @@ final class CameraGpuOutput extends Binder {
     }
 
     void setFrameListener(FrameListener listener) { frameListener = listener; }
+
+    synchronized void setFrameNotificationsEnabled(boolean enabled) {
+        if (released || frameNotificationsEnabled == enabled) return;
+        frameNotificationsEnabled = enabled;
+        if (control == null) return;
+        Parcel data = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(DESCRIPTOR);
+            data.writeInt(enabled ? 1 : 0);
+            if (!control.transact(FRAME_NOTIFICATIONS, data, null, FLAG_ONEWAY))
+                connectionLost("frame_notifications", "transact_rejected", null);
+        } catch (RemoteException error) { connectionLost("frame_notifications", "remote_exception", error); }
+        finally { data.recycle(); }
+    }
 
     synchronized long beginPresentation(Surface alternate, int slot) {
         if (released || slot < 0 || slot > 1 || alternate == null || !alternate.isValid())
@@ -290,7 +306,7 @@ final class CameraGpuOutput extends Binder {
             reply.writeInt(width);
             reply.writeInt(height);
             reply.writeInt(lifecycleOnly ? 1 : 0);
-            reply.writeInt(frameListener != null ? 1 : 0);
+            reply.writeInt(frameListener != null && frameNotificationsEnabled ? 1 : 0);
             writeMapping(reply, request);
             reply.writeLong(geometryRevision);
             reply.writeFloatArray(geometry);
@@ -312,7 +328,7 @@ final class CameraGpuOutput extends Binder {
         if (code == FRAME) {
             long timestamp = data.readLong();
             long presentation = data.readLong(), mapping = data.readLong(), geometryVersion = data.readLong();
-            if (!released && frameListener != null && timestamp > 0)
+            if (!released && frameNotificationsEnabled && frameListener != null && timestamp > 0)
                 frameListener.frame(timestamp, presentation, mapping, geometryVersion);
             return true;
         }
@@ -346,6 +362,19 @@ final class CameraGpuOutput extends Binder {
         return new CameraDewarpRenderer.MappingRequest(config, token);
     }
 
+    static final class FrameNotifications {
+        private volatile Boolean enabled;
+
+        synchronized void bind(boolean initialState) {
+            // A control update can arrive before the source consumes its BIND reply.
+            if (enabled == null) enabled = initialState;
+        }
+
+        synchronized void update(boolean enabled) { this.enabled = enabled; }
+
+        boolean enabled() { return Boolean.TRUE.equals(enabled); }
+    }
+
     /** Source-worker-owned lease. Destruction is acknowledged only after EGL disconnects. */
     static final class Binding extends Binder {
         final IBinder endpoint;
@@ -356,7 +385,7 @@ final class CameraGpuOutput extends Binder {
         final int captureWidth;
         final int captureHeight;
         final boolean lifecycleOnly;
-        final boolean frameEvents;
+        private final FrameNotifications frameNotifications = new FrameNotifications();
         volatile CameraDewarpRenderer.MappingRequest request;
         volatile float[] geometry = IDENTITY;
         private long geometryRevision = -1;
@@ -386,7 +415,7 @@ final class CameraGpuOutput extends Binder {
                     width = reply.readInt();
                     height = reply.readInt();
                     lifecycleOnly = reply.readInt() != 0;
-                    frameEvents = reply.readInt() != 0;
+                    frameNotifications.bind(reply.readInt() != 0);
                     if (width <= 0 || height <= 0 || width > 4096 || height > 4096) {
                         throw new IllegalArgumentException("invalid GPU output dimensions");
                     }
@@ -491,6 +520,10 @@ final class CameraGpuOutput extends Binder {
             if (code == PRESENTATION || code == SIZED_PRESENTATION) {
                 acceptPresentation(data, code == SIZED_PRESENTATION); return true;
             }
+            if (code == FRAME_NOTIFICATIONS) {
+                frameNotifications.update(data.readInt() != 0);
+                return true;
+            }
             if (code == RELEASE) { releaseTarget.run(); return true; }
             return false;
         }
@@ -511,7 +544,7 @@ final class CameraGpuOutput extends Binder {
         }
 
         void frame(long timestamp, FrameConfiguration frame) throws RemoteException {
-            if (!frameEvents) return;
+            if (!frameNotifications.enabled()) return;
             Parcel data = Parcel.obtain();
             try {
                 data.writeInterfaceToken(DESCRIPTOR);

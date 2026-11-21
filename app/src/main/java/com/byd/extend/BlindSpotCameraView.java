@@ -78,6 +78,7 @@ final class BlindSpotCameraView extends FrameLayout
     private boolean forceDewarpPipeline;
     private boolean fusedOutput = true;
     private boolean preserveInputFrameTimestamp;
+    private boolean overlayFramePending;
     private boolean externalTransform;
     private float dewarpRoiCenterX = 0.5f;
     private float dewarpRoiCenterY = 0.5f;
@@ -177,6 +178,7 @@ final class BlindSpotCameraView extends FrameLayout
 
     void setCallback(Callback value) {
         callback = value;
+        if (value == null) setOverlayFramePending(false);
     }
 
     Surface getCameraSurface() {
@@ -190,6 +192,18 @@ final class BlindSpotCameraView extends FrameLayout
     void setPreserveInputFrameTimestamp(boolean value) {
         preserveInputFrameTimestamp = value;
         if (dewarpRenderer != null) dewarpRenderer.setPreserveInputFrameTimestamp(value);
+    }
+
+    void setOverlayFramePending(boolean pending) {
+        if (!preserveInputFrameTimestamp) return;
+        overlayFramePending = pending;
+        updateGpuFrameNotifications();
+    }
+
+    private void updateGpuFrameNotifications() {
+        if (directOutput != null && preserveInputFrameTimestamp)
+            directOutput.setFrameNotificationsEnabled(overlayFramePending
+                    || handoverPresentation != 0 && !handoverReady);
     }
 
     long cameraFrameTimestampNanos() {
@@ -470,6 +484,7 @@ final class BlindSpotCameraView extends FrameLayout
         }
         bufferWidth = size[0]; bufferHeight = size[1];
         directOutput.submitPresentation();
+        updateGpuFrameNotifications();
     }
     boolean handoverReady() { return handoverReady && directOutput != null; }
 
@@ -769,6 +784,7 @@ final class BlindSpotCameraView extends FrameLayout
         localResize = false;
         dewarpGeneration++;
         handoverListener = null;
+        overlayFramePending = false;
         handoverPresentation = 0;
         handoverReady = false;
         if (directOutput != null) {
@@ -833,13 +849,16 @@ final class BlindSpotCameraView extends FrameLayout
             boolean becameLegacyReady = legacyWindow && !legacyPresentationHidden && !legacyFrameReady
                     && timestamp > legacyResumeAfterNanos && directView.available();
             if (becameLegacyReady) legacyFrameReady = true;
-            if (callback != null) callback.onCameraFrameUpdated(this, generation);
+            if (callback != null && (!preserveInputFrameTimestamp || overlayFramePending))
+                callback.onCameraFrameUpdated(this, generation);
             if (handoverPresentation == presentation && !handoverReady) {
                 handoverReady = true;
+                updateGpuFrameNotifications();
                 if (handoverListener != null) handoverListener.run();
             }
             if (becameLegacyReady && legacyFrameListener != null) legacyFrameListener.run();
         }));
+        updateGpuFrameNotifications();
         directOutput.updateGeometry(directGeometry);
         CameraGpuOutput.register(layer.surface, directOutput);
         cameraSurface = layer.surface;

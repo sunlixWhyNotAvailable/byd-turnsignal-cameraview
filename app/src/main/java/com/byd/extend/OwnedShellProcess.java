@@ -28,10 +28,14 @@ final class OwnedShellProcess implements AutoCloseable {
         }
     }
 
+    static final class Cancelled extends InterruptedIOException {
+        Cancelled(String detail) { super(detail); }
+    }
+
     Result run(long token, String className, String niceName, long deadline, String... args) throws Exception {
         Process child;
         synchronized (this) {
-            if (epoch != token) throw new InterruptedIOException("Shell child cancelled before start");
+            if (epoch != token) throw new Cancelled("Shell child cancelled before start");
             if (active != null && active.isAlive()) throw new IOException("Previous shell child still alive; refusing overlap");
             if (!niceName.matches("bydextend_[a-z0-9_]+")) throw new IOException("Invalid child name");
             if (System.getenv("CLASSPATH") == null) throw new IOException("Shell child CLASSPATH missing");
@@ -90,7 +94,7 @@ final class OwnedShellProcess implements AutoCloseable {
             synchronized (this) { if (active == child && !child.isAlive()) { active = null; pid = 0; } }
         }
         synchronized (this) {
-            if (token != epoch && failure == null) failure = new InterruptedIOException("Shell child cancelled: " + niceName);
+            if (token != epoch && failure == null) failure = new Cancelled("Shell child cancelled: " + niceName);
         }
         if (failure != null) throw new Failure(niceName, captured, failure);
         return new Result(child.exitValue(), captured);

@@ -221,6 +221,7 @@ final class ShellCameraOverlay implements BlindSpotCameraView.Callback {
         if (root == null) createWindow(spec, display);
         else {
             ensureClusterDestination();
+            preview.setOverlayFramePending(false);
             preview.setCallback(this);
             updateWindow(spec);
         }
@@ -251,6 +252,7 @@ final class ShellCameraOverlay implements BlindSpotCameraView.Callback {
         armedInputGeneration = preview.cameraInputGeneration();
         completedFrameRequestId = 0;
         completedFrameEpoch = 0;
+        preview.setOverlayFramePending(true);
         emit("camera_overlay_frame", "state", "armed",
                 "request_id", requestId, "surface_generation", surfaceGeneration,
                 "frame_arm_epoch", arm.frameArmEpoch,
@@ -638,6 +640,7 @@ final class ShellCameraOverlay implements BlindSpotCameraView.Callback {
         } else if (!isFramePastStaleBuffer(++armedFrameUpdates)) return;
         completedFrameRequestId = armedFrameRequestId;
         completedFrameEpoch = armedFrameEpoch;
+        view.setOverlayFramePending(false);
         emit("camera_overlay_first_frame",
                 "request_id", requestId, "surface_generation", surfaceGeneration,
                 "frame_arm_epoch", armedFrameEpoch,
@@ -685,6 +688,7 @@ final class ShellCameraOverlay implements BlindSpotCameraView.Callback {
         armedFrameEpoch = 0;
         completedFrameRequestId = 0;
         completedFrameEpoch = 0;
+        if (preview != null) preview.setOverlayFramePending(false);
         clearWarning("dewarp_failed");
         if (root == null || windowless == null) return;
         try {
