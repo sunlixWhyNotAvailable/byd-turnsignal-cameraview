@@ -191,16 +191,17 @@ public final class MotionStorage {
     }
 
     public boolean oemMediaPermissionGranted() {
-        if (Build.VERSION.SDK_INT < 23) return true;
-        return shellMediaContext == null
-                ? context.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-                : shellMediaContext.hasShellPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
-                        && shellMediaContext.hasAppMotionReadPermission();
+        return Build.VERSION.SDK_INT < 23 || permissionDenial(Manifest.permission.READ_EXTERNAL_STORAGE) == null;
     }
 
     boolean hasMotionStoragePermission() {
-        return oemMediaPermissionGranted()
-                && (Build.VERSION.SDK_INT >= 29 || hasWritePermission());
+        return motionStoragePermissionDenial() == null;
+    }
+
+    String motionStoragePermissionDenial() {
+        String readDenial = Build.VERSION.SDK_INT < 23 ? null : permissionDenial(Manifest.permission.READ_EXTERNAL_STORAGE);
+        if (readDenial != null || Build.VERSION.SDK_INT >= 29) return readDenial;
+        return permissionDenial(Manifest.permission.WRITE_EXTERNAL_STORAGE);
     }
 
     private boolean oemCleanupPermissionsGranted() {
@@ -1005,11 +1006,13 @@ public final class MotionStorage {
     }
 
     private boolean hasWritePermission() {
-        if (shellMediaContext == null)
-            return context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                    == PackageManager.PERMISSION_GRANTED;
-        return shellMediaContext.hasShellPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                && shellMediaContext.hasAppMotionWritePermission();
+        return permissionDenial(Manifest.permission.WRITE_EXTERNAL_STORAGE) == null;
+    }
+
+    private String permissionDenial(String permission) {
+        if (shellMediaContext != null) return shellMediaContext.motionPermissionDenial(permission);
+        return context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+                ? null : context.getPackageName() + " denied " + permission;
     }
 
     private File findAppFilesDirectory(File[] directories, StorageVolume volume) {

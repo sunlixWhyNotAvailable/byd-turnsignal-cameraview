@@ -4024,8 +4024,6 @@ public final class MotionDetectorShellMain {
             owner[0] = created;
             recorder = created;
             recorder.startBuffering(recordingConfig, check != null);
-            if (!recorder.isBuffering() || recorder.inputSurface() == null)
-                throw new IllegalStateException("hardware video encoder did not start");
             Surface encoderSurface = recorder.retainInputSurface();
             composer = new MotionRecordingOutput(
                     recorder.width(), recorder.height(), recordingConfig.cameraOrder, id,
@@ -4050,11 +4048,13 @@ public final class MotionDetectorShellMain {
             deliberatelyDetachedProducerReason = "";
             sendStatus(id, "recording_buffering", "hardware encoder shares the negotiated OEM input with detection");
         } catch (Throwable error) {
+            String detail = CameraViewingDiagnostics.safeText(summary(error));
             if (check != null) {
-                completeCheck(check, MotionCheckupClient.ERROR, "check_failed", summary(error), true);
+                logMotionError(id, "recording_start", detail, error, 0L);
+                completeCheck(check, MotionCheckupClient.ERROR, "check_failed", detail, true);
                 return;
             }
-            sendError(id, "recording_start", summary(error));
+            sendError(id, "recording_start", detail, error);
             blockRecordingRetry(id, "start_failed");
             stopRecording("start_failed");
         }
@@ -4925,6 +4925,10 @@ public final class MotionDetectorShellMain {
     }
 
     private void sendError(String id, String stage, String detail) {
+        sendError(id, stage, detail, null);
+    }
+
+    private void sendError(String id, String stage, String detail, Throwable failure) {
         ModeCompletion completion = modeCompletion;
         if (completion != null) sendConfigResult(completion.callback, completion.token,
                 completion.session, completion.json, completion.session != null, stage, detail);
@@ -4932,7 +4936,7 @@ public final class MotionDetectorShellMain {
             pendingSensitivityConfig = null;
             modeCompletion = null;
         }
-        sendError(appCallback, id, stage, detail);
+        sendError(appCallback, id, stage, detail, 0L, failure);
     }
 
     private void sendError(IBinder target, String id, String stage, String detail) {

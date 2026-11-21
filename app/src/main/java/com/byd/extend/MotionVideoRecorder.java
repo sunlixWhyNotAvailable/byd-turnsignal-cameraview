@@ -194,10 +194,15 @@ public final class MotionVideoRecorder implements AutoCloseable {
 
     /** Starts the video encoder; callers must retain its input before handing it to the composer. */
     public void startBuffering(MotionConfig requestedConfig) {
-        startBuffering(requestedConfig, false);
+        try {
+            startBuffering(requestedConfig, false);
+        } catch (IOException failure) {
+            logDiagnostic("recording_start_error", CameraViewingDiagnostics.describe(failure));
+            notifyState(failure.getMessage());
+        }
     }
 
-    void startBuffering(MotionConfig requestedConfig, boolean temporaryCheck) {
+    void startBuffering(MotionConfig requestedConfig, boolean temporaryCheck) throws IOException {
         synchronized (this) {
             if (closed) throw new IllegalStateException("MotionVideoRecorder is closed");
             if (buffering) return;
@@ -206,18 +211,13 @@ public final class MotionVideoRecorder implements AutoCloseable {
             checkupStarted = false;
             checkupSavedAndDeleted = false;
             checkupFailure = null;
-            if (!next.recordingEnabled && !checkup) {
-                notifyState("recording_disabled");
-                return;
-            }
-            if (shellMediaContext != null && !storage.hasMotionStoragePermission()) {
-                notifyState("motion_storage_permission_denied");
-                return;
-            }
-            if (next.audioEnabled && !hasRecordAudioPermission()) {
+            if (!next.recordingEnabled && !checkup) throw new IOException("recording_disabled");
+            String storageDenial = shellMediaContext == null ? null : storage.motionStoragePermissionDenial();
+            if (storageDenial != null) throw new IOException("motion_storage_permission_denied: " + storageDenial);
+            String audioDenial = next.audioEnabled ? recordAudioPermissionDenial() : null;
+            if (audioDenial != null) {
                 audioFailed = true;
-                notifyState("audio_unavailable:app_or_shell_permission_denied");
-                return;
+                throw new IOException("audio_unavailable: " + audioDenial);
             }
             inputSurfaceLease.resetForNextRecording();
             config = next;
@@ -261,24 +261,41 @@ public final class MotionVideoRecorder implements AutoCloseable {
             switchChannels = false;
             stopReason = null;
             frameTimestamp = MotionFrameTimestamp.capture();
-            MediaCodec encoder = null;
-            Surface surface = null;
+            String stage = "prepareMediaFormat";
+            MediaFormat format;
+            MediaCodec encoder;
             try {
-                encoder = createHardwareAvcEncoder(next.width(), next.height(), next.bitrate());
-                MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC,
-                        next.width(), next.height());
-                format.setInteger(MediaFormat.KEY_COLOR_FORMAT,
-                        MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+                format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, next.width(), next.height());
+                format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
                 format.setInteger(MediaFormat.KEY_BIT_RATE, next.bitrate());
                 format.setInteger(MediaFormat.KEY_FRAME_RATE, 25);
                 format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+                logDiagnostic("encoder_start_requested", "input=surface format=" + format + " audio=" + next.audioEnabled);
+                stage = "enumerateCodecs";
+                encoder = createHardwareAvcEncoder(next.width(), next.height());
+            } catch (RuntimeException failure) {
+                throw encoderStartFailure(stage, "unselected", failure);
+            }
+            Surface surface = null;
+            String codecName = "unknown (see encoder_candidate)";
+            try {
+                codecName = encoder.getName();
+            } catch (RuntimeException lookupFailure) {
+                logDiagnostic("encoder_name_unavailable", CameraViewingDiagnostics.describe(lookupFailure));
+            }
+            stage = "configure";
+            try {
                 encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                stage = "createInputSurface";
                 surface = encoder.createInputSurface();
+                stage = "start";
                 encoder.start();
                 videoEncoder = encoder;
                 inputSurface = surface;
                 buffering = true;
+                stage = "startAudioCapture";
                 if (next.audioEnabled) startAudioCapture();
+                stage = "startVideoWorkers";
                 Thread drain = new Thread(this::runVideoDrain, "motion-video-drain");
                 videoDrainThread = drain;
                 drain.start();
@@ -286,19 +303,15 @@ public final class MotionVideoRecorder implements AutoCloseable {
                 workerThread = worker;
                 worker.start();
                 logDiagnostic("encoder_started", "size=" + next.width() + "x" + next.height()
-                        + " audio=" + next.audioEnabled);
-            } catch (IOException | RuntimeException failure) {
-                if (surface != null) try { surface.release(); } catch (RuntimeException ignored) { }
-                if (encoder != null) {
-                    try { encoder.stop(); } catch (RuntimeException ignored) { }
-                    try { encoder.release(); } catch (RuntimeException ignored) { }
-                }
+                        + " audio=" + next.audioEnabled + " codec=" + codecName);
+            } catch (RuntimeException failure) {
+                if (surface != null) try { surface.release(); } catch (RuntimeException cleanup) { suppress(failure, cleanup); }
+                if (buffering) try { encoder.stop(); } catch (RuntimeException cleanup) { suppress(failure, cleanup); }
+                try { encoder.release(); } catch (RuntimeException cleanup) { suppress(failure, cleanup); }
                 inputSurface = null;
                 videoEncoder = null;
                 buffering = false;
-                String detail = failure.getMessage();
-                notifyState("video_encoder_unavailable:" + (detail == null || detail.isEmpty()
-                        ? failure.getClass().getSimpleName() : detail));
+                throw encoderStartFailure(stage, codecName, failure);
             }
         }
     }
@@ -392,7 +405,7 @@ public final class MotionVideoRecorder implements AutoCloseable {
     }
 
     @android.annotation.TargetApi(29) // The reflective capability check below precedes both direct calls on OEM frameworks.
-    private static MediaCodec createHardwareAvcEncoder(int width, int height, int bitrate) throws IOException {
+    private MediaCodec createHardwareAvcEncoder(int width, int height) throws IOException {
         try {
             MediaCodecInfo.class.getMethod("isHardwareAccelerated");
             MediaCodecInfo.class.getMethod("isSoftwareOnly");
@@ -401,7 +414,7 @@ public final class MotionVideoRecorder implements AutoCloseable {
                     + missingApi.getMessage(), missingApi);
         }
         MediaCodecList codecs = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
-        String lastFailure = "no_hardware_avc_encoder_supports_requested_size_rate";
+        IOException firstFailure = null;
         for (MediaCodecInfo info : codecs.getCodecInfos()) {
             if (!info.isEncoder() || !info.isHardwareAccelerated() || info.isSoftwareOnly()) continue;
             boolean supportsAvc = false;
@@ -412,19 +425,42 @@ public final class MotionVideoRecorder implements AutoCloseable {
                 }
             }
             if (!supportsAvc) continue;
+            String name = "unknown";
+            String stage = "getName";
             try {
+                name = info.getName();
+                stage = "getCapabilitiesForType";
                 MediaCodecInfo.CodecCapabilities capabilities = info.getCapabilitiesForType(
                         MediaFormat.MIMETYPE_VIDEO_AVC);
                 MediaCodecInfo.VideoCapabilities video = capabilities.getVideoCapabilities();
+                stage = "checkSizeAndRate";
                 if (video == null || !video.isSizeSupported(width, height)
-                        || !video.areSizeAndRateSupported(width, height, 25.0)) continue;
-                return MediaCodec.createByCodecName(info.getName());
+                        || !video.areSizeAndRateSupported(width, height, 25.0)) {
+                    logDiagnostic("encoder_candidate_rejected", "codec=" + name + " stage=" + stage
+                            + " size=" + width + "x" + height + " fps=25");
+                    continue;
+                }
+                stage = "createByCodecName";
+                logDiagnostic("encoder_candidate", "codec=" + name + " stage=" + stage);
+                return MediaCodec.createByCodecName(name);
             } catch (IOException | RuntimeException failure) {
-                // Keep scanning other hardware encoders; none are accepted without actual format support.
-                lastFailure = "hardware_avc_encoder_unavailable:" + failure.getClass().getSimpleName();
+                IOException attempt = encoderStartFailure(stage, name, failure);
+                logDiagnostic("encoder_candidate_failed", CameraViewingDiagnostics.describe(attempt));
+                if (firstFailure == null) firstFailure = attempt;
+                else firstFailure.addSuppressed(attempt);
             }
         }
-        throw new IOException(lastFailure);
+        if (firstFailure != null) throw firstFailure;
+        throw new IOException("no_hardware_avc_encoder_supports_requested_size_rate: " + width + "x" + height + " @25");
+    }
+
+    static IOException encoderStartFailure(String stage, String name, Throwable cause) {
+        String detail = "video_encoder_unavailable: stage=" + stage + " codec=" + name + " cause=" + cause;
+        if (cause instanceof MediaCodec.CodecException) {
+            MediaCodec.CodecException codec = (MediaCodec.CodecException) cause;
+            detail += " diagnosticInfo=" + codec.getDiagnosticInfo() + " errorCode=" + codec.getErrorCode();
+        }
+        return new IOException(CameraViewingDiagnostics.safeText(detail), cause);
     }
 
     @Override public void close() {
@@ -581,10 +617,14 @@ public final class MotionVideoRecorder implements AutoCloseable {
     }
 
     private boolean hasRecordAudioPermission() {
-        if (shellMediaContext != null) return shellMediaContext.hasRecordAudioPermission();
-        return Build.VERSION.SDK_INT < 23
-                || context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-                        == PackageManager.PERMISSION_GRANTED;
+        return recordAudioPermissionDenial() == null;
+    }
+
+    private String recordAudioPermissionDenial() {
+        if (shellMediaContext != null) return shellMediaContext.motionPermissionDenial(Manifest.permission.RECORD_AUDIO);
+        if (Build.VERSION.SDK_INT < 23 || context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED) return null;
+        return context.getPackageName() + " denied " + Manifest.permission.RECORD_AUDIO;
     }
 
     private void requestStopForAudioPermissionRevocation() {

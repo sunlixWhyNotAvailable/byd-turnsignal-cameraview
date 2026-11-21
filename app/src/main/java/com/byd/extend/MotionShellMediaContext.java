@@ -78,19 +78,12 @@ final class MotionShellMediaContext implements AutoCloseable {
                 == PackageManager.PERMISSION_GRANTED;
     }
 
-    boolean hasRecordAudioPermission() {
-        return hasShellPermission(Manifest.permission.RECORD_AUDIO)
-                && hasAppPermission(Manifest.permission.RECORD_AUDIO);
-    }
-
-    boolean hasAppMotionReadPermission() {
-        return Build.VERSION.SDK_INT < 23 || Build.VERSION.SDK_INT > 32
-                || hasAppPermission(Manifest.permission.READ_EXTERNAL_STORAGE);
-    }
-
-    boolean hasAppMotionWritePermission() {
-        return Build.VERSION.SDK_INT < 23 || Build.VERSION.SDK_INT > 28
-                || hasAppPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE);
+    String motionPermissionDenial(String permission) {
+        if (!hasShellPermission(permission)) return "shell denied " + permission;
+        if (Manifest.permission.READ_EXTERNAL_STORAGE.equals(permission) && Build.VERSION.SDK_INT > 32
+                || Manifest.permission.WRITE_EXTERNAL_STORAGE.equals(permission) && Build.VERSION.SDK_INT > 28)
+            return null;
+        return hasAppPermission(permission) ? null : OWNER_PACKAGE + " denied " + permission;
     }
 
     boolean hasAppOemCleanupPermissions() {
