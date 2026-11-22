@@ -1001,12 +1001,12 @@ final class DirectCameraSourceHub
             publishStats(report, window, generation);
         }
 
-        private void finishAcquisitionStatsOnClose() {
-            if (!refreshAcquisitionStatsPolicy()) return;
+        private void finishAcquisitionStatsOnClose(int sourceWidth, int sourceHeight) {
+            if (sourceWidth <= 0 || sourceHeight <= 0 || !refreshAcquisitionStatsPolicy()) return;
             FpsMeasurementWindow measurement = fpsWindow;
             long finishedNs = SystemClock.elapsedRealtimeNanos();
             Stats tail = acquisitionStats.finish(finishedNs, 0, 0,
-                    null, null, 0, pump.sourceWidth, pump.sourceHeight,
+                    null, null, 0, sourceWidth, sourceHeight,
                     "camera-acquire-" + index);
             if (tail == null) return;
             tail.sourceClosed = true;
@@ -1464,17 +1464,21 @@ final class DirectCameraSourceHub
                     destroyTarget(target);
                 } catch (Throwable error) {
                     if (first == null) first = error;
+                    else if (first != error) first.addSuppressed(error);
                 }
             }
             targets.clear();
-            try { if (pump != null) pump.close(); }
+            CameraFramePump closingPump = pump;
+            int sourceWidth = closingPump != null ? closingPump.sourceWidth : 0;
+            int sourceHeight = closingPump != null ? closingPump.sourceHeight : 0;
+            try { if (closingPump != null) closingPump.close(); }
             catch (Throwable error) {
                 if (first == null) first = error;
                 else if (first != error) first.addSuppressed(error);
             }
             finally {
                 pump = null;
-                try { finishAcquisitionStatsOnClose(); }
+                try { finishAcquisitionStatsOnClose(sourceWidth, sourceHeight); }
                 catch (Throwable error) {
                     if (first == null) first = error;
                     else if (first != error) first.addSuppressed(error);
@@ -1486,6 +1490,7 @@ final class DirectCameraSourceHub
                     GLES20.glDeleteProgram(program);
                 } catch (Throwable error) {
                     if (first == null) first = error;
+                    else if (first != error) first.addSuppressed(error);
                 }
                 program = 0;
             }
@@ -1502,6 +1507,7 @@ final class DirectCameraSourceHub
                 }
             } catch (Throwable error) {
                 if (first == null) first = error;
+                else if (first != error) first.addSuppressed(error);
             }
             idleSurface = EGL14.EGL_NO_SURFACE;
             context = EGL14.EGL_NO_CONTEXT;

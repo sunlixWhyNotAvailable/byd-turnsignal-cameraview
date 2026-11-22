@@ -22,11 +22,11 @@ final class CameraRuntimeHost {
     static final int MOTION_ATTACH = 13, MOTION_DETACH = 14, MOTION_AUTHORIZE = 15,
             MOTION_RECORD_ATTACH = 16, MOTION_RECORD_DETACH = 17,
             MOTION_OWN_WAKE = 18, MOTION_END_WAKE = 19, MOTION_BIND_WORKER = 20,
-            MOTION_UNBIND_WORKER = 21, MOTION_SOURCE_FRAME = 28;
+            MOTION_UNBIND_WORKER = 21, MOTION_SOURCE_FRAME = 28, MOTION_LAYOUT = 34;
     static final int VIEW_ATTACH = 22, VIEW_DETACH = 23, VIEW_REGISTER_HELPER = 24,
             VIEW_UPDATE_OUTPUT = 25, VIEW_MARK_CHANNEL_UNAVAILABLE = 26,
             VIEW_UPDATE_CABIN_MIRROR = 27, UPDATE_DISPLAY_STATE = 29, NATIVE_DIRECTION_ACK = 30, DISTANCE_PREVIEW = 31, DISTANCE_TOGGLE = 32,
-            REFRESH_OEM_PACKAGE = 34; // 33 is FLUSH_DIAGNOSTICS
+            REFRESH_OEM_PACKAGE = 35;
     static final String CALLBACK = "com.byd.extend.ICameraRuntimeClient";
     static final int POWER_QUICKBOOT = 1, POWER_SCREEN_OFF = 2, POWER_SCREEN_ON = 3,
             POWER_USER_PRESENT = 4;
@@ -154,7 +154,7 @@ final class CameraRuntimeHost {
                 || operation == VIEW_UPDATE_CABIN_MIRROR)
             return transactViewing(operation, data, reply);
         if (operation >= MOTION_ATTACH && operation <= MOTION_UNBIND_WORKER
-                || operation == MOTION_SOURCE_FRAME || operation == MotionDetectorProtocol.CAMERA_LAYOUT)
+                || operation == MOTION_SOURCE_FRAME || operation == MOTION_LAYOUT)
             return transactMotion(operation, data, reply);
         if (Binder.getCallingUid() != appUid) throw new SecurityException("camera app caller required");
         IBinder owner = operation == ATTACH ? null : data.readStrongBinder();
@@ -349,7 +349,7 @@ final class CameraRuntimeHost {
                         if (!session.equals(motionSession) || motionWorker == null
                                 || !motionWorker.isBinderAlive() || worker != motionWorker)
                             throw new SecurityException("motion session expired");
-                        if (operation == MotionDetectorProtocol.CAMERA_LAYOUT) return helper.motionInputLayout().wireValue();
+                        if (operation == MOTION_LAYOUT) return helper.motionInputLayout().wireValue();
                         if (operation == MOTION_SOURCE_FRAME)
                             return helper.lastExteriorSourceFrameMs();
                         if (operation == MOTION_ATTACH) {
@@ -395,7 +395,7 @@ final class CameraRuntimeHost {
             reply.writeNoException();
             reply.writeInt(1);
             if (operation == MOTION_BIND_WORKER) reply.writeString(motionSourceEpoch);
-            if (operation == MOTION_SOURCE_FRAME || operation == MotionDetectorProtocol.CAMERA_LAYOUT) reply.writeLong(sourceFrameMs);
+            if (operation == MOTION_SOURCE_FRAME || operation == MOTION_LAYOUT) reply.writeLong(sourceFrameMs);
             return operation;
         } finally {
             if (!dispatched.get()) {

@@ -196,6 +196,24 @@ public final class CameraOutputCalculationTest {
         assertEquals(4_000_000_000L, second.callbackGapMaxNs);
     }
 
+    @Test public void acquisitionTailKeepsCapturedDimensionsAndIsConsumedOnce() {
+        DirectCameraSourceHub.StatsWindow stats = new DirectCameraSourceHub.StatsWindow();
+        assertNull(stats.finish(1_000_000_000L, 0, 0, null, null, 0,
+                2560, 1920, "camera-acquire-1"));
+        assertNull(stats.recordAcquisition(acquisition(2_000_000_000L, 1L,
+                10, 20, 30, 40, 50, 60, 180, 1, true, true),
+                2560, 1920, "camera-acquire-1"));
+        DirectCameraSourceHub.Stats tail = stats.finish(3_000_000_000L,
+                0, 0, null, null, 0, 2560, 1920, "camera-acquire-1");
+        assertNotNull(tail);
+        assertEquals(2560, tail.sourceWidth);
+        assertEquals(1920, tail.sourceHeight);
+        assertEquals(1, tail.callbacks);
+        assertEquals("camera-acquire-1", tail.workerName);
+        assertNull(stats.finish(4_000_000_000L, 0, 0, null, null, 0,
+                2560, 1920, "camera-acquire-1"));
+    }
+
     @Test public void acquisitionStagesUseSuccessfulSnapshotDenominatorsAndFlushTails() {
         DirectCameraSourceHub.StatsWindow stats = new DirectCameraSourceHub.StatsWindow();
         assertNull(acquisitionFrame(stats, acquisition(1_000_000_000L, 1L,

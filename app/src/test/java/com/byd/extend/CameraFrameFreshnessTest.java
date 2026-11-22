@@ -79,6 +79,8 @@ public class CameraFrameFreshnessTest {
                 TurnSignalShellProtocol.compatibilityError(47, BuildConfig.VERSION_CODE));
         assertEquals("protocol_mismatch",
                 TurnSignalShellProtocol.compatibilityError(54, BuildConfig.VERSION_CODE));
+        assertEquals("protocol_mismatch",
+                TurnSignalShellProtocol.compatibilityError(59, BuildConfig.VERSION_CODE));
         assertEquals("", TurnSignalShellProtocol.compatibilityError(
                 TurnSignalShellProtocol.VERSION, BuildConfig.VERSION_CODE));
     }

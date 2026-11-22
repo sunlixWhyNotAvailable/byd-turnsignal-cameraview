@@ -100,7 +100,7 @@ public final class MotionDetectorProtocol {
     static final int CAMERA_BIND_WORKER = 20;
     static final int CAMERA_UNBIND_WORKER = 21;
     static final int CAMERA_SOURCE_FRAME = 28;
-    static final int CAMERA_LAYOUT = 34;
+    static final int CAMERA_LAYOUT = CameraRuntimeHost.MOTION_LAYOUT;
     static final int PREVIEW_WIDTH = 1920;
     static final int PREVIEW_HEIGHT = 1080;
     static final long WARMUP_MS = 2_500L;
