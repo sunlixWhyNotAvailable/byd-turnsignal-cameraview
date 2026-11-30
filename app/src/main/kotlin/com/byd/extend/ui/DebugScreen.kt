@@ -178,7 +178,7 @@ private fun CameraDiagnostics(
                         color = colors.muted, fontSize = 12.sp)
                 }
             }
-            ActionButton(strings.text("Зупинити", "Stop"), colors, Modifier.fillMaxWidth(),
+            ActionButton(strings.text("Стоп", "Stop"), colors, Modifier.fillMaxWidth(),
                 icon = Icons.Outlined.Stop,
                 enabled = selection != null && operation.enabled && !operation.pending) {
                 onAction(BydExtendUiAction.Run(CommandId.StopDiagnosticCamera))

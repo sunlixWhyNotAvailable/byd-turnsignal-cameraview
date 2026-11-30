@@ -1,5 +1,6 @@
 package com.byd.extend;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -54,7 +55,22 @@ public final class ClusterFullscreenControllerTest {
                 rearEnabled, rearLeft, rearRight,
                 frontEnabled, frontLeft, frontRight,
                 mirrorEnabled, mirrorTarget,
-                reverseEnabled,
-                reverseLayout.containsTarget(CameraDisplayTarget.CLUSTER)) != 0;
+                false,
+                reverseEnabled && reverseLayout.containsTarget(CameraDisplayTarget.CLUSTER)) != 0;
+    }
+
+    @Test public void distanceWidgetOnClusterQualifies() {
+        assertTrue(ClusterFullscreenController.clusterTargetMask(
+                false, CameraDisplayTarget.TABLET, CameraDisplayTarget.TABLET,
+                false, CameraDisplayTarget.TABLET, CameraDisplayTarget.TABLET,
+                false, CameraDisplayTarget.TABLET, true, false) != 0);
+    }
+
+    @Test public void reverseShowRetriesOnlyAfterOneAndThreeSeconds() {
+        assertEquals(1_000, ClusterFullscreenController.retryDelay(1, true));
+        assertEquals(3_000, ClusterFullscreenController.retryDelay(2, true));
+        assertEquals(-1, ClusterFullscreenController.retryDelay(3, true));
+        assertEquals(10_000, ClusterFullscreenController.retryDelay(3, false));
+        assertEquals(-1, ClusterFullscreenController.retryDelay(4, false));
     }
 }

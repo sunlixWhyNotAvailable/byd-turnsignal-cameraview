@@ -450,7 +450,8 @@ final class CameraRuntimeClient {
                 if (cluster != null) cluster.acceptEvent(line);
             } else if ("reverse_native_direction".equals(kind)) {
                 nativePanorama.accept(new JSONObject(line));
-            } else if ("shell_power_state".equals(kind) && cluster != null) {
+            } else if (("shell_power_state".equals(kind)
+                    || "reverse_camera_decision".equals(kind)) && cluster != null) {
                 cluster.acceptEvent(line);
             }
         } catch (org.json.JSONException | IllegalArgumentException failure) {

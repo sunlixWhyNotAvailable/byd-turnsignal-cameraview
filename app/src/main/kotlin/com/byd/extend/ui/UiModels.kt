@@ -198,6 +198,8 @@ enum class ToggleId {
     ParkingAlongsideReverse,
     ParkingSynchronizeSize,
     ReverseEnabled,
+    ReverseClusterAutoSwitch,
+    ClusterAutoFullscreen,
     ReverseElementVisible,
     ReverseFrontIntegration,
     ReverseDirectionGuidelines,
@@ -658,6 +660,7 @@ data class ReverseGeometryUiState(
 @Immutable
 data class ReverseUiState(
     val enabled: Boolean = false,
+    val clusterAutoSwitch: Boolean = false,
     val gearSwitching: Int = 0,
     val panoramaOperation: OperationUiState = OperationUiState(),
     val section: CameraSection = CameraSection.Parameters,
@@ -738,6 +741,7 @@ data class CameraOutputUiState(
     val quality: Int = 1,
     val cornerRadius: String = "10",
     val transparency: String = "0",
+    val clusterAutoFullscreen: Boolean = true,
 )
 
 @Immutable

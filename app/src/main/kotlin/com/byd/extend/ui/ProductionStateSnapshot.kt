@@ -37,6 +37,8 @@ fun readProductionUiState(
             quality = CameraBufferQuality.load(preferences),
             cornerRadius = BlindSpotOverlayController.readCornerRadius(preferences).toString(),
             transparency = BlindSpotOverlayController.readTransparencyPercent(preferences).toString(),
+            clusterAutoFullscreen = preferences.getBoolean(ClusterFullscreenController.PREF_AUTO_ENABLED,
+                ClusterFullscreenController.DEFAULT_AUTO_ENABLED),
         ),
         automaticUpdate = preferences.getBoolean("update_auto_check_enabled", true),
         extendedLogs = preferences.getBoolean(DiagnosticLogPolicy.PREF_ENABLED, false),
@@ -313,6 +315,8 @@ private fun readReverse(
     return ReverseUiState(
         enabled = preferences.getBoolean(
             ReverseCameraController.PREF_ENABLED, ReverseCameraController.DEFAULT_ENABLED),
+        clusterAutoSwitch = preferences.getBoolean(ClusterFullscreenController.PREF_REVERSE_AUTO_SWITCH,
+            ClusterFullscreenController.DEFAULT_REVERSE_AUTO_SWITCH),
         gearSwitching = com.byd.extend.ReverseGearSwitching.read(preferences),
         section = enumPreference(preferences, UiSelectionPreferences.REVERSE_SECTION,
             CameraSection.Parameters),

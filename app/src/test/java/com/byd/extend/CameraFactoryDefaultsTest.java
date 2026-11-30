@@ -48,6 +48,28 @@ public final class CameraFactoryDefaultsTest {
         assertEquals(309, SteeringKeyTraining.load(destination).get(0).holdCode);
     }
 
+    @Test public void clusterAutoSwitchesRoundTripAndOlderPresetUsesDefaults() throws Exception {
+        settings.edit().putBoolean(ClusterFullscreenController.PREF_AUTO_ENABLED, false)
+                .putBoolean(ClusterFullscreenController.PREF_REVERSE_AUTO_SWITCH, true).commit();
+        CameraSettingsTransfer.GeometryResolver geometry = geometry(1920, 1080, 1920, 720);
+        String exported = CameraSettingsTransfer.exportCameraPreset(settings, geometry);
+        SharedPreferences destination = preferences("cluster-transfer");
+        CameraSettingsTransfer.applyCameraPreset(destination,
+                CameraSettingsTransfer.parseCameraPreset(exported));
+        assertFalse(destination.getBoolean(ClusterFullscreenController.PREF_AUTO_ENABLED, true));
+        assertTrue(destination.getBoolean(ClusterFullscreenController.PREF_REVERSE_AUTO_SWITCH, false));
+
+        JSONObject older = new JSONObject(exported);
+        older.getJSONObject("settings").remove(ClusterFullscreenController.PREF_AUTO_ENABLED);
+        older.getJSONObject("settings").remove(ClusterFullscreenController.PREF_REVERSE_AUTO_SWITCH);
+        CameraSettingsTransfer.applyCameraPreset(destination,
+                CameraSettingsTransfer.parseCameraPreset(older.toString()));
+        assertTrue(destination.getBoolean(ClusterFullscreenController.PREF_AUTO_ENABLED,
+                ClusterFullscreenController.DEFAULT_AUTO_ENABLED));
+        assertFalse(destination.getBoolean(ClusterFullscreenController.PREF_REVERSE_AUTO_SWITCH,
+                ClusterFullscreenController.DEFAULT_REVERSE_AUTO_SWITCH));
+    }
+
     @Test public void freshInstallSeedsApprovedGeometryWithoutChangingFunctionalDefaults()
             throws Exception {
         CameraFactoryDefaults.initialize(settings, false);

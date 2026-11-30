@@ -567,6 +567,11 @@ public final class CameraSettingsTransfer {
         out.put("parking_camera_scale_sync", bool(p, "parking_camera_scale_sync", false));
         out.put(ReverseCameraController.PREF_ENABLED,
                 bool(p, ReverseCameraController.PREF_ENABLED, ReverseCameraController.DEFAULT_ENABLED));
+        out.put(ClusterFullscreenController.PREF_AUTO_ENABLED, bool(p,
+                ClusterFullscreenController.PREF_AUTO_ENABLED, ClusterFullscreenController.DEFAULT_AUTO_ENABLED));
+        out.put(ClusterFullscreenController.PREF_REVERSE_AUTO_SWITCH, bool(p,
+                ClusterFullscreenController.PREF_REVERSE_AUTO_SWITCH,
+                ClusterFullscreenController.DEFAULT_REVERSE_AUTO_SWITCH));
         out.put(ReverseGearSwitching.KEY, ReverseGearSwitching.read(p));
         out.put(ReverseCameraController.PREF_BACKGROUND_VISIBLE,
                 ReverseCameraController.loadVisibility(p, ReverseCameraLayout.BACKGROUND_PANE_ID));
@@ -1384,6 +1389,8 @@ public final class CameraSettingsTransfer {
         keys.add(BlindSpotOverlayController.PREF_CORNER_RADIUS); keys.add(BlindSpotOverlayController.PREF_TRANSPARENCY_PERCENT);
         keys.add(CameraBufferQuality.PREF_QUALITY); keys.add(ParkingCameraSettings.PREF_ALLOW_DURING_REVERSE);
         keys.add("parking_camera_scale_sync"); keys.add(ReverseCameraController.PREF_ENABLED);
+        keys.add(ClusterFullscreenController.PREF_AUTO_ENABLED);
+        keys.add(ClusterFullscreenController.PREF_REVERSE_AUTO_SWITCH);
         keys.add(ReverseCameraController.PREF_BACKGROUND_VISIBLE); keys.add(ReverseCameraController.PREF_WIDGET_VISIBLE);
         keys.add(ReverseCameraController.PREF_CENTRAL_FRONT_INTEGRATED);
         keys.add(ReverseGuidanceSettings.PREF_REAR_DIRECTION_GUIDELINES);
@@ -1496,6 +1503,8 @@ public final class CameraSettingsTransfer {
                 || key.equals(BlindSpotOverlayController.PREF_REAR_HOLD_AFTER_SHORT_TURN)
                 || key.equals(BlindSpotOverlayController.PREF_FRONT_HOLD_AFTER_SHORT_TURN)
                 || key.equals(RearviewMirrorSettings.PREF_SUPPRESS_WHILE_PANORAMA)
+                || key.equals(ClusterFullscreenController.PREF_AUTO_ENABLED)
+                || key.equals(ClusterFullscreenController.PREF_REVERSE_AUTO_SWITCH)
                 || key.equals(RearviewMirrorSettings.PREF_FRONT_INTEGRATED)
                 || key.equals(RearviewMirrorSettings.PREF_SHOW_FRONT)
                 || key.startsWith("mirror_") && !isBorderKey(key)

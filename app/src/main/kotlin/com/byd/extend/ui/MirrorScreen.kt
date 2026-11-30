@@ -175,9 +175,9 @@ private fun FormScope.MirrorParameters(
         "在 BYD Extend 外持续显示摄像头悬浮窗。应用打开时隐藏悬浮窗。"),
         color = colors.text, fontSize = 13.sp) }
     row("mirror-gesture-hint") { Text(strings.text(
-        "Перетягніть, щоб перемістити. Утримуйте, щоб приховати до наступного відкриття застосунку. Натискання крізь камеру не проходять.",
-        "Drag to move. Touch and hold to hide until the next app opening. Taps do not pass through the camera.",
-        "拖动可移动，长按可隐藏，直到下次打开应用。点击不会穿透摄像头窗口。"),
+        "Перетягніть, щоб перемістити. Утримуйте 1 секунду, щоб приховати до наступного відкриття застосунку. Натискання крізь камеру не проходять.",
+        "Drag to move. Hold for 1 second to hide until the next app opening. Taps do not pass through the camera.",
+        "拖动可移动，长按 1 秒可隐藏，直到下次打开应用。点击不会穿透摄像头窗口。"),
         color = colors.muted, fontSize = 13.sp) }
     if (!state.overlayPermissionGranted) {
         row("mirror-overlay-permission") { ActionButton(strings.text("Дозволити показ поверх інших застосунків",

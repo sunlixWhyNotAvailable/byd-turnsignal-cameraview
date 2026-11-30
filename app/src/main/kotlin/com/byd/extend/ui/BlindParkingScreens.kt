@@ -66,7 +66,7 @@ internal fun BlindScreen(
                 row("profile-enabled") { SwitchLine(
                     if (state.selectedGroup == CameraGroup.Rear)
                         strings.resource(com.byd.extend.R.string.enable_rear_cameras)
-                    else strings.text("Включити передні камери", "Enable front cameras"),
+                    else strings.text("Увімкнути передні камери", "Enable front cameras"),
                     "", groupEnabled,
                     {
                         onAction(BydExtendUiAction.Toggle(ToggleTarget.Blind(

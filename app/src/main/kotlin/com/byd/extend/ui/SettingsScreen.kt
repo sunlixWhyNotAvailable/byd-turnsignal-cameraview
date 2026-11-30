@@ -56,8 +56,8 @@ internal fun SettingsScreen(
     val focus = LocalFocusManager.current
     var editUpdateHint by remember { mutableStateOf(false) }
     ScreenSurface(colors, scroll = false) {
-        PageTitle(strings.tabs[6], strings.text("Дозволи, параметри виводу камер та логи",
-            "Permissions, camera output settings, and logs"), colors)
+        PageTitle(strings.tabs[6], strings.text("Дозволи, вивід камер, логи та кнопки керма",
+            "Permissions, camera output, logs and steering wheel buttons"), colors)
         Row(Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             Column(Modifier.width(260.dp).fillMaxHeight().clip(RoundedCornerShape(12.dp))
                 .border(1.dp, colors.border, RoundedCornerShape(12.dp)).background(colors.panelAlt)
@@ -262,6 +262,12 @@ private fun FormScope.CameraOutputSettings(state: SettingsUiState, strings: UiSt
             },
             onCommitSession = { value, session -> onAction(BydExtendUiAction.CommitNumber(
                 NumberTarget.Output(OutputNumber.Transparency), value, session)) }) }
+        row("cluster-auto-fullscreen") { SwitchLine(strings.text(
+            "Автоматично вмикати повноекранний режим приборки для камер на приборці",
+            "Automatically enable cluster full-screen mode for cameras on the cluster"), "",
+            state.cameraOutput.clusterAutoFullscreen,
+            { onAction(BydExtendUiAction.Toggle(ToggleTarget.Simple(ToggleId.ClusterAutoFullscreen), it)) },
+            colors) }
     }
 
     FormSection(strings.resource(com.byd.extend.R.string.camera_channel_bindings), colors,
@@ -339,7 +345,7 @@ private fun FormScope.LogSettings(state: SettingsUiState, strings: UiStrings, co
                     ToggleTarget.Simple(ToggleId.RecordLogcat), it)) }, colors, compactSwitch = false)
         } }
         row("divider-3") { Divider(colors) }
-        row("compatibility") { SettingsActionRow(strings.text("Експорт конфігурації", "Export configuration", "导出配置"),
+        row("compatibility") { SettingsActionRow(strings.text("Експортувати конфігурацію", "Export configuration", "导出配置"),
             strings.resource(com.byd.extend.R.string.system_details_for_compatibility_checks),
             colors, verticalPadding = 8.dp) {
             Row(Modifier.width(586.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

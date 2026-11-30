@@ -26,7 +26,14 @@ final class ClusterFullscreenController {
     private static final int TARGET_FRONT_RIGHT = 1 << 3;
     private static final int TARGET_MIRROR = 1 << 4;
     private static final int TARGET_REVERSE = 1 << 5;
+    private static final int TARGET_DISTANCE = 1 << 6;
+    private static final int TARGET_REVERSE_SHOW = 1 << 7;
+    static final String PREF_AUTO_ENABLED = "cluster_auto_fullscreen_enabled";
+    static final boolean DEFAULT_AUTO_ENABLED = true;
+    static final String PREF_REVERSE_AUTO_SWITCH = "reverse_cluster_auto_switch_enabled";
+    static final boolean DEFAULT_REVERSE_AUTO_SWITCH = false;
     private static final long[] RETRY_DELAYS_MS = {1_000, 3_000, 10_000};
+    private static final long[] REVERSE_SHOW_RETRY_DELAYS_MS = {1_000, 3_000};
 
     private final Context context;
     private final SharedPreferences settings;
@@ -49,6 +56,9 @@ final class ClusterFullscreenController {
     private long generation, trackedSession = -1;
     private int trackedDisplay = -1, trackedTargetMask = -1, attempts;
     private boolean eligibleNow, inFlight, terminal;
+    // One reverse show lasts from the session-policy start edge until it is no longer eligible.
+    private boolean reverseShowActive, reverseShowPending;
+    private String lastDistanceError = "";
     private CancellationSignal inFlightCancellation;
     private Runnable pendingRetry;
     private final DisplayManager.DisplayListener displayListener =
@@ -72,9 +82,10 @@ final class ClusterFullscreenController {
 
     synchronized void acceptEvent(String line) {
         if (line == null || stopped) return;
+        String kind = "";
         try {
             JSONObject event = new JSONObject(line);
-            String kind = event.optString("kind");
+            kind = event.optString("kind");
             if ("shell_power_state".equals(kind)) {
                 awakeSessionId = event.optLong("awake_session_id", -1);
                 interactive = event.optBoolean("interactive", false);
@@ -116,10 +127,26 @@ final class ClusterFullscreenController {
                 vehiclePowerSourceEpoch = sourceEpoch;
                 vehiclePowerRevision = revision;
                 evaluate("vehicle_power_state");
+            } else if ("reverse_camera_decision".equals(kind)) {
+                Object startedValue = event.opt("started");
+                Object eligibleValue = event.opt("eligible");
+                if (!(startedValue instanceof Boolean) || !(eligibleValue instanceof Boolean)) {
+                    throw new IllegalArgumentException("reverse decision fields missing");
+                }
+                // A disabled reverse runtime repeats started=true; latch it to one show.
+                if ((Boolean) startedValue && !reverseShowActive) {
+                    reverseShowActive = true;
+                    reverseShowPending = true;
+                    evaluate("reverse_show_started");
+                } else if (!(Boolean) eligibleValue && reverseShowActive) {
+                    reverseShowActive = false;
+                    reverseShowPending = false;
+                    evaluate("reverse_show_ended");
+                }
             }
         } catch (Throwable error) {
-            emit("cluster_fullscreen_error", "stage", "parse_power_state",
-                    "error", summary(error));
+            emit("cluster_fullscreen_error", "stage", "parse_event",
+                    "event", kind, "error", summary(error));
         }
     }
 
@@ -170,13 +197,17 @@ final class ClusterFullscreenController {
         long succeeded = settings.getLong(PREF_SUCCEEDED_SESSION, -1);
         long succeededBoot = settings.getLong(PREF_SUCCEEDED_BOOT, Long.MIN_VALUE);
         int succeededDisplay = settings.getInt(PREF_SUCCEEDED_DISPLAY, -1);
-        int targetMask = clusterTargetMask(
+        boolean globalOn = settings.getBoolean(PREF_AUTO_ENABLED, DEFAULT_AUTO_ENABLED);
+        boolean reverseVisibleCluster = reverseEnabled
+                && ReverseCameraController.hasVisibleTarget(settings, CameraDisplayTarget.CLUSTER);
+        boolean showRequested = reverseShowPending && reverseVisibleCluster
+                && settings.getBoolean(PREF_REVERSE_AUTO_SWITCH, DEFAULT_REVERSE_AUTO_SWITCH);
+        int baseMask = clusterTargetMask(
                         rearEnabled, rearLeftTarget, rearRightTarget,
                         frontEnabled, frontLeftTarget, frontRightTarget,
                         mirror.enabled, mirror.target,
-                        reverseEnabled,
-                        ReverseCameraController.loadRawLayout(settings)
-                                .containsTarget(CameraDisplayTarget.CLUSTER));
+                        distanceOnCluster(), reverseVisibleCluster);
+        int targetMask = (globalOn ? baseMask : 0) | (showRequested ? TARGET_REVERSE_SHOW : 0);
         boolean eligible = targetMask != 0;
         boolean ready = eligible && displayReady && interactive && awakeSessionId >= 0
                 && !(vehiclePowerKnown && vehiclePowerOff);
@@ -192,9 +223,10 @@ final class ClusterFullscreenController {
             trackedTargetMask = targetMask;
             eligibleNow = ready;
         }
-        boolean needsCommand = shouldAttempt(ready, displayReady, awakeSessionId, succeeded,
-                bootId, succeededBoot, displayId, succeededDisplay);
-        String gate = !eligible ? "no_enabled_cluster_target"
+        // A reverse show requests once per show, even after this session already succeeded.
+        boolean needsCommand = showRequested ? ready : shouldAttempt(ready, displayReady,
+                awakeSessionId, succeeded, bootId, succeededBoot, displayId, succeededDisplay);
+        String gate = !eligible ? (globalOn ? "no_enabled_cluster_target" : "disabled_by_setting")
                 : !displayReady ? "waiting_for_cluster_display"
                 : vehiclePowerKnown && vehiclePowerOff ? "vehicle_power_off"
                 : awakeSessionId < 0 ? "waiting_for_power_state"
@@ -211,11 +243,13 @@ final class ClusterFullscreenController {
                     "display_state", displayState, "vehicle_power_known", vehiclePowerKnown,
                     "vehicle_power_off", vehiclePowerOff,
                     "consecutive_failed_power_reads", consecutiveFailedPowerReads,
-                    "mirror_hidden", mirror.manualHidden);
+                    "mirror_hidden", mirror.manualHidden,
+                    "global_enabled", globalOn, "reverse_show", showRequested);
         }
         if (!needsCommand || inFlight || pendingRetry != null || terminal) {
             return;
         }
+        boolean forShow = showRequested;
         long session = awakeSessionId;
         long attemptGeneration = generation;
         inFlight = true;
@@ -228,14 +262,33 @@ final class ClusterFullscreenController {
                 "boot_id", bootId, "display_id", displayId,
                 "display_state", displayState, "shell_interactive", interactive,
                 "mirror_hidden", mirror.manualHidden,
+                "global_enabled", globalOn, "reverse_show", forShow,
                 "protocol", ClusterFullscreenProtocol.protocolForTest(),
                 "operation", ClusterFullscreenProtocol.operationForTest());
         worker.execute(() -> {
             ClusterFullscreenProtocol.Result result = ClusterFullscreenProtocol.dispatch(
                     context, () -> isCurrentAttempt(attemptGeneration), cancellation);
             long completedAt = SystemClock.uptimeMillis();
-            handler.post(() -> finishAttempt(attemptGeneration, session, displayId, attempt, completedAt, result));
+            handler.post(() -> finishAttempt(attemptGeneration, session, displayId, attempt,
+                    completedAt, forShow, result));
         });
+    }
+
+    private boolean distanceOnCluster() {
+        try {
+            DistanceWidgetSettings distance = DistanceWidgetStore.read(settings);
+            lastDistanceError = "";
+            // The widget's visibility button only hides it; it can be shown again in the same show.
+            return distance.getEnabled() && distance.getTarget() == DistanceTarget.Cluster;
+        } catch (Exception error) { // Kotlin decode can surface a checked JSONException.
+            String text = summary(error);
+            if (!text.equals(lastDistanceError)) {
+                lastDistanceError = text;
+                emit("cluster_fullscreen_error", "stage", "read_distance_settings",
+                        "error", text);
+            }
+            return false;
+        }
     }
 
     private synchronized boolean isCurrentAttempt(long expectedGeneration) {
@@ -244,12 +297,11 @@ final class ClusterFullscreenController {
     }
 
     private synchronized void finishAttempt(long expectedGeneration, long session, int displayId,
-            int attempt, long completedAt, ClusterFullscreenProtocol.Result result) {
+            int attempt, long completedAt, boolean forShow, ClusterFullscreenProtocol.Result result) {
         inFlight = false;
         inFlightCancellation = null;
         boolean current = isCurrentAttempt(expectedGeneration);
-        long retryDelay = current && result.retryable && attempt <= RETRY_DELAYS_MS.length
-                ? RETRY_DELAYS_MS[attempt - 1] : -1;
+        long retryDelay = current && result.retryable ? retryDelay(attempt, forShow) : -1;
         emit("cluster_fullscreen", "state", result.state(), "awake_session_id", session,
                 "boot_id", bootId, "display_id", displayId, "attempt", attempt,
                 "error", result.error, "stale", !current,
@@ -272,7 +324,14 @@ final class ClusterFullscreenController {
             };
             handler.postDelayed(pendingRetry, Math.max(0, completedAt + retryDelay - SystemClock.uptimeMillis()));
         } else terminal = true;
+        // No second request within the same show after success or exhausted show retries.
+        if (forShow && pendingRetry == null) reverseShowPending = false;
         evaluate("attempt_finished");
+    }
+
+    static long retryDelay(int attempt, boolean reverseShow) {
+        long[] delays = reverseShow ? REVERSE_SHOW_RETRY_DELAYS_MS : RETRY_DELAYS_MS;
+        return attempt >= 1 && attempt <= delays.length ? delays[attempt - 1] : -1;
     }
 
     private void cancelRetry() {
@@ -296,7 +355,7 @@ final class ClusterFullscreenController {
             boolean rearEnabled, int rearLeftTarget, int rearRightTarget,
             boolean frontEnabled, int frontLeftTarget, int frontRightTarget,
             boolean mirrorEnabled, int mirrorTarget,
-            boolean reverseEnabled, boolean reverseClusterTarget) {
+            boolean distanceCluster, boolean reverseVisibleCluster) {
         int mask = 0;
         if (rearEnabled && rearLeftTarget == CameraDisplayTarget.CLUSTER)
             mask |= TARGET_REAR_LEFT;
@@ -307,7 +366,8 @@ final class ClusterFullscreenController {
         if (frontEnabled && frontRightTarget == CameraDisplayTarget.CLUSTER)
             mask |= TARGET_FRONT_RIGHT;
         if (mirrorEnabled && mirrorTarget == CameraDisplayTarget.CLUSTER) mask |= TARGET_MIRROR;
-        if (reverseEnabled && reverseClusterTarget) mask |= TARGET_REVERSE;
+        if (distanceCluster) mask |= TARGET_DISTANCE;
+        if (reverseVisibleCluster) mask |= TARGET_REVERSE;
         return mask;
     }
 

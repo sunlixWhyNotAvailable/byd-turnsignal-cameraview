@@ -1564,6 +1564,17 @@ final class ReverseCameraController {
         return CameraFactoryDefaults.reverseDestination(paneId, target);
     }
 
+    /** True when a composition element the user left visible is placed on {@code target}. */
+    static boolean hasVisibleTarget(SharedPreferences settings, int target) {
+        ReverseCameraLayout layout = loadRawLayout(settings);
+        for (int paneId : compositionPaneIds()) {
+            boolean visible = paneId == ReverseCameraLayout.WIDGET_PANE_ID
+                    ? loadWidgetVisible(settings) : loadVisibility(settings, paneId);
+            if (visible && layout.targetFor(paneId) == target) return true;
+        }
+        return false;
+    }
+
     private static int[] compositionPaneIds() {
         return new int[]{ReverseCameraLayout.BACKGROUND_PANE_ID,
                 ReverseCameraLayout.WIDGET_PANE_ID,

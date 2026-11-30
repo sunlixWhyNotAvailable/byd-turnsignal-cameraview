@@ -448,9 +448,9 @@ private fun SignalsScreen(
                 val avasColumns = if (maxWidth >= 600.dp) 2 else 1
                 when (state.category) {
                     SignalsCategory.TurnSignals -> Column(Modifier.fillMaxSize()
-                        .verticalScroll(LocalPrimaryScroll.current)) { Section(strings.text("Захист поворотника", "Turn-signal guard",
-                        "转向灯保护"), colors) {
-                    SwitchLine(strings.text("Захист поворотника", "Turn-signal guard", "转向灯保护"), "",
+                        .verticalScroll(LocalPrimaryScroll.current)) { Section(strings.text("Поворотники", "Turn signals",
+                        "转向灯"), colors) {
+                    SwitchLine(strings.text("Поворотники", "Turn signals", "转向灯"), "",
                         state.guard.enabled,
                         { onAction(BydExtendUiAction.Toggle(ToggleTarget.Simple(ToggleId.Guard), it)) }, colors,
                         pending = state.guard.operation.pending, enabled = state.guard.operation.enabled,
@@ -1097,7 +1097,7 @@ private fun AppDialog(
                     onAction(BydExtendUiAction.Run(CommandId.DismissDialog))
                 }
                 if (state.kind != DialogKind.Background) ActionButton(
-                    if (state.kind == DialogKind.Shutdown) strings.text("Зупинити", "Stop")
+                    if (state.kind == DialogKind.Shutdown) strings.text("Стоп", "Stop")
                     else strings.text("Готово", "Done"),
                     colors,
                     Modifier.width(138.dp),

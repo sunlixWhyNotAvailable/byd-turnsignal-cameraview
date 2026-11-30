@@ -105,7 +105,7 @@
     <string name="min">"мин"</string>
     <string name="refresh_now">"Обновить сейчас"</string>
     <string name="independent_parameters_placement_and_calibration">"Отдельные параметры, расположение и калибровка"</string>
-    <string name="enable_rear_cameras">"Включить камеры"</string>
+    <string name="enable_rear_cameras">"Включить задние камеры"</string>
     <string name="enable_front_cameras">"Включить передние камеры"</string>
     <string name="minimum_speed">"Минимальная скорость"</string>
     <string name="opposite_camera_on_sharp_turns">"Противоположная камера\nпри резком повороте"</string>
@@ -145,7 +145,10 @@
     <string name="rotation">"Поворот"</string>
     <string name="reset_output">"Сбросить вывод"</string>
     <string name="element">"Элемент"</string>
-    <string name="enhanced_reverse_view">"Улучшенный задний вид"</string>
+    <string name="enhanced_reverse_view">"Включить задний вид"</string>
+    <string name="cluster_auto_fullscreen">"Автоматически включать полноэкранный режим приборки для камер на приборке"</string>
+    <string name="reverse_auto_cluster_switch">"Автоматически переключать приборку"</string>
+    <string name="reverse_auto_cluster_switch_hint">"Только для камер на приборке"</string>
     <string name="switch_cameras_by_gear">"Переключать по передаче"</string>
     <string name="do_not_show_while_panorama_is_open">Не показывать при открытой панораме</string>
     <string name="tablet_only">"Только для планшета"</string>
@@ -168,7 +171,7 @@
     <string name="stop">"Стоп"</string>
     <string name="preview">"Предпросмотр"</string>
     <string name="select_a_camera_mode">"Выберите режим камеры"</string>
-    <string name="permissions_camera_output_settings_and_logs">"Права, параметры вывода камер и логи"</string>
+    <string name="permissions_camera_output_settings_and_logs">"Права, вывод камер, логи и кнопки руля"</string>
     <string name="categories">"КАТЕГОРИИ"</string>
     <string name="adb_permissions">"Права ADB"</string>
     <string name="adb_permissions_hint">"Самопроверка автоматически выдаёт права захвата навигации, когда ADB авторизован"</string>
@@ -189,7 +192,7 @@
     <string name="share_logs">"поделиться логами"</string>
     <string name="clear_logs">"Очистить логи"</string>
     <string name="compatibility_package">"Экспорт конфигурации"</string>
-    <string name="system_details_for_compatibility_checks">"Данные системы и доступные APK/библиотеки штатного Sentry для проверки совместимости. Полный пакет передавайте приватно; проверяйте диагностику перед публикацией."</string>
+    <string name="system_details_for_compatibility_checks">"Данные системы для проверки совместимости"</string>
     <string name="share_compatibility_package">"поделиться пакетом совместимости"</string>
     <string name="camera_presets">"Пресеты камер"</string>
     <string name="export_and_load_camera_settings">"Экспорт и загрузка настроек камер"</string>

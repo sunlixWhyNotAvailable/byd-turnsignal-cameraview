@@ -51,10 +51,16 @@ internal fun ReverseScreen(
     val gearSwitchEnabled = state.hasAnyFrontIntegration()
     val sourceIndex = reverseSourceIndex(selected, state.selectedSource)
     val profileControls: @Composable FormScope.() -> FormScope = {
+        row("profile-enabled") { SwitchLine(strings.text("Увімкнути задній вид", "Enable reverse view"), "", state.enabled,
+            { onAction(BydExtendUiAction.Toggle(ToggleTarget.Simple(ToggleId.ReverseEnabled), it)) }, colors) }
         row("profile-element") { ChoiceField(strings.text("Елемент", "Element"), strings.reverseElements, selected.ordinal,
             { onAction(BydExtendUiAction.Select(SelectionTarget.Simple(SelectionId.ReverseElement), it)) }, colors) }
-        row("profile-enabled") { SwitchLine(strings.text("Покращений задній вид", "Enhanced reverse view"), "", state.enabled,
-            { onAction(BydExtendUiAction.Toggle(ToggleTarget.Simple(ToggleId.ReverseEnabled), it)) }, colors) }
+        row("profile-cluster-auto-switch") { SwitchLine(
+            strings.text("Автоматично перемикати приборку", "Switch cluster automatically"),
+            strings.text("Тільки для камер на приборці", "Only for cameras on the cluster"),
+            state.clusterAutoSwitch,
+            { onAction(BydExtendUiAction.Toggle(ToggleTarget.Simple(ToggleId.ReverseClusterAutoSwitch), it)) },
+            colors) }
         if (cameraElement) {
             row("profile-front-integration") { SwitchLine(
                 if (selected == ReverseElement.Rear) strings.text("Інтеграція передньої камери", "Integrate front camera")
