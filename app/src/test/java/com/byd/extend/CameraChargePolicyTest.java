@@ -8,7 +8,7 @@ import java.nio.file.Files;
 import static org.junit.Assert.*;
 
 public class CameraChargePolicyTest {
-    @Test public void unavailableIsNotZeroAndWarnsOnlyWhenMonitoringWithoutALowLatch()
+    @Test public void unavailableIsNotZeroAndWarnsIndependentlyOfALowLatch()
             throws Exception {
         CameraChargePolicy policy = newPolicy();
         policy.setMonitoring(true);
@@ -27,7 +27,7 @@ public class CameraChargePolicyTest {
         CameraChargePolicy.State validLowSoc = policy.updateSoc(0);
         assertTrue(validLowSoc.isBlocked());
         assertEquals(CameraChargePolicy.CAUSE_SOC, validLowSoc.lowCauses());
-        assertFalse(validLowSoc.shouldWarnUnavailable());
+        assertTrue(validLowSoc.shouldWarnUnavailable());
     }
 
     @Test public void lowUnknownSafeClearsOnlyItsOwnCauseAndLatchSurvivesPolicyReopen()
@@ -46,7 +46,7 @@ public class CameraChargePolicyTest {
         CameraChargePolicy.State unknown = reopened.markUnavailable(
                 CameraChargePolicy.MISSING_SOC | CameraChargePolicy.MISSING_VOLTAGE);
         assertTrue(unknown.isBlocked());
-        assertFalse(unknown.shouldWarnUnavailable());
+        assertTrue(unknown.shouldWarnUnavailable());
         assertEquals(CameraChargePolicy.CAUSE_SOC | CameraChargePolicy.CAUSE_VOLTAGE,
                 unknown.lowCauses());
 
@@ -107,6 +107,68 @@ public class CameraChargePolicyTest {
     private static CameraChargePolicy newPolicy() throws Exception {
         return new CameraChargePolicy(
                 Files.createTempDirectory("camera-charge-state-").toFile(), 20, 124);
+    }
+
+    @Test public void actualRestoreAndWriteFailuresRetainTheirCausesThroughRecovery() throws Exception {
+        File root = Files.createTempDirectory("charge-diagnostic-").toFile();
+        Files.write(new File(root, "camera-charge.json").toPath(),
+                "not-json".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        java.util.List<String> operations = new java.util.ArrayList<>();
+        java.util.List<java.io.IOException> failures = new java.util.ArrayList<>();
+        CameraChargePolicy policy = new CameraChargePolicy(root, 20, 124, (operation, failure) -> {
+            operations.add(operation);
+            failures.add(failure);
+        });
+        assertEquals("latch_restore", operations.get(0));
+        assertSame(policy.restoreFailure(), failures.get(0));
+        assertTrue(policy.restoreFailure().getCause() instanceof org.json.JSONException);
+        assertFalse(policy.snapshot().isLatchPersistenceHealthy());
+        assertEquals(3, policy.restoredLowCauses());
+
+        // A real directory at the temporary-file path prevents FileOutputStream from opening it.
+        File temp = new File(root, "camera-charge.json.tmp");
+        Files.createDirectory(temp.toPath());
+        policy.updateSoc(54);
+        assertEquals("latch_write", operations.get(1));
+        assertSame(policy.writeFailure(), failures.get(1));
+        assertNotNull(policy.writeFailure().getMessage());
+        assertTrue(policy.snapshot().isBlocked());
+        assertFalse(policy.snapshot().isLatchPersistenceHealthy());
+
+        Files.delete(temp.toPath());
+        policy.updateVoltage(13.7f, "get", 1_000);
+        assertFalse(policy.updateVoltage(13.7f, "get", 6_000).isBlocked());
+        assertEquals("latch_write", operations.get(2));
+        assertNull(failures.get(2));
+        assertNull(policy.writeFailure());
+        assertSame(failures.get(0), policy.restoreFailure());
+        assertTrue(policy.snapshot().isLatchPersistenceHealthy());
+        assertFalse(new CameraChargePolicy(root, 20, 124).snapshot().isBlocked());
+    }
+
+    @Test public void freshCheckReloadsLatchAndWaitsForVoltageRecoveryAfterMonitoringStops() throws Exception {
+        File root = Files.createTempDirectory("camera-check-charge-").toFile();
+        CameraChargePolicy previous = new CameraChargePolicy(root, 20, 124);
+        previous.setMonitoring(true);
+        previous.updateSoc(54, "get", 0);
+        previous.updateVoltage(12.3f, "get", 0);
+        previous.setMonitoring(false);
+        assertTrue(previous.snapshot().isBlocked());
+        assertFalse(previous.snapshot().isVoltageRecoveryPending());
+
+        CameraChargePolicy reopened = new CameraChargePolicy(root, 20, 124);
+        reopened.setMonitoring(true);
+        reopened.updateSoc(54, "get", 1_000);
+        assertTrue(reopened.snapshot().isBlocked());
+        assertFalse(reopened.snapshot().isVoltageRecoveryPending());
+        assertTrue(reopened.updateVoltage(13.7f, "get", 1_000).isVoltageRecoveryPending());
+        assertTrue(reopened.updateVoltage(13.7f, "get", 5_999).isBlocked());
+        assertFalse(reopened.updateVoltage(13.7f, "get", 6_000).isBlocked());
+        assertFalse(reopened.snapshot().isVoltageRecoveryPending());
+
+        reopened.updateSoc(10, "get", 7_000);
+        reopened.updateVoltage(12.3f, "get", 7_000);
+        assertFalse(reopened.updateVoltage(13.7f, "get", 8_000).isVoltageRecoveryPending());
     }
 
     @Test public void voltageRecoveryRequiresUnbrokenFreshWindowAndDoesNotClearSoc() throws Exception {

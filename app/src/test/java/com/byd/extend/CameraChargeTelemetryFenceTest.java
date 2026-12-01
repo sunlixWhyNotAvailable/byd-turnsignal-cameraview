@@ -43,4 +43,15 @@ public class CameraChargeTelemetryFenceTest {
         assertTrue(diagnostic.contains("Suppressed: java.io.IOException: subscription close failed"));
         assertTrue(diagnostic.contains("CameraChargeTelemetryFenceTest"));
     }
+
+    @Test public void nonFiniteTelemetryRemainsRepresentableInTheJsonJournal() throws Exception {
+        for (Float value : new Float[]{null, Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, 13.7f}) {
+            org.json.JSONObject event = new org.json.JSONObject()
+                    .put("value", CameraChargeTelemetry.diagnosticFloat(value));
+            org.json.JSONObject parsed = new org.json.JSONObject(event.toString());
+            if (value == null) assertEquals("unknown", parsed.getString("value"));
+            else if (!Float.isFinite(value)) assertEquals(value.toString(), parsed.getString("value"));
+            else assertEquals(value, parsed.getDouble("value"), 0.0001);
+        }
+    }
 }

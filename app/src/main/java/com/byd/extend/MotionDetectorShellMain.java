@@ -452,8 +452,11 @@ public final class MotionDetectorShellMain {
         final MotionCheckupFrames frames = new MotionCheckupFrames();
         final IBinder.DeathRecipient death;
         final Runnable timeout;
+        final Runnable chargeRefresh = () -> readManualCheckCharge(this);
+        CameraChargeTelemetry.Owner chargeOwner;
         volatile boolean cancelled;
         boolean ownsSession, ownsReader, ownsRecording, ownsNative, finishing, completing, firstInferenceLogged;
+        boolean ownsChargeTelemetry, chargeReady;
         boolean waitingForReaderDetach, waitingForRecordingDetach, waitingForNativeDelete;
         boolean waitingForSessionTeardown;
         String previousState;
@@ -1230,7 +1233,7 @@ public final class MotionDetectorShellMain {
         try {
             if (cameraChargeOwner == null)
                 cameraChargeOwner = new CameraChargeTelemetry.Owner(
-                        systemContext, control, hostOperations, this::onChargeStateChanged);
+                        systemContext, control, hostOperations, this::onChargeStateChanged, this::logChargeEvent);
             chargeStartupPending = true;
             chargeStartupGeneration = generation;
             cameraChargeOwner.start(next,
@@ -1241,7 +1244,8 @@ public final class MotionDetectorShellMain {
             cameraChargeState = new CameraChargePolicy.State(null, null,
                     CameraChargePolicy.MISSING_SOC | CameraChargePolicy.MISSING_VOLTAGE,
                     CameraChargePolicy.CAUSE_SOC | CameraChargePolicy.CAUSE_VOLTAGE, true, false);
-            logEvent("camera_charge_owner_failed", sessionId, "error", summary(failure));
+            logEvent("camera_charge_owner_failed", sessionId, "operation", "start",
+                    "failure", CameraChargeTelemetry.fullDiagnostic(failure));
             return false;
         }
     }
@@ -1258,7 +1262,7 @@ public final class MotionDetectorShellMain {
                     CameraChargePolicy.MISSING_SOC | CameraChargePolicy.MISSING_VOLTAGE,
                     CameraChargePolicy.CAUSE_SOC | CameraChargePolicy.CAUSE_VOLTAGE, true, false);
             logEvent("camera_charge_owner_failed", id, "operation", "initial_read",
-                    "error", summary(cause));
+                    "failure", CameraChargeTelemetry.fullDiagnostic(cause));
         } else cameraChargeState = fresh;
         chargeHandlingEnabled = true;
         continueConfiguredStart(id);
@@ -1521,6 +1525,12 @@ public final class MotionDetectorShellMain {
         CameraChargePolicy.State previous = cameraChargeState;
         cameraChargeState = next;
         sendViewingChargeState(next);
+        ManualCheck check = manualCheck;
+        if (check != null && check.chargeReady && checkLive(check) && next.isBlocked()) {
+            logChargeTransition(check.id, next, "manual_check_blocked");
+            completeCheck(check, MotionCheckupClient.NOT_CHECKED, "charge_blocked",
+                    "Shared camera charge protection is active", true);
+        }
         String id = sessionId;
         if (id != null) sendChargeState(id, next);
         if (!chargeHandlingEnabled || !next.isMonitoring() || !sameSession(id)
@@ -1593,7 +1603,15 @@ public final class MotionDetectorShellMain {
                 "voltage_origin", snapshot.voltageOrigin(),
                 "voltage_age_ms", chargeSampleAge(snapshot.voltageSampleElapsedMs(), now),
                 "low_causes", snapshot.lowCauses(),
+                "monitoring", snapshot.isMonitoring(),
+                "latch_persistence_healthy", snapshot.isLatchPersistenceHealthy(),
+                "voltage_recovery_pending", snapshot.isVoltageRecoveryPending(),
                 "missing_metrics", snapshot.missingMetrics());
+    }
+
+    private void logChargeEvent(String kind, Object[] fields) {
+        ManualCheck check = manualCheck;
+        logEvent(kind, sessionId != null ? sessionId : check == null ? null : check.id, fields);
     }
 
     private static String chargeSampleAge(long sampledAtElapsedMs, long nowElapsedMs) {
@@ -1666,19 +1684,78 @@ public final class MotionDetectorShellMain {
                 completeCheck(check, MotionCheckupClient.ERROR, "cleanup_pending", lastError, false);
                 return;
             }
-            if (eligible || attached || recorder != null || warning || warningClosing || warningWindowPending
-                    || workerBinding || teardownPending || shuttingDown || sessionRuntime.arming() || sessionRuntime.armed()
-                    || sessionId != null && !prepared && !"error".equals(state)
-                        && (config == null || config.motionEnabled() || !workerBound)) {
+            if (manualCheckResourcesBusy()) {
                 completeCheck(check, MotionCheckupClient.NOT_CHECKED, "busy",
                         "Active or preparing Motion resources are left unchanged; try after they finish", true);
                 return;
             }
-            if (cameraChargeState.isBlocked()) {
-                completeCheck(check, MotionCheckupClient.NOT_CHECKED, "charge_blocked",
-                        "Shared camera charge protection is active", true);
+            readManualCheckCharge(check);
+        } catch (Throwable error) {
+            completeCheck(check, MotionCheckupClient.ERROR, "check_failed", summary(error), true);
+        }
+    }
+
+    private boolean manualCheckResourcesBusy() {
+        return eligible || attached || recorder != null || warning || warningClosing || warningWindowPending
+                || workerBinding || teardownPending || shuttingDown || sessionRuntime.arming() || sessionRuntime.armed()
+                || sessionId != null && !prepared && !"error".equals(state) && !"charge_blocked".equals(state)
+                    && (config == null || config.motionEnabled() || !workerBound);
+    }
+
+    private void readManualCheckCharge(ManualCheck check) {
+        if (!checkLive(check)) return;
+        try {
+            if (check.chargeOwner == null) {
+                if (cameraChargeOwner == null)
+                    cameraChargeOwner = new CameraChargeTelemetry.Owner(
+                            systemContext, control, hostOperations, this::onChargeStateChanged, this::logChargeEvent);
+                check.chargeOwner = cameraChargeOwner;
+                if (!check.chargeOwner.isMonitoring()) {
+                    check.ownsChargeTelemetry = true;
+                    check.chargeOwner.startForCheck(check.recordingConfig,
+                            (fresh, failure) -> onManualCheckCharge(check, fresh, failure));
+                    return;
+                }
+            }
+            check.chargeOwner.readNow((fresh, failure) -> onManualCheckCharge(check, fresh, failure));
+        } catch (Throwable failure) {
+            onManualCheckCharge(check, null, failure);
+        }
+    }
+
+    private void onManualCheckCharge(ManualCheck check, CameraChargePolicy.State fresh, Throwable failure) {
+        if (!checkLive(check)) return;
+        if (failure != null || fresh == null || !fresh.isMonitoring()) {
+            Throwable cause = failure == null
+                    ? new IllegalStateException("Manual check charge read returned no active state") : failure;
+            logEvent("motion_checkup_charge_error", check.id,
+                    "failure", CameraChargeTelemetry.fullDiagnostic(cause));
+            completeCheck(check, MotionCheckupClient.ERROR, "check_failed", summary(cause), true);
+            return;
+        }
+        if (fresh.isBlocked()) {
+            logChargeTransition(check.id, fresh, fresh.isVoltageRecoveryPending()
+                    ? "manual_check_recovering" : "manual_check_blocked");
+            if (fresh.isVoltageRecoveryPending()) {
+                control.removeCallbacks(check.chargeRefresh);
+                control.postDelayed(check.chargeRefresh, CameraChargeTelemetry.Owner.POLL_INTERVAL_MS);
+            } else completeCheck(check, MotionCheckupClient.NOT_CHECKED, "charge_blocked",
+                    "Shared camera charge protection is active", true);
+            return;
+        }
+        continueCheckAfterCharge(check);
+    }
+
+    private void continueCheckAfterCharge(ManualCheck check) {
+        if (!checkLive(check)) return;
+        try {
+            // Charge recovery can resume the existing automation while its fresh read completes.
+            if (manualCheckResourcesBusy()) {
+                completeCheck(check, MotionCheckupClient.NOT_CHECKED, "busy",
+                        "Active or preparing Motion resources are left unchanged; try after they finish", true);
                 return;
             }
+            check.chargeReady = true;
             if (sessionId != null) {
                 if (prepared) startCheckFrames(check);
                 else {
@@ -1790,6 +1867,7 @@ public final class MotionDetectorShellMain {
         check.completionReason = reason;
         check.completionDetail = detail;
         control.removeCallbacks(check.timeout);
+        control.removeCallbacks(check.chargeRefresh);
         try { check.owner.unlinkToDeath(check.death, 0); } catch (java.util.NoSuchElementException ignored) { }
         if (!release) {
             finishManualCheck(check);
@@ -1878,6 +1956,11 @@ public final class MotionDetectorShellMain {
 
     private void finishManualCheck(ManualCheck check) {
         if (manualCheck != check) return;
+        control.removeCallbacks(check.chargeRefresh);
+        if (check.ownsChargeTelemetry && check.chargeOwner != null) {
+            check.chargeOwner.close();
+            check.ownsChargeTelemetry = false;
+        }
         synchronized (binder) { manualCheck = null; }
         if (!teardownPending) holdCpu(false);
         checkResult(check, check.completionStatus, check.completionReason,

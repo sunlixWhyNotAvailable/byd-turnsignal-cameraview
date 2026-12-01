@@ -119,12 +119,7 @@ internal fun CameraChargeSettingsSection(
             identity = "camera-charge-voltage", enabled = enabled,
         )
         Text(strings.motionText(R.string.cameras_battery_shared), color = colors.muted, fontSize = 13.sp)
-        if (state.isBlocked()) {
-            Text(strings.motionText(R.string.cameras_charge_paused), color = colors.yellow, fontSize = 13.sp)
-        } else if (state.shouldWarnUnavailable()) {
-            Text(chargeUnavailableText(strings, state),
-                color = colors.yellow, fontSize = 13.sp)
-        }
+        CameraChargeStatus(colors, strings, state)
     }
 }
 
@@ -552,10 +547,8 @@ internal fun FormScope.CameraViewingScreen(
         if (state.revocationPending) row("revoke-pending") {
             Text(strings.motionText(R.string.cameras_revoke_pending), color = colors.yellow, fontSize = 13.sp)
         }
-        if (blocked) row("charge-blocked") {
-            Text(strings.motionText(R.string.cameras_charge_paused), color = colors.yellow, fontSize = 13.sp)
-        } else if (chargeState.shouldWarnUnavailable()) row("charge-unavailable") {
-            Text(chargeUnavailableText(strings, chargeState), color = colors.yellow, fontSize = 13.sp)
+        if (chargeState.isMonitoring() || blocked) row("charge-state") {
+            CameraChargeStatus(colors, strings, chargeState)
         }
         row("session-hint") {
             Text(strings.motionText(R.string.cameras_session_hint), color = colors.muted, fontSize = 13.sp)
@@ -565,6 +558,36 @@ internal fun FormScope.CameraViewingScreen(
 
     if (state.config.enabled && showQr) state.viewerUrl?.let { url -> CameraViewerQrDialog(url, colors, strings) { showQr = false } }
     return this
+}
+
+@Composable
+private fun CameraChargeStatus(colors: UiPalette, strings: UiStrings, state: CameraChargePolicy.State) {
+    if (!state.isMonitoring() && !state.isBlocked()) return
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        val soc = state.socPercent()?.let { "$it%" } ?: "—"
+        val voltage = state.voltageVolts()?.let {
+            String.format(Locale.US, "%.1f %s", it, strings.motionText(R.string.cameras_volts))
+        } ?: "—"
+        Text(strings.motionText(R.string.cameras_charge_readings,
+            soc, strings.motionText(R.string.cameras_low_voltage), voltage),
+            color = colors.muted, fontSize = 13.sp)
+        if (state.isBlocked()) {
+            val causes = buildList {
+                if (state.lowCauses() and CameraChargePolicy.CAUSE_SOC != 0) add("SOC")
+                if (state.lowCauses() and CameraChargePolicy.CAUSE_VOLTAGE != 0)
+                    add(strings.motionText(R.string.cameras_low_voltage))
+            }.joinToString(" / ")
+            Text(strings.motionText(R.string.cameras_charge_paused, causes),
+                color = colors.yellow, fontSize = 13.sp)
+        }
+        if (!state.isLatchPersistenceHealthy()) {
+            Text(strings.motionText(R.string.cameras_charge_state_error),
+                color = colors.yellow, fontSize = 13.sp)
+        }
+        if (state.shouldWarnUnavailable()) {
+            Text(chargeUnavailableText(strings, state), color = colors.yellow, fontSize = 13.sp)
+        }
+    }
 }
 
 private fun chargeUnavailableText(strings: UiStrings, state: CameraChargePolicy.State): String {

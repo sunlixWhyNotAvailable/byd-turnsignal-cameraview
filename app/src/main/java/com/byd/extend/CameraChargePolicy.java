@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.util.function.BiConsumer;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -21,6 +22,7 @@ public final class CameraChargePolicy {
 
     private final File root;
     private final File latchFile;
+    private final BiConsumer<String, IOException> persistenceEvents;
     private int socThresholdPercent;
     private int voltageThresholdTenths;
     private Integer socPercent;
@@ -32,24 +34,39 @@ public final class CameraChargePolicy {
     private int lowCauses;
     private boolean monitoring;
     private boolean latchPersistenceHealthy = true;
+    private final int restoredLowCauses;
+    private final IOException restoreFailure;
+    private IOException writeFailure;
     private long voltageRecoverySince = -1L;
     private long voltageRecoveryLastSample = -1L;
 
     public CameraChargePolicy(File root, int socThresholdPercent, int voltageThresholdTenths)
             throws IOException {
+        this(root, socThresholdPercent, voltageThresholdTenths, null);
+    }
+
+    CameraChargePolicy(File root, int socThresholdPercent, int voltageThresholdTenths,
+            BiConsumer<String, IOException> persistenceEvents) throws IOException {
         if (root == null || !CameraChargeSettings.isValidSocThreshold(socThresholdPercent)
                 || voltageThresholdTenths < CameraChargeSettings.MIN_VOLTAGE_THRESHOLD_TENTHS
                 || voltageThresholdTenths > CameraChargeSettings.MAX_VOLTAGE_THRESHOLD_TENTHS)
             throw new IllegalArgumentException("invalid camera charge policy configuration");
         this.root = root;
         this.latchFile = new File(root, LATCH_FILE_NAME);
+        this.persistenceEvents = persistenceEvents;
         this.socThresholdPercent = socThresholdPercent;
         this.voltageThresholdTenths = voltageThresholdTenths;
+        IOException restoreError = null;
         try { lowCauses = readLatch(latchFile); }
         catch (IOException damaged) {
             lowCauses = BOTH_CAUSES;
             latchPersistenceHealthy = false;
+            restoreError = damaged;
         }
+        restoredLowCauses = lowCauses;
+        restoreFailure = restoreError;
+        if (restoreError != null && persistenceEvents != null)
+            persistenceEvents.accept("latch_restore", restoreError);
     }
 
     public synchronized void setThresholds(int socThresholdPercent, int voltageThresholdTenths) {
@@ -139,6 +156,10 @@ public final class CameraChargePolicy {
 
     public synchronized State snapshot() { return state(); }
 
+    int restoredLowCauses() { return restoredLowCauses; }
+    IOException restoreFailure() { return restoreFailure; }
+    synchronized IOException writeFailure() { return writeFailure; }
+
     private State state() {
         int missing = (socPercent == null ? MISSING_SOC : 0)
                 | (voltageVolts == null ? MISSING_VOLTAGE : 0);
@@ -158,10 +179,13 @@ public final class CameraChargePolicy {
         try {
             writeLatch(latchFile, lowCauses);
             latchPersistenceHealthy = true;
+            writeFailure = null;
+            if (persistenceEvents != null) persistenceEvents.accept("latch_write", null);
         } catch (IOException failure) {
             latchPersistenceHealthy = false;
+            writeFailure = failure;
             // Keep a confirmed low latched in memory; never roll it back to an allow state.
-            System.err.println("camera_charge_latch_write_failed " + failure.getMessage());
+            if (persistenceEvents != null) persistenceEvents.accept("latch_write", failure);
         }
     }
 
@@ -259,7 +283,14 @@ public final class CameraChargePolicy {
         public boolean isBlocked() { return lowCauses != 0; }
         public boolean isMonitoring() { return monitoring; }
         public boolean isLatchPersistenceHealthy() { return latchPersistenceHealthy; }
-        public boolean shouldWarnUnavailable() { return monitoring && !isBlocked() && missingMetrics != 0; }
+        public boolean shouldWarnUnavailable() { return monitoring && missingMetrics != 0; }
+
+        /** A safe voltage sample still needs the existing recovery window before a check may proceed. */
+        public boolean isVoltageRecoveryPending() {
+            return monitoring && lowCauses == CAUSE_VOLTAGE && voltageVolts != null
+                    && voltageSampleElapsedMs >= 0L && voltageThresholdTenths >= 0
+                    && voltageVolts * 10.0f >= voltageThresholdTenths + 2;
+        }
 
         @Override public boolean equals(Object other) {
             if (!(other instanceof State)) return false;

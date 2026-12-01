@@ -19,6 +19,17 @@ public class DiagnosticLogPolicyTest {
     }
     @After public void restore() { DiagnosticLogPolicy.configure(previous); }
 
+    @Test public void chargeSummariesAndErrorsRemainOrdinaryButSamplesRequireExtendedMode() {
+        for (boolean extended : new boolean[]{false, true, false}) {
+            DiagnosticLogPolicy.configure(extended);
+            assertEquals(extended, DiagnosticLogPolicy.shouldProduce("camera_charge_sample"));
+            assertEquals(extended, DiagnosticLogPolicy.shouldPersist("camera_charge_sample"));
+            for (String kind : new String[]{"camera_charge_snapshot", "camera_charge_error",
+                    "camera_charge_recovered", "camera_charge_owner_failed", "motion_charge_transition"})
+                assertTrue(kind, DiagnosticLogPolicy.shouldPersist(kind));
+        }
+    }
+
     @Test public void artworkRepeatsAreExtendedButTransportAndRestorationFailuresRemainOrdinary() {
         DiagnosticLogPolicy.configure(false);
         assertFalse(DiagnosticLogPolicy.shouldProduce("music_artwork_direct_send"));

@@ -16,6 +16,7 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
 
 /** App-side read-only status facade plus the shell process's single telemetry owner. */
 public final class CameraChargeTelemetry {
@@ -27,6 +28,10 @@ public final class CameraChargeTelemetry {
         StringWriter writer = new StringWriter();
         failure.printStackTrace(new PrintWriter(writer));
         return writer.toString();
+    }
+
+    static Object diagnosticFloat(Float value) {
+        return value == null ? "unknown" : Float.isFinite(value) ? value : value.toString();
     }
 
     static final class SignalReadFence {
@@ -185,6 +190,8 @@ public final class CameraChargeTelemetry {
         private final ExecutorService operations;
         private final StateSink sink;
         private final CameraChargePolicy policy;
+        private final CameraChargeJournal journal;
+        private final BiConsumer<String, Object[]> events;
         private final Runnable poll = this::poll;
         private final SignalReadFence socReadFence = new SignalReadFence();
         private final SignalReadFence voltageReadFence = new SignalReadFence();
@@ -196,24 +203,39 @@ public final class CameraChargeTelemetry {
         private final Map<String, String> failures = new HashMap<>();
         private volatile boolean active;
         private long lifecycleGeneration;
+        private boolean initialReadPending;
 
-        Owner(Context context, Handler handler, ExecutorService operations, StateSink sink) throws IOException {
-            if (context == null || handler == null || operations == null || sink == null)
+        Owner(Context context, Handler handler, ExecutorService operations, StateSink sink,
+                BiConsumer<String, Object[]> events) throws IOException {
+            if (context == null || handler == null || operations == null || sink == null || events == null)
                 throw new IllegalArgumentException("charge owner dependencies required");
             this.context = context;
             this.handler = handler;
             this.operations = operations;
             this.sink = sink;
+            this.events = events;
             policy = new CameraChargePolicy(new File(MotionDetectorProtocol.STATE_ROOT),
                     CameraChargeSettings.DEFAULT_SOC_THRESHOLD_PERCENT,
-                    Math.round(CameraChargeSettings.DEFAULT_VOLTAGE_THRESHOLD_VOLTS * 10.0f));
+                    Math.round(CameraChargeSettings.DEFAULT_VOLTAGE_THRESHOLD_VOLTS * 10.0f), this::reportFailure);
+            journal = new CameraChargeJournal(policy, events);
         }
 
         void start(MotionConfig config, ReadCompletion completion) {
             if (config == null || !config.anyEnabled()) throw new IllegalArgumentException("enabled config required");
+            startMonitoring(config, completion);
+        }
+
+        /** A manual check owns telemetry without enabling any saved camera integration. */
+        void startForCheck(MotionConfig config, ReadCompletion completion) {
+            if (config == null) throw new IllegalArgumentException("charge thresholds required");
+            startMonitoring(config, completion);
+        }
+
+        private void startMonitoring(MotionConfig config, ReadCompletion completion) {
             policy.setThresholds(config.chargeSocThresholdPercent, config.chargeVoltageThresholdTenths);
             active = true;
             lifecycleGeneration++;
+            initialReadPending = true;
             long generation = lifecycleGeneration;
             policy.setMonitoring(true);
             handler.removeCallbacks(poll);
@@ -282,14 +304,28 @@ public final class CameraChargeTelemetry {
                                     source == null ? "unknown" : "get", socSampleAt);
                             if (applyVoltageRead) policy.updateVoltage(voltageValue,
                                     source == null ? "unknown" : "get", voltageSampleAt);
+                            if (DiagnosticLogPolicy.extended()) events.accept("camera_charge_sample", new Object[]{
+                                    "source", "get", "soc_raw", socValue == null ? "unknown" : socValue,
+                                    "voltage_raw", diagnosticFloat(voltageValue),
+                                    "soc_applied", applySocRead, "voltage_applied", applyVoltageRead,
+                                    "soc_sample_elapsed_ms", socSampleAt, "voltage_sample_elapsed_ms", voltageSampleAt});
                             CameraChargePolicy.State state = policy.snapshot();
+                            if (applySocRead) reportUnusableSample("soc_sample", socValue, state.isSocUnavailable());
+                            if (applyVoltageRead)
+                                reportUnusableSample("voltage_sample", voltageValue, state.isVoltageUnavailable());
+                            boolean initial = initialReadPending;
+                            initialReadPending = false;
+                            publishDiagnostics(state, initial);
                             sink.onState(state);
                             completion.complete(state, null);
                         });
                     }
                 });
             } catch (Throwable failure) {
-                handler.post(() -> completion.complete(null, failure));
+                handler.post(() -> {
+                    reportFailure("schedule_read", failure);
+                    completion.complete(null, failure);
+                });
             }
         }
 
@@ -358,7 +394,15 @@ public final class CameraChargeTelemetry {
                 policy.updateVoltage(Float.intBitsToFloat(raw), "callback", receivedMs);
             else return;
             reportFailure("callback", null);
-            sink.onState(policy.snapshot());
+            if (DiagnosticLogPolicy.extended()) events.accept("camera_charge_sample", new Object[]{
+                    "source", "callback", "device", device, "fid", fid, "raw", raw,
+                    "value", device == VOLTAGE_DEVICE ? diagnosticFloat(Float.intBitsToFloat(raw)) : raw,
+                    "sample_elapsed_ms", receivedMs});
+            CameraChargePolicy.State state = policy.snapshot();
+            if (device == SOC_DEVICE) reportUnusableSample("soc_sample", raw, state.isSocUnavailable());
+            else reportUnusableSample("voltage_sample", Float.intBitsToFloat(raw), state.isVoltageUnavailable());
+            publishDiagnostics(state, false);
+            sink.onState(state);
         }
 
         private void acceptError(long token, String reason) {
@@ -387,7 +431,9 @@ public final class CameraChargeTelemetry {
                 });
             } catch (RuntimeException failure) { reportFailure("close", failure); }
             policy.setMonitoring(false);
-            sink.onState(policy.snapshot());
+            CameraChargePolicy.State state = policy.snapshot();
+            publishDiagnostics(state, false);
+            sink.onState(state);
         }
 
         private Throwable closeSubscription(long expectedToken) {
@@ -401,18 +447,46 @@ public final class CameraChargeTelemetry {
 
         private void reportFailure(String stage, Throwable failure) {
             if (failure == null) {
-                if (failures.remove(stage) != null) Log.i("CameraCharge", stage + " recovered");
+                if (failures.remove(stage) != null) {
+                    Log.i("CameraCharge", stage + " recovered");
+                    events.accept("camera_charge_recovered", new Object[]{"operation", stage});
+                }
                 return;
             }
             String diagnostic = fullDiagnostic(failure);
-            if (!diagnostic.equals(failures.put(stage, diagnostic)))
+            if (!diagnostic.equals(failures.put(stage, diagnostic))) {
                 Log.w("CameraCharge", stage + " failed", failure);
+                logFailure(stage, diagnostic);
+            }
         }
 
         private void reportCallbackFailure(String reason) {
             String diagnostic = "callback reason=" + (reason == null ? "null" : "value:" + reason);
-            if (!diagnostic.equals(failures.put("callback", diagnostic)))
+            if (!diagnostic.equals(failures.put("callback", diagnostic))) {
                 Log.w("CameraCharge", "callback failed reason=" + (reason == null ? "<null>" : reason));
+                logFailure("callback", diagnostic);
+            }
+        }
+
+        private void publishDiagnostics(CameraChargePolicy.State state, boolean initial) {
+            reportFailure("latch_write", policy.writeFailure());
+            journal.snapshot(state, initial, SystemClock.elapsedRealtime());
+        }
+
+        private void reportUnusableSample(String stage, Object raw, boolean unavailable) {
+            if (raw == null) return; // A failed read is not evidence of recovery from an invalid value.
+            if (!unavailable) {
+                reportFailure(stage, null);
+                return;
+            }
+            String diagnostic = "charge sample rejected by existing validity rules; raw=" + raw;
+            if (!diagnostic.equals(failures.put(stage, diagnostic))) logFailure(stage, diagnostic);
+        }
+
+        private void logFailure(String stage, String diagnostic) {
+            events.accept("camera_charge_error", new Object[]{"operation", stage, "failure", diagnostic,
+                    "soc_device", SOC_DEVICE, "soc_fid", SOC_FID, "soc_type", "integer",
+                    "voltage_device", VOLTAGE_DEVICE, "voltage_fid", VOLTAGE_FID, "voltage_type", "float"});
         }
 
     }

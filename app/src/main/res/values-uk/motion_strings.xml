@@ -16,8 +16,10 @@
     <string name="cameras_low_voltage">"12В АКБ"</string>
     <string name="cameras_volts">"В"</string>
     <string name="cameras_battery_shared">"Пороги SOC і 12В АКБ спільні для детекції руху, показу на планшеті, запису та віддаленого перегляду. За досягнення будь-якого порога ці функції призупиняються без зміни перемикачів."</string>
-    <string name="cameras_charge_paused">"Функції камер призупинені: заряд досяг заданого порога або нижчий."</string>
-    <string name="cameras_charge_unavailable">"Не вдалося перевірити заряд: %1$s. Захист за цими показниками недоступний. Продовжуйте роботу камер на власний розсуд."</string>
+    <string name="cameras_charge_paused">"Захист за зарядом активний (%1$s). Функції камер призупинені до отримання показників, що дозволять відновлення."</string>
+    <string name="cameras_charge_unavailable">"Недоступні показники заряду: %1$s."</string>
+    <string name="cameras_charge_readings">"SOC: %1$s · %2$s: %3$s"</string>
+    <string name="cameras_charge_state_error">"Не вдалося відновити або зберегти стан захисту. Подробиці — у логах."</string>
     <string name="cameras_allow_viewing">"Дозволити віддалений перегляд"</string>
     <string name="cameras_internal">"Показувати внутрішні камери"</string>
     <string name="cameras_internal_mirroring">"Віддзеркалювати камеру салону"</string>
