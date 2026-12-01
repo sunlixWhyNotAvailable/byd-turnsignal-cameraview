@@ -59,6 +59,7 @@ final class ClusterFullscreenController {
     // One reverse show lasts from the session-policy start edge until it is no longer eligible.
     private boolean reverseShowActive, reverseShowPending;
     private String lastDistanceError = "";
+    private String lastSettingsSnapshot = "";
     private CancellationSignal inFlightCancellation;
     private Runnable pendingRetry;
     private final DisplayManager.DisplayListener displayListener =
@@ -200,13 +201,30 @@ final class ClusterFullscreenController {
         boolean globalOn = settings.getBoolean(PREF_AUTO_ENABLED, DEFAULT_AUTO_ENABLED);
         boolean reverseVisibleCluster = reverseEnabled
                 && ReverseCameraController.hasVisibleTarget(settings, CameraDisplayTarget.CLUSTER);
-        boolean showRequested = reverseShowPending && reverseVisibleCluster
-                && settings.getBoolean(PREF_REVERSE_AUTO_SWITCH, DEFAULT_REVERSE_AUTO_SWITCH);
+        boolean reverseSwitch = settings.getBoolean(
+                PREF_REVERSE_AUTO_SWITCH, DEFAULT_REVERSE_AUTO_SWITCH);
+        boolean showRequested = reverseShowPending && reverseVisibleCluster && reverseSwitch;
+        boolean distanceCluster = distanceOnCluster();
         int baseMask = clusterTargetMask(
                         rearEnabled, rearLeftTarget, rearRightTarget,
                         frontEnabled, frontLeftTarget, frontRightTarget,
                         mirror.enabled, mirror.target,
-                        distanceOnCluster(), reverseVisibleCluster);
+                        distanceCluster, reverseVisibleCluster);
+        String snapshot = globalOn + "/" + reverseSwitch + "/" + reverseEnabled + "/"
+                + reverseVisibleCluster + "/" + distanceCluster + "/" + baseMask;
+        if (!snapshot.equals(lastSettingsSnapshot)) {
+            lastSettingsSnapshot = snapshot;
+            emit("cluster_fullscreen_settings", "trigger", trigger,
+                    "global_enabled", globalOn, "reverse_switch", reverseSwitch,
+                    "reverse_enabled", reverseEnabled,
+                    "reverse_visible_cluster", reverseVisibleCluster,
+                    "distance_cluster", distanceCluster, "target_mask", baseMask);
+        }
+        if ("reverse_show_started".equals(trigger)) {
+            emit("cluster_fullscreen_reverse_show", "requested", showRequested,
+                    "reason", reverseShowReason(reverseSwitch, reverseEnabled, reverseVisibleCluster),
+                    "awake_session_id", awakeSessionId);
+        }
         int targetMask = (globalOn ? baseMask : 0) | (showRequested ? TARGET_REVERSE_SHOW : 0);
         boolean eligible = targetMask != 0;
         boolean ready = eligible && displayReady && interactive && awakeSessionId >= 0
@@ -327,6 +345,12 @@ final class ClusterFullscreenController {
         // No second request within the same show after success or exhausted show retries.
         if (forShow && pendingRetry == null) reverseShowPending = false;
         evaluate("attempt_finished");
+    }
+
+    static String reverseShowReason(boolean switchOn, boolean reverseEnabled, boolean visibleCluster) {
+        if (!switchOn) return "switch_off";
+        if (!reverseEnabled) return "reverse_disabled";
+        return visibleCluster ? "request" : "no_cluster_element";
     }
 
     static long retryDelay(int attempt, boolean reverseShow) {

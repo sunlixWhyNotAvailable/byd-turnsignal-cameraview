@@ -4,6 +4,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
+import android.content.pm.PackageManager;
 import android.os.CancellationSignal;
 import android.os.IBinder;
 import android.os.Parcel;
@@ -75,7 +76,7 @@ final class ClusterFullscreenProtocol {
                 return new Result("previous transaction still in flight", false, true);
             Intent intent = new Intent(SERVICE_ACTION).setComponent(SERVICE);
             bound = context.bindService(intent, connection, Context.BIND_AUTO_CREATE);
-            if (!bound) return new Result("bind rejected", true, false);
+            if (!bound) return bindFailure(context, intent);
             long serviceDeadlineNanos = System.nanoTime()
                     + TimeUnit.MILLISECONDS.toNanos(SERVICE_READY_TIMEOUT_MS);
             if (!await(connected, serviceDeadlineNanos)) {
@@ -131,6 +132,41 @@ final class ClusterFullscreenProtocol {
                 }
             }
         }
+    }
+
+    /** Explains a refused bind; only an unexplained refusal stays retryable. */
+    private static Result bindFailure(Context context, Intent intent) {
+        try {
+            PackageManager packages = context.getPackageManager();
+            int state;
+            try {
+                state = packages.getApplicationEnabledSetting(SERVICE.getPackageName());
+            } catch (IllegalArgumentException missing) {
+                return classifyBindFailure(false, PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, false);
+            }
+            return classifyBindFailure(true, state, packages.resolveService(intent, 0) != null);
+        } catch (RuntimeException probe) {
+            return new Result("bind rejected: cause_unknown; probe failed:\n" + stackTrace(probe),
+                    true, false);
+        }
+    }
+
+    static Result classifyBindFailure(boolean installed, int enabledState, boolean resolvable) {
+        if (!installed) {
+            return new Result("bind rejected: package_not_installed " + SERVICE.getPackageName(),
+                    false, false);
+        }
+        if (enabledState == PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                || enabledState == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+                || enabledState == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED) {
+            return new Result("bind rejected: package_disabled state=" + enabledState, false, false);
+        }
+        if (!resolvable) {
+            return new Result("bind rejected: service_not_resolvable state=" + enabledState,
+                    false, false);
+        }
+        return new Result("bind rejected: bind_returned_false state=" + enabledState
+                + " resolvable=true", true, false);
     }
 
     private static boolean await(CountDownLatch latch, long deadlineNanos)

@@ -66,6 +66,13 @@ public final class ClusterFullscreenControllerTest {
                 false, CameraDisplayTarget.TABLET, true, false) != 0);
     }
 
+    @Test public void reverseShowStartExplainsAMissingRequest() {
+        assertEquals("switch_off", ClusterFullscreenController.reverseShowReason(false, true, true));
+        assertEquals("reverse_disabled", ClusterFullscreenController.reverseShowReason(true, false, false));
+        assertEquals("no_cluster_element", ClusterFullscreenController.reverseShowReason(true, true, false));
+        assertEquals("request", ClusterFullscreenController.reverseShowReason(true, true, true));
+    }
+
     @Test public void reverseShowRetriesOnlyAfterOneAndThreeSeconds() {
         assertEquals(1_000, ClusterFullscreenController.retryDelay(1, true));
         assertEquals(3_000, ClusterFullscreenController.retryDelay(2, true));

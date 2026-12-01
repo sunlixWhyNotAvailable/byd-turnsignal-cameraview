@@ -148,7 +148,7 @@
     <string name="enhanced_reverse_view">"Включить задний вид"</string>
     <string name="cluster_auto_fullscreen">"Автоматически включать полноэкранный режим приборки для камер на приборке"</string>
     <string name="reverse_auto_cluster_switch">"Автоматически переключать приборку"</string>
-    <string name="reverse_auto_cluster_switch_hint">"Только для камер на приборке"</string>
+    <string name="reverse_auto_cluster_switch_hint">"Только для камер на приборке, при активации"</string>
     <string name="switch_cameras_by_gear">"Переключать по передаче"</string>
     <string name="do_not_show_while_panorama_is_open">Не показывать при открытой панораме</string>
     <string name="tablet_only">"Только для планшета"</string>
