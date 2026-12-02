@@ -60,6 +60,8 @@ final class CameraRuntimePreferences implements SharedPreferences {
         if (java.util.Objects.equals(pending.get(key), applied)) pending.remove(key);
     }
 
+    synchronized boolean hasPending(String key) { return pending.containsKey(key); }
+
     static Object normalize(Object value) {
         return value instanceof ArrayList ? new HashSet<>((ArrayList<String>) value) : value;
     }

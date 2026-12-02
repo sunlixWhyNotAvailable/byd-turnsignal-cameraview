@@ -79,6 +79,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.byd.extend.MotionConfig
+import com.byd.extend.MotionRecordingMode
+import com.byd.extend.MotionRecordingWidgetSettingsUi
 import com.byd.extend.CameraModeClient
 import com.byd.extend.CameraModeSettings
 import com.byd.extend.MotionDirectionIcon
@@ -129,7 +131,7 @@ private data class RecordingOptions(
     val sdFreeGb: Int,
     val oemCleanup: Boolean,
     val oemQuota: Int?,
-    val cameraOrder: List<Int>,
+    val cameraOrder: List<Int>, val mode: Int = 0,
 ) {
     fun write(preferences: android.content.SharedPreferences) = preferences.edit()
         .putInt("before", before).putInt("after", after)
@@ -146,7 +148,7 @@ private data class RecordingOptions(
             config.recordingEnabled, config.beforeSeconds, config.afterSeconds, config.audioEnabled,
             config.quality, config.primarySd, config.fallbackEnabled, config.internalLimitGb,
             config.sdLimitGb, config.internalKeepFree, config.sdKeepFree, config.internalFreeGb,
-            config.sdFreeGb, config.oemCleanup, config.oemLimitGb.takeIf { it > 0 }, config.cameraOrder.toList())
+            config.sdFreeGb, config.oemCleanup, config.oemLimitGb.takeIf { it > 0 }, config.cameraOrder.toList(), config.recordingMode)
     }
 }
 
@@ -179,20 +181,22 @@ internal fun FormScope.MotionRecordingScreen(
             context, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED)
     }
     var confirmOemCleanup by rememberSaveable { mutableStateOf(false) }
-    var pendingRecordingEnable by rememberSaveable { mutableStateOf(false) }
+    var pendingRecordingMode by rememberSaveable { mutableIntStateOf(-1) }
     var pendingOemEnable by rememberSaveable { mutableStateOf(false) }
 
     fun save(next: RecordingOptions) {
-        val nextWithoutModeChange = next.copy(enabled = MotionConfig.read(context).recordingEnabled)
-        options = nextWithoutModeChange.copy(enabled = MotionConfig.readEffective(context).recordingEnabled)
+        val current = MotionConfig.read(context)
+        val effective = MotionConfig.readEffective(context)
+        val nextWithoutModeChange = next.copy(enabled = current.recordingEnabled, mode = current.recordingMode)
+        options = nextWithoutModeChange.copy(enabled = effective.recordingEnabled, mode = effective.recordingMode)
         nextWithoutModeChange.write(preferences)
         MotionRuntime.settingsChanged(context)
         onArchiveRefresh()
     }
 
-    fun setRecordingMode(enabled: Boolean) {
+    fun setRecordingMode(mode: Int) {
         try {
-            MotionRuntime.setModeEnabled(context, CameraModeSettings.MODE_RECORDING, enabled)
+            MotionRuntime.setRecordingMode(context, mode)
             options = RecordingOptions.from(MotionConfig.readEffective(context))
             onArchiveRefresh()
         } catch (failure: CameraModeClient.ModeException) {
@@ -229,10 +233,11 @@ internal fun FormScope.MotionRecordingScreen(
     val recordingStoragePermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         val (read, write) = refreshStoragePermissions()
         onArchiveRefresh()
-        if (pendingRecordingEnable) {
-            pendingRecordingEnable = false
+        if (pendingRecordingMode >= 0) {
+            val requestedMode = pendingRecordingMode
+            pendingRecordingMode = -1
             if (motionStoragePermissionsGranted(motionStoragePermissionNeeds(Build.VERSION.SDK_INT), read, write)) {
-                setRecordingMode(true)
+                setRecordingMode(requestedMode)
             } else Toast.makeText(context, strings.motionText(R.string.motion_record_permission_denied), Toast.LENGTH_LONG).show()
         }
     }
@@ -246,18 +251,17 @@ internal fun FormScope.MotionRecordingScreen(
         }
     }
 
-    fun setRecordingEnabled(enabled: Boolean) {
-        if (!enabled) {
-            pendingRecordingEnable = false
-            setRecordingMode(false)
+    fun selectRecordingMode(mode: Int) {
+        if (mode == MotionRecordingMode.OFF) {
+            pendingRecordingMode = -1
+            setRecordingMode(mode)
             return
         }
         val needs = motionStoragePermissionNeeds(Build.VERSION.SDK_INT)
         val (read, write) = refreshStoragePermissions()
-        if (motionStoragePermissionsGranted(needs, read, write)) {
-            setRecordingMode(true)
-        } else {
-            pendingRecordingEnable = true
+        if (motionStoragePermissionsGranted(needs, read, write)) setRecordingMode(mode)
+        else {
+            pendingRecordingMode = mode
             val missing = buildList {
                 if (needs.read && !read) add(Manifest.permission.READ_EXTERNAL_STORAGE)
                 if (needs.write && !write) add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
@@ -265,7 +269,6 @@ internal fun FormScope.MotionRecordingScreen(
             recordingStoragePermissions.launch(missing.toTypedArray())
         }
     }
-
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle, context) {
         val main = Handler(Looper.getMainLooper())
@@ -284,7 +287,7 @@ internal fun FormScope.MotionRecordingScreen(
                     motionStoragePermissionNeeds(Build.VERSION.SDK_INT), read, write)
                 val oemDenied = current.oemCleanup && (!read || !write)
                 if (recordingDenied || oemDenied) {
-                    if (recordingDenied) setRecordingMode(false)
+                    if (recordingDenied) setRecordingMode(MotionRecordingMode.OFF)
                     val message = if (recordingDenied) R.string.motion_record_permission_denied
                         else R.string.motion_oem_permission_denied
                     Toast.makeText(context, strings.motionText(message), Toast.LENGTH_LONG).show()
@@ -299,10 +302,14 @@ internal fun FormScope.MotionRecordingScreen(
         }
     }
     if (showContent) {
-        FormSection(strings.motionText(R.string.motion_video_title), colors, key = "motion-recording",
-            headerModifier = if (detectorAvailable) Modifier.switchRow(options.enabled, ::setRecordingEnabled, colors) else Modifier,
-            trailing = { AppSwitch(options.enabled, ::setRecordingEnabled, colors, compact = true,
-                enabled = detectorAvailable, clearSemantics = true) }) {
+        FormSection(strings.motionText(R.string.motion_video_title), colors, key = "motion-recording") {
+            row("recording-mode") {
+                Text(strings.motionText(R.string.motion_record_mode), color = colors.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Segmented(listOf(R.string.motion_record_mode_off, R.string.motion_record_mode_once, R.string.motion_record_mode_always)
+                    .map { strings.motionText(it) }, options.mode, colors, Modifier.fillMaxWidth()) { selectRecordingMode(it) }
+                Text(strings.motionText(R.string.motion_record_once_hint), color = colors.muted, fontSize = 13.sp)
+            }
+            row("recording-widget") { MotionRecordingWidgetSettingsUi(colors, strings) }
             row("hint") {
                 Text(strings.motionText(R.string.motion_video_preview), color = colors.muted, fontSize = 13.sp)
             }
@@ -310,11 +317,11 @@ internal fun FormScope.MotionRecordingScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         RecordingNumber(strings.motionText(R.string.motion_before), options.before,
-                            strings.motionText(R.string.motion_seconds), colors, options.enabled) {
+                            strings.motionText(R.string.motion_seconds), colors, true) {
                             save(options.copy(before = it))
                         }
                         RecordingNumber(strings.motionText(R.string.motion_after), options.after,
-                            strings.motionText(R.string.motion_seconds), colors, options.enabled) {
+                            strings.motionText(R.string.motion_seconds), colors, true) {
                             save(options.copy(after = it))
                         }
                         Text(strings.motionText(R.string.motion_buffer_hint), color = colors.muted, fontSize = 13.sp)
@@ -327,21 +334,21 @@ internal fun FormScope.MotionRecordingScreen(
                                     microphoneGranted = true
                                     save(options.copy(audio = true))
                                 } else microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
-                            }, colors, enabled = options.enabled)
+                            }, colors, enabled = true)
                         if (!microphoneGranted) {
                             Text(strings.motionText(R.string.motion_audio_permission_denied), color = colors.yellow, fontSize = 12.sp)
                         }
                         Text(strings.motionText(R.string.motion_quality), color = colors.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                         Segmented(listOf(R.string.motion_quality_low, R.string.motion_quality_medium,
                             R.string.motion_quality_high).map { strings.motionText(it) }, options.quality,
-                            colors, Modifier.fillMaxWidth(), enabled = { options.enabled }) {
+                            colors, Modifier.fillMaxWidth(), enabled = { true }) {
                             save(options.copy(quality = it))
                         }
                         Text(strings.motionText(R.string.motion_quality_hint,
                             listOf(1280, 1920, 2560)[options.quality], listOf(2, 4, 8)[options.quality]),
                             color = colors.muted, fontSize = 13.sp)
                         ActionButton(strings.motionText(R.string.motion_composition_edit), Icons.Outlined.DirectionsCar,
-                            colors, Modifier.fillMaxWidth(), enabled = options.enabled) { composition = true }
+                            colors, Modifier.fillMaxWidth(), enabled = true) { composition = true }
                     }
                 }
             }
@@ -356,12 +363,12 @@ internal fun FormScope.MotionRecordingScreen(
                 Segmented(listOf(strings.motionText(R.string.motion_storage_internal), strings.motionText(R.string.motion_storage_sd)),
                     if (options.sd) 1 else 0, colors, Modifier.fillMaxWidth(),
                     enabled = { index -> val volume = if (index == 0) stats?.primary else stats?.secondary
-                        options.enabled && volume?.mounted == true && !volume.readOnly }) { save(options.copy(sd = it == 1)) }
+                        volume?.mounted == true && !volume.readOnly }) { save(options.copy(sd = it == 1)) }
             }
             row("fallback") {
                 val backup = strings.motionText(if (options.sd) R.string.motion_storage_internal else R.string.motion_storage_sd)
                 SwitchLine(strings.motionText(R.string.motion_fallback, backup), strings.motionText(R.string.motion_fallback_hint),
-                    options.fallback, { save(options.copy(fallback = it)) }, colors, enabled = options.enabled)
+                    options.fallback, { save(options.copy(fallback = it)) }, colors, enabled = true)
             }
             row("storage-hint") { Text(strings.motionText(R.string.motion_storage_hint), color = colors.muted, fontSize = 13.sp) }
             row("volumes") {
@@ -400,7 +407,7 @@ internal fun FormScope.MotionRecordingScreen(
         }
     }
 
-    if (showContent && options.enabled && composition) MotionCompositionDialog(options.cameraOrder, colors, strings,
+    if (showContent && composition) MotionCompositionDialog(options.cameraOrder, colors, strings,
         onClose = { composition = false }, onSave = {
             save(options.copy(cameraOrder = it)); composition = false
         })
@@ -511,21 +518,21 @@ private fun MotionStorageCards(
             StoragePairRow({ MotionStorageLegend(internal, colors, strings) },
                 { MotionStorageLegend(sd, colors, strings) })
             StoragePairRow({ RecordingLimit(strings.motionText(R.string.motion_quota), options.internalLimit, internalMax,
-                strings.motionText(R.string.motion_gb), colors, strings, enabled = options.enabled, identity = "motion-tablet-limit",
+                strings.motionText(R.string.motion_gb), colors, strings, enabled = true, identity = "motion-tablet-limit",
                 onChange = onInternalLimit) },
                 { RecordingLimit(strings.motionText(R.string.motion_quota), options.sdLimit, sdMax,
-                    strings.motionText(R.string.motion_gb), colors, strings, enabled = options.enabled, identity = "motion-sd-limit",
+                    strings.motionText(R.string.motion_gb), colors, strings, enabled = true, identity = "motion-sd-limit",
                     onChange = onSdLimit) })
             StoragePairRow({ SwitchLine(strings.motionText(R.string.motion_keep_free), strings.motionText(R.string.motion_keep_free_hint),
-                options.internalKeepFree, onInternalKeep, colors, enabled = options.enabled) }, { SwitchLine(strings.motionText(R.string.motion_keep_free),
-                strings.motionText(R.string.motion_keep_free_hint), options.sdKeepFree, onSdKeep, colors, enabled = options.enabled) })
+                options.internalKeepFree, onInternalKeep, colors, enabled = true) }, { SwitchLine(strings.motionText(R.string.motion_keep_free),
+                strings.motionText(R.string.motion_keep_free_hint), options.sdKeepFree, onSdKeep, colors, enabled = true) })
             StoragePairRow({ RecordingLimit(strings.motionText(R.string.motion_free_amount), options.internalFreeGb, internalMax,
                 strings.motionText(R.string.motion_gb), colors, strings,
-                enabled = options.enabled && options.internalKeepFree, identity = "motion-tablet-keep-free",
+                enabled = options.internalKeepFree, identity = "motion-tablet-keep-free",
                 onChange = onInternalFree) },
                 { RecordingLimit(strings.motionText(R.string.motion_free_amount), options.sdFreeGb, sdMax,
                     strings.motionText(R.string.motion_gb), colors, strings,
-                    enabled = options.enabled && options.sdKeepFree, identity = "motion-sd-keep-free",
+                    enabled = options.sdKeepFree, identity = "motion-sd-keep-free",
                     onChange = onSdFree) })
         }
     }

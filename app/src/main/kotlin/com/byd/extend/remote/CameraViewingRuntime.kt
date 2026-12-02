@@ -618,6 +618,7 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
             else -> "pending"
         }
         val result = JSONObject().put("available", snapshot.optBoolean("available"))
+            .put("recordingMode", snapshot.opt("recordingMode"))
             .put("mirrorCabin", desiredMirror)
             .put("mirrorApplyState", reportedMirrorState)
             .put("mirrorRevision", mirrorRevision)

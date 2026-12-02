@@ -102,6 +102,10 @@ public final class MotionRuntime implements AutoCloseable {
     /** Commits only the existing mode key, then schedules application without blocking the caller. */
     public static void setModeEnabled(Context context, String mode, boolean enabled)
             throws CameraModeClient.ModeException {
+        if (CameraModeSettings.MODE_RECORDING.equals(mode)) {
+            setRecordingMode(context, enabled ? MotionRecordingMode.ALWAYS : MotionRecordingMode.OFF);
+            return;
+        }
         if (context == null) throw modeFailure("invalid_request",
                 new IllegalArgumentException("context required"));
         Context target = applicationContext(context);
@@ -111,6 +115,33 @@ public final class MotionRuntime implements AutoCloseable {
         }
         CameraModeSettings.persistModePreference(target, mode, enabled);
         settingsChanged(target);
+    }
+
+    public static void setRecordingMode(Context context, int mode) throws CameraModeClient.ModeException {
+        if (context == null) throw modeFailure("invalid_request", new IllegalArgumentException("context required"));
+        Context target = applicationContext(context);
+        try {
+            MotionRecordingMode.validate(mode);
+            if (mode != MotionRecordingMode.OFF) {
+                MotionOemSupport.checkLegacy(target);
+                if (!com.byd.extend.ui.motion.MotionRecordingModelKt.motionRecordingStoragePermissionGranted(target))
+                    throw modeFailure("permission_required", new SecurityException("Motion recording storage permission is not granted"));
+            }
+            if (MotionRecordingMode.save(target.getSharedPreferences(MotionConfig.RECORDING_PREFS, Context.MODE_PRIVATE), mode)) {
+                com.byd.extend.remote.CameraViewingDiagnostics.initializeApp(target);
+                com.byd.extend.remote.CameraViewingDiagnostics.detail("recording_mode_saved", "shared", "mode=" + mode);
+            }
+            settingsChanged(target);
+            RecordingWidgetStore.notifyRuntime(target);
+        } catch (CameraModeClient.ModeException failure) {
+            com.byd.extend.remote.CameraViewingDiagnostics.initializeApp(target);
+            com.byd.extend.remote.CameraViewingDiagnostics.failure("recording_mode_failed", "shared", failure);
+            throw failure;
+        } catch (Exception failure) {
+            com.byd.extend.remote.CameraViewingDiagnostics.initializeApp(target);
+            com.byd.extend.remote.CameraViewingDiagnostics.failure("recording_mode_failed", "shared", failure);
+            throw modeFailure("recording_mode_failed", failure);
+        }
     }
 
     /** Returns in-process acknowledgement only; a fresh app process truthfully starts as pending. */

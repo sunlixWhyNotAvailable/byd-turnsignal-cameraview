@@ -100,12 +100,15 @@ public final class MotionDetectorShellMain {
             new Thread(r, "motion-camera-host-ops"));
     private final ExecutorService nativeOperations = Executors.newSingleThreadExecutor(r ->
             new Thread(r, "motion-native-ops"));
+    private final ExecutorService recordingStateWrites = Executors.newSingleThreadExecutor(r ->
+            new Thread(r, "motion-recording-state"));
     private final Object analysisLock = new Object();
     private final AtomicLong operationSequence = new AtomicLong();
     private final MotionEventPolicy policy = new MotionEventPolicy();
     private final ShellBinder binder = new ShellBinder();
     private final MotionScreenControl screen;
     private final MotionSessionConfigStore configStore;
+    private MotionRecordingCycle recordingCycle;
     private final MotionSessionRuntime sessionRuntime = new MotionSessionRuntime();
     private CameraChargeTelemetry.Owner cameraChargeOwner;
     private volatile CameraChargePolicy.State cameraChargeState = new CameraChargePolicy.State(
@@ -998,6 +1001,14 @@ public final class MotionDetectorShellMain {
     private ConfigureResult configureOnControl(String configJson, IBinder configureCallback,
             String requestToken) throws Exception {
         configJson = MotionOemSupport.effective(systemContext, MotionConfig.parse(configJson)).toJson();
+        MotionConfig requested = MotionConfig.parse(configJson);
+        if (requested.recordingMode == MotionRecordingMode.ONCE
+                && expectedSourceEpoch.equals(sessionRuntime.sourceEpoch()))
+            recordingCycle().power(requested, sessionRuntime.power());
+        if (requested.recordingMode == MotionRecordingMode.ONCE && recordingCycle().completed(requested)) {
+            syncCompletedRecording(requested.recordingRevision);
+            configJson = requested.completedRecording().toJson();
+        }
         MotionConfig cameraSettings = MotionConfig.parse(configJson).cameraConfig();
         ManualCheck check = manualCheck;
         boolean deferSensitivityUntilCheckEnds = false;
@@ -2038,6 +2049,12 @@ public final class MotionDetectorShellMain {
     }
 
     private void resumePersistedConfig() {
+        try {
+            long completedRevision = recordingCycle().completedRevision();
+            if (completedRevision >= 0) syncCompletedRecording(completedRevision);
+        } catch (Throwable failure) {
+            logEvent("recording_cycle_restore_failed", sessionId, "error", CameraViewingDiagnostics.describe(failure));
+        }
         try { ensureOemRetention(); }
         catch (Throwable failure) {
             CameraViewingDiagnostics.failure("oem_retention", "restore", failure);
@@ -2061,6 +2078,10 @@ public final class MotionDetectorShellMain {
         MotionSessionConfigStore.Snapshot saved = configStore.read();
         if (saved == null) return null;
         MotionConfig effective = MotionOemSupport.effective(systemContext, saved.config);
+        if (effective.recordingMode == MotionRecordingMode.ONCE && recordingCycle().completed(effective)) {
+            syncCompletedRecording(effective.recordingRevision);
+            effective = effective.completedRecording();
+        }
         // This is a helper cache, not the user's preferences; retain independent viewing/cellular work.
         return effective == saved.config ? saved : configStore.write(effective.toJson());
     }
@@ -3809,6 +3830,20 @@ public final class MotionDetectorShellMain {
             String epoch = event.optString("source_epoch", "");
             if (epoch.isEmpty() || !epoch.equals(expectedSourceEpoch)) return;
             int value = event.optInt("value", Integer.MIN_VALUE);
+            if ("power".equals(signal) && config != null && config.recordingMode == MotionRecordingMode.ONCE) {
+                try {
+                    MotionConfig previous = config;
+                    if (recordingCycle().power(previous, AvasEventPolicy.normalizedPower(value))) {
+                        logEvent("recording_once_completed", id, "revision", previous.recordingRevision);
+                        syncCompletedRecording(previous.recordingRevision);
+                        configureOnControl(previous.completedRecording().toJson(), cellularCallback, null);
+                        if (!sameSession(id)) return;
+                    }
+                } catch (Exception failure) {
+                    // Persistence must never swallow the power transition that disarms cameras at ON.
+                    logEvent("recording_cycle_failed", id, "error", CameraViewingDiagnostics.describe(failure));
+                }
+            }
             if ("power".equals(signal)) cellular.powerChanged(value);
             if (terminal) {
                 if (warning && "power".equals(signal)
@@ -3831,8 +3866,24 @@ public final class MotionDetectorShellMain {
             applyEligibilityChange(id, change);
             if (sessionRuntime.needsTelemetry()) requestTelemetryRefresh();
         } catch (Throwable error) {
-            System.err.println("motion_telemetry_rejected " + summary(error));
+            logEvent("motion_telemetry_rejected", id, "error", CameraViewingDiagnostics.describe(error));
         }
+    }
+
+    private MotionRecordingCycle recordingCycle() throws java.io.IOException {
+        if (recordingCycle == null) recordingCycle = new MotionRecordingCycle(new File(MotionDetectorProtocol.STATE_ROOT), appUid);
+        return recordingCycle;
+    }
+
+    private void syncCompletedRecording(long revision) {
+        recordingStateWrites.execute(() -> {
+            try {
+                new CameraModeClient(TurnSignalShellMain.shellContext(systemContext)).completeRecording(revision);
+            } catch (Throwable failure) {
+                logEvent("recording_once_sync_failed", sessionId, "revision", revision,
+                        "error", CameraViewingDiagnostics.describe(failure));
+            }
+        });
     }
 
     private void advanceEligibility() {

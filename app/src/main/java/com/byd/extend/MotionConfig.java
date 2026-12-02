@@ -13,6 +13,9 @@ public final class MotionConfig {
     public static final String KEY_RECORDING_SENSITIVITY = "recording_sensitivity";
     public static final int DEFAULT_RECORDING_SENSITIVITY = 1;
     public final boolean warningEnabled, recordingEnabled, audioEnabled, remoteViewingEnabled;
+    public final int recordingMode;
+    public final long recordingRevision;
+    private final boolean recordingAllowed;
     public static final String CELLULAR_PREF = "camera_restore_cellular";
     public static final String CELLULAR_SCREEN_OFF_PREF = "camera_cellular_screen_off";
     public static final String CELLULAR_GENERATION_PREF = "camera_cellular_generation";
@@ -32,7 +35,14 @@ public final class MotionConfig {
         screenOffAfterCellular = json.optBoolean("screenOffAfterCellular", true);
         cellularGeneration = Math.max(0, json.optLong("cellularGeneration", 0));
         warningEnabled = json.optBoolean("warning", false);
-        recordingEnabled = json.optBoolean("enabled", false);
+        Object modeValue = json.opt(MotionRecordingMode.KEY);
+        if (json.has(MotionRecordingMode.KEY) && !(modeValue instanceof Integer))
+            throw new IllegalArgumentException("recordingMode must be an integer");
+        recordingMode = MotionRecordingMode.validate(modeValue instanceof Integer ? (Integer) modeValue
+                : json.optBoolean("enabled", false) ? MotionRecordingMode.ALWAYS : MotionRecordingMode.OFF);
+        recordingRevision = Math.max(0, json.optLong(MotionRecordingMode.REVISION, 0));
+        recordingAllowed = json.optBoolean("recordingAllowed", true);
+        recordingEnabled = recordingMode != MotionRecordingMode.OFF && recordingAllowed;
         audioEnabled = json.optBoolean("audio", false);
         remoteViewingEnabled = json.optBoolean("remoteViewingEnabled", false);
         recordingSensitivity = bounded(json.optInt("recordingSensitivity",
@@ -67,6 +77,10 @@ public final class MotionConfig {
     public static MotionConfig read(Context context) {
         SharedPreferences screen = context.getSharedPreferences(SCREEN_PREFS, Context.MODE_PRIVATE);
         SharedPreferences recording = context.getSharedPreferences(RECORDING_PREFS, Context.MODE_PRIVATE);
+        int selectedMode = MotionRecordingMode.read(recording);
+        SharedPreferences common = context.getSharedPreferences("settings", Context.MODE_PRIVATE);
+        if (common.getInt(RecordingWidgetStore.MODE, -1) != selectedMode)
+            common.edit().putInt(RecordingWidgetStore.MODE, selectedMode).apply();
         JSONObject json = new JSONObject(recording.getAll());
         int lock = normalizeLockMode(screen.getInt("lock", 1));
         try {
@@ -111,15 +125,21 @@ public final class MotionConfig {
     /** Effective runtime settings only; the app's saved choices are retained. */
     MotionConfig withoutMotionDetection() {
         try {
-            JSONObject json = new JSONObject(toJson()).put("warning", false).put("enabled", false);
+            JSONObject json = new JSONObject(toJson()).put("warning", false).put("recordingAllowed", false);
             return new MotionConfig(json);
         } catch (JSONException impossible) { throw new IllegalStateException(impossible); }
     }
     public boolean anyEnabled() { return motionEnabled() || remoteViewingEnabled; }
+    MotionConfig completedRecording() {
+        try { return parse(new JSONObject(toJson()).put(MotionRecordingMode.KEY, MotionRecordingMode.OFF)
+                .put("enabled", false).toString()); }
+        catch (JSONException impossible) { throw new IllegalStateException(impossible); }
+    }
     public boolean requiresHelper() { return anyEnabled() || restoreCellular; }
     boolean onlyInPlaceMotionChangesDifferFrom(MotionConfig other) {
         return other != null && (warningEnabled != other.warningEnabled
                 || recordingEnabled != other.recordingEnabled
+                || recordingMode != other.recordingMode || recordingRevision != other.recordingRevision
                 || !channels.equals(other.channels)
                 || recordingSensitivity != other.recordingSensitivity
                 || restoreCellular != other.restoreCellular || cellularGeneration != other.cellularGeneration
@@ -162,6 +182,8 @@ public final class MotionConfig {
     public String toJson() {
         try {
             return new JSONObject().put("warning", warningEnabled).put("enabled", recordingEnabled)
+                    .put(MotionRecordingMode.KEY, recordingMode).put(MotionRecordingMode.REVISION, recordingRevision)
+                    .put("recordingAllowed", recordingAllowed)
                     .put(CameraChannelBindings.KEY, channels.toString())
                     .put("restoreCellular", restoreCellular).put("cellularGeneration", cellularGeneration)
                     .put("screenOffAfterCellular", screenOffAfterCellular)

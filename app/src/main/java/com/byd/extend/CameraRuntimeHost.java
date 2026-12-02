@@ -26,7 +26,7 @@ final class CameraRuntimeHost {
     static final int VIEW_ATTACH = 22, VIEW_DETACH = 23, VIEW_REGISTER_HELPER = 24,
             VIEW_UPDATE_OUTPUT = 25, VIEW_MARK_CHANNEL_UNAVAILABLE = 26,
             VIEW_UPDATE_CABIN_MIRROR = 27, UPDATE_DISPLAY_STATE = 29, NATIVE_DIRECTION_ACK = 30, DISTANCE_PREVIEW = 31, DISTANCE_TOGGLE = 32,
-            REFRESH_OEM_PACKAGE = 35;
+            REFRESH_OEM_PACKAGE = 35, RECORDING_WIDGET_EDITOR = 36;
     static final String CALLBACK = "com.byd.extend.ICameraRuntimeClient";
     static final int POWER_QUICKBOOT = 1, POWER_SCREEN_OFF = 2, POWER_SCREEN_ON = 3,
             POWER_USER_PRESENT = 4;
@@ -59,6 +59,7 @@ final class CameraRuntimeHost {
     private boolean distanceRadarNeeded;
     private long radarEpoch;
     private final DistanceWidgetController distance;
+    private final RecordingWidgetController recordingWidget;
     private final Context distanceIdentity;
     private ReverseCameraController reverse;
     private RearviewMirrorController mirror;
@@ -143,6 +144,8 @@ final class CameraRuntimeHost {
         distanceHandler = new Handler(distanceThread.getLooper());
         distance = new DistanceWidgetController(context, distanceIdentity, distanceHandler, this::event,
                 frame -> sendToClient(DISTANCE_FRAME, null, frame), this::distanceRadarDemand);
+        recordingWidget = new RecordingWidgetController(context,
+                new Handler(android.os.Looper.getMainLooper()), this::event);
         helper = new CameraHelperMain.HelperBinder(context, handler, this::acceptCameraLine);
         context.settings.setChangeListener(delta -> post(() -> send(PREFERENCES, null, Bundle.EMPTY)));
     }
@@ -163,7 +166,8 @@ final class CameraRuntimeHost {
                 ? data.readBundle(getClass().getClassLoader()) : null;
         IBinder callback = operation == ATTACH ? data.readStrongBinder() : null;
         boolean flag = operation == ATTACH || operation == SETTINGS
-                || operation == VISIBILITY || operation == PREVIEW || operation == DISTANCE_PREVIEW ? data.readInt() != 0 : false;
+                || operation == VISIBILITY || operation == PREVIEW || operation == DISTANCE_PREVIEW
+                || operation == RECORDING_WIDGET_EDITOR ? data.readInt() != 0 : false;
         boolean initialVisible = operation == ATTACH && data.readInt() != 0;
         boolean initialPreview = operation == ATTACH && data.readInt() != 0;
         int platformValue = operation == PANO || operation == POWER ? data.readInt() : 0;
@@ -235,6 +239,8 @@ final class CameraRuntimeHost {
                     retained = lifetime.attach(callback, () -> initializeForCaller(false));
                     distance.visibility(initialVisible);
                     distance.settingsChanged();
+                    recordingWidget.settingsChanged();
+                    recordingWidget.appVisibility(initialVisible);
                     if (retained && initialAppSnapshot) {
                         BlindSpotOverlayController.migrateOverlayPreferences(context.settings);
                         CameraMeshPreparation.warmSettings(context);
@@ -249,6 +255,7 @@ final class CameraRuntimeHost {
                 case SETTINGS:
                     context.overlayAllowed = flag;
                     Bundle unsaved = context.settings.updateFromClient(settings);
+                    recordingWidget.settingsChanged();
                     helper.updateCameraChannels();
                     CameraMeshPreparation.warmSettings(context);
                     if (!"sync".equals(scope)) applySettings(scope);
@@ -282,6 +289,7 @@ final class CameraRuntimeHost {
                 case NAV_VOLUME: platformSignal.accept(operation, 0); break;
                 case DETACH: clientDied(owner); break;
                 case VISIBILITY: setVisibility(flag); break;
+                case RECORDING_WIDGET_EDITOR: recordingWidget.editor(flag); break;
                 case PREVIEW:
                     preview = flag;
                     applyVehiclePower();
@@ -1113,11 +1121,20 @@ final class CameraRuntimeHost {
 
     private void setVisibility(boolean next) {
         context.uiVisible = next;
+        recordingWidget.appVisibility(next);
         if (visible == next) return;
         visible = next;
         mirror.appVisibility(next); blind.setUiHidden(next); parking.setUiHidden(next);
         if (!next) preview = false;
         applyVehiclePower();
+    }
+
+    void recordingWidgetUpdated(Bundle snapshot) {
+        RecordingWidgetStore.validateSnapshot(snapshot);
+        Bundle applied = new Bundle(snapshot);
+        for (String key : snapshot.keySet()) if (context.settings.hasPending(key)) applied.remove(key);
+        context.settings.updateFromClient(applied);
+        recordingWidget.settingsChanged();
     }
 
     private void applyVehiclePower() {
@@ -1192,6 +1209,7 @@ final class CameraRuntimeHost {
     }
 
     private void applySettings(String scope) {
+        if ("recording_widget".equals(scope)) return;
         if ("warning".equals(scope)) blind.applyWarningSettings();
         else if ("trigger".equals(scope)) blind.applyTriggerSettings();
         else if ("parking".equals(scope)) { parking.settingsChanged(); distance.settingsChanged(); }
@@ -1299,6 +1317,7 @@ final class CameraRuntimeHost {
         vehiclePowerFailureCount = failures;
         vehiclePowerStateLine = line;
         if (distanceChanged) distance.power(known && !off);
+        recordingWidget.power(known && !off && failures == 0);
         boolean changed = wasAllowed != vehiclePower.ordinaryAllowed();
         handler.post(() -> {
             if (lifetime.stopped()) return;
@@ -1605,6 +1624,7 @@ final class CameraRuntimeHost {
     void shutdown() {
         if (lifetime.stopped()) return;
         distance.shutdown();
+        recordingWidget.shutdown();
         try { call("shutdown", () -> { stopOnHandler(); return null; }); }
         catch (Exception error) { event("camera_runtime_shutdown_error", "failure",
                 com.byd.extend.remote.CameraViewingDiagnostics.describe(error)); }

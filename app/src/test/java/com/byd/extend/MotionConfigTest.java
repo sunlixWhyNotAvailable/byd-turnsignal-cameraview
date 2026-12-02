@@ -15,7 +15,8 @@ public class MotionConfigTest {
         assertTrue(effective.remoteViewingEnabled);
         assertTrue(effective.restoreCellular);
         assertTrue(effective.requiresHelper());
-        JSONObject expected = new JSONObject(saved).put("warning", false).put("enabled", false);
+        JSONObject expected = new JSONObject(saved).put("warning", false).put("enabled", false)
+                .put("recordingAllowed", false);
         JSONObject actual = new JSONObject(effective.toJson());
         assertEquals(expected.length(), actual.length());
         for (java.util.Iterator<String> keys = expected.keys(); keys.hasNext();) {

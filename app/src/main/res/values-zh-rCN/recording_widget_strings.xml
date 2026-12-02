@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="motion_record_mode">"录像模式"</string>
+  <string name="motion_record_mode_off">"关闭"</string>
+  <string name="motion_record_mode_once">"单次"</string>
+  <string name="motion_record_mode_always">"始终"</string>
+  <string name="motion_record_once_hint">"单次模式将在下次停车时启用移动录像；如果车辆已经熄火，则用于本次停车。下次启动车辆时自动切换为关闭。"</string>
+  <string name="motion_record_widget">"录像悬浮窗"</string>
+  <string name="motion_record_widget_hint">"仅在车辆启动且屏幕亮起时显示。隐藏悬浮窗不会更改录像模式。"</string>
+  <string name="motion_record_widget_appearance">"悬浮窗外观"</string>
+  <string name="motion_record_widget_size">"悬浮窗大小"</string>
+  <string name="motion_record_widget_transparency">"悬浮窗透明度"</string>
+  <string name="motion_record_widget_background">"悬浮窗背景"</string>
+  <string name="motion_record_widget_always_color">"始终模式指示点"</string>
+  <string name="motion_record_widget_once_color">"单次模式指示点"</string>
+  <string name="motion_record_widget_gestures">"点按选择模式，拖动调整位置。长按一秒可隐藏，重新打开 BYD Extend 后恢复。"</string>
+  <string name="motion_record_widget_hidden">"移动录像悬浮窗已隐藏。打开 BYD Extend 可恢复。"</string>
+  <string name="motion_record_widget_permission">"允许显示在其他应用上层"</string>
+  <string name="motion_record_widget_error">"无法显示录制控件。详情请查看 BYD Extend 日志。"</string>
+</resources>

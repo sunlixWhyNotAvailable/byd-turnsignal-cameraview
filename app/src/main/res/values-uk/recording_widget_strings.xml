@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="motion_record_mode">"Режим запису"</string>
+  <string name="motion_record_mode_off">"Вимкнено"</string>
+  <string name="motion_record_mode_once">"Разово"</string>
+  <string name="motion_record_mode_always">"Постійно"</string>
+  <string name="motion_record_once_hint">"«Разово» активує запис на наступну стоянку, а на вже вимкненому авто — на поточну. Після наступного увімкнення авто режим зміниться на «Вимкнено»."</string>
+  <string name="motion_record_widget">"Плаваючий віджет запису"</string>
+  <string name="motion_record_widget_hint">"Показується лише на увімкненому авто й увімкненому екрані. Приховування віджета не змінює режим запису."</string>
+  <string name="motion_record_widget_appearance">"Вигляд віджета"</string>
+  <string name="motion_record_widget_size">"Розмір віджета"</string>
+  <string name="motion_record_widget_transparency">"Прозорість віджета"</string>
+  <string name="motion_record_widget_background">"Тло віджета"</string>
+  <string name="motion_record_widget_always_color">"Індикатор «Постійно»"</string>
+  <string name="motion_record_widget_once_color">"Індикатор «Разово»"</string>
+  <string name="motion_record_widget_gestures">"Тап — вибір режиму. Перетягування — переміщення. Утримання 1 секунду — приховати до наступного відкриття BYD Extend."</string>
+  <string name="motion_record_widget_hidden">"Віджет запису руху приховано. Відкрийте BYD Extend, щоб повернути."</string>
+  <string name="motion_record_widget_permission">"Дозволити показ поверх інших застосунків"</string>
+  <string name="motion_record_widget_error">"Не вдалося показати віджет запису. Подробиці — у журналах BYD Extend."</string>
+</resources>

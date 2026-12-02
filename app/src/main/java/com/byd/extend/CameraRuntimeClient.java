@@ -43,6 +43,7 @@ final class CameraRuntimeClient {
     private volatile boolean visible;
     private volatile boolean preview;
     private volatile boolean distancePreview;
+    private volatile boolean recordingWidgetEditing;
     private volatile boolean detached;
     private final LatestValueDispatcher<Bundle> distanceFrames = new LatestValueDispatcher<>(
             mainHandler::post, (frame, token) -> { if (!detached) acceptDistanceFrame(frame); });
@@ -242,6 +243,7 @@ final class CameraRuntimeClient {
                 command(CameraRuntimeHost.VISIBILITY, visible, "", null);
                 if (preview) command(CameraRuntimeHost.PREVIEW, true, "", null);
                 if (distancePreview) command(CameraRuntimeHost.DISTANCE_PREVIEW, true, "", null);
+                if (recordingWidgetEditing && visible) command(CameraRuntimeHost.RECORDING_WIDGET_EDITOR, true, "", null);
                 handler.post(this::platformAttached);
                 MotionDetectorClient.notifyCameraHostReady(context);
                 // A new host needs the viewing capability registered again, without a polling loop.
@@ -306,7 +308,15 @@ final class CameraRuntimeClient {
         if (value && !visible) reconcilePackage = true;
         visible = value;
         if (!value) preview = false;
-        if (connect()) command(CameraRuntimeHost.VISIBILITY, value, "", null);
+        if (connect()) {
+            command(CameraRuntimeHost.VISIBILITY, value, "", null);
+            if (value && recordingWidgetEditing) command(CameraRuntimeHost.RECORDING_WIDGET_EDITOR, true, "", null);
+        }
+    }
+
+    synchronized void recordingWidgetEditor(boolean open) {
+        recordingWidgetEditing = open;
+        if (connect()) command(CameraRuntimeHost.RECORDING_WIDGET_EDITOR, open, "", null);
     }
 
     void setUiState(boolean visible, boolean preview) {
@@ -553,7 +563,8 @@ final class CameraRuntimeClient {
                     || operation == CameraRuntimeHost.NATIVE_DIRECTION_ACK)
                 data.writeBundle(bundle);
             if (operation == CameraRuntimeHost.SETTINGS || operation == CameraRuntimeHost.VISIBILITY
-                    || operation == CameraRuntimeHost.PREVIEW || operation == CameraRuntimeHost.DISTANCE_PREVIEW) data.writeInt(flag ? 1 : 0);
+                    || operation == CameraRuntimeHost.PREVIEW || operation == CameraRuntimeHost.DISTANCE_PREVIEW
+                    || operation == CameraRuntimeHost.RECORDING_WIDGET_EDITOR) data.writeInt(flag ? 1 : 0);
             if (operation == CameraRuntimeHost.PANO || operation == CameraRuntimeHost.POWER)
                 data.writeInt(platformValue);
             if (operation == CameraRuntimeHost.SETTINGS || operation == CameraRuntimeHost.PANO)

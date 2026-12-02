@@ -60,6 +60,8 @@ final class MotionSessionConfigStore {
             if (!MotionDetectorProtocol.validSession(id))
                 throw new IOException("Motion config session ID invalid");
             MotionConfig config = MotionConfig.parse(envelope.getString("config")).cameraConfig();
+            if (config.recordingMode == MotionRecordingMode.ONCE
+                    && new MotionRecordingCycle(root, ownerUid).completed(config)) config = config.completedRecording();
             if (!config.requiresHelper()) return null;
             return new Snapshot(id, config);
         } catch (JSONException invalid) {
@@ -68,9 +70,11 @@ final class MotionSessionConfigStore {
     }
 
     synchronized Snapshot write(String configJson) throws IOException {
-        final MotionConfig config;
+        MotionConfig config;
         try { config = MotionConfig.parse(configJson).cameraConfig(); }
         catch (JSONException invalid) { throw new IOException("invalid Motion config", invalid); }
+        if (config.recordingMode == MotionRecordingMode.ONCE
+                && new MotionRecordingCycle(root, ownerUid).completed(config)) config = config.completedRecording();
         if (!config.requiresHelper()) {
             delete();
             return null;

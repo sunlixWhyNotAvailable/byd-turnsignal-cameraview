@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="motion_record_mode">"Recording mode"</string>
+  <string name="motion_record_mode_off">"Off"</string>
+  <string name="motion_record_mode_once">"Once"</string>
+  <string name="motion_record_mode_always">"Always"</string>
+  <string name="motion_record_once_hint">"Once arms motion recording for the next parking session, or for the current session if the vehicle is already off. It switches to Off when the vehicle is next turned on."</string>
+  <string name="motion_record_widget">"Floating recording widget"</string>
+  <string name="motion_record_widget_hint">"Shown only while the vehicle and screen are on. Hiding the widget does not change the recording mode."</string>
+  <string name="motion_record_widget_appearance">"Widget appearance"</string>
+  <string name="motion_record_widget_size">"Widget size"</string>
+  <string name="motion_record_widget_transparency">"Widget transparency"</string>
+  <string name="motion_record_widget_background">"Widget background"</string>
+  <string name="motion_record_widget_always_color">"Always indicator"</string>
+  <string name="motion_record_widget_once_color">"Once indicator"</string>
+  <string name="motion_record_widget_gestures">"Tap to choose a mode. Drag to move. Hold for 1 second to hide until BYD Extend is opened again."</string>
+  <string name="motion_record_widget_hidden">"Motion recording widget hidden. Open BYD Extend to restore it."</string>
+  <string name="motion_record_widget_permission">"Allow display over other apps"</string>
+  <string name="motion_record_widget_error">"Unable to display the recording widget. Details are in the BYD Extend logs."</string>
+</resources>

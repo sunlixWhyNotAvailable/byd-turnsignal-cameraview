@@ -27,6 +27,10 @@ public final class CameraModeSettings extends ContentProvider {
     public static final String METHOD_SNAPSHOT = "snapshot";
     public static final String METHOD_SET = "set";
     public static final String METHOD_SET_SETTING = "setSetting";
+    static final String METHOD_COMPLETE_RECORDING = "completeRecording";
+    static final String METHOD_WIDGET = "recordingWidget";
+    static final String METHOD_WIDGET_MODE = "recordingWidgetMode";
+    public static final String SETTING_RECORDING_MODE = "recordingMode";
     public static final String SETTING_MIRROR_CABIN = "mirrorCabin";
     public static final String SETTING_RECORDING_SENSITIVITY = "recordingSensitivity";
     public static final String SETTING_VIEWING_QUALITY = "viewingQuality";
@@ -42,15 +46,31 @@ public final class CameraModeSettings extends ContentProvider {
     @Override public Bundle call(String method, String arg, Bundle extras) {
         if (METHOD_BLIND_WINDOWS.equals(method))
             return connectBlindWindows(extras);
-        verifyCaller();
+        if (METHOD_COMPLETE_RECORDING.equals(method)) verifyMotionCaller();
+        else if (METHOD_WIDGET.equals(method) || METHOD_WIDGET_MODE.equals(method)) verifyRuntimeCaller();
+        else verifyCaller();
         long callerIdentity = Binder.clearCallingIdentity();
         try {
+            if (METHOD_COMPLETE_RECORDING.equals(method)) {
+                if (extras == null || extras.size() != 1 || !(extras.get("revision") instanceof Long))
+                    throw new IllegalArgumentException("recording completion requires one revision");
+                boolean changed = MotionRecordingMode.complete(getContext().getSharedPreferences(
+                        MotionConfig.RECORDING_PREFS, Context.MODE_PRIVATE), extras.getLong("revision"));
+                if (changed) {
+                    MotionRuntime.settingsChanged(getContext());
+                    RecordingWidgetStore.notifyRuntime(getContext());
+                }
+                Bundle result = new Bundle(); result.putBoolean("completed", true); return result;
+            }
+            if (METHOD_WIDGET.equals(method)) return RecordingWidgetStore.provider(getContext(), extras);
             if (METHOD_SNAPSHOT.equals(method)) {
                 if (arg != null || extras != null && !extras.isEmpty())
                     throw new IllegalArgumentException("snapshot accepts no arguments");
                 return snapshot(getContext());
             }
-            boolean setting = METHOD_SET_SETTING.equals(method);
+            boolean setting = METHOD_SET_SETTING.equals(method) || METHOD_WIDGET_MODE.equals(method);
+            if (METHOD_WIDGET_MODE.equals(method) && !SETTING_RECORDING_MODE.equals(arg))
+                throw new IllegalArgumentException("widget may change only recording mode");
             if (!METHOD_SET.equals(method) && !setting)
                 throw new IllegalArgumentException("unsupported camera mode operation");
             String valueKey = setting ? "value" : KEY_ENABLED;
@@ -62,7 +82,8 @@ public final class CameraModeSettings extends ContentProvider {
                 throw new IllegalArgumentException("set requires one boolean enabled value");
             try {
                 if (setting) {
-                    persistSettingPreference(getContext(), arg, value, "html");
+                    if (SETTING_RECORDING_MODE.equals(arg)) MotionRuntime.setRecordingMode(getContext(), (Integer) value);
+                    else persistSettingPreference(getContext(), arg, value, "html");
                     if (SETTING_RECORDING_SENSITIVITY.equals(arg))
                         MotionRuntime.settingsChanged(getContext());
                 } else MotionRuntime.setModeEnabled(getContext(), arg, (Boolean) value);
@@ -88,6 +109,11 @@ public final class CameraModeSettings extends ContentProvider {
                 result.putString("errorRef", reference);
                 return result;
             }
+        } catch (RuntimeException failure) {
+            Log.e(TAG, "camera_mode_operation_failed operation=" + method, failure);
+            com.byd.extend.remote.CameraViewingDiagnostics.initializeApp(getContext());
+            com.byd.extend.remote.CameraViewingDiagnostics.failure("camera_mode_" + method, "shared", failure);
+            throw failure;
         } finally {
             Binder.restoreCallingIdentity(callerIdentity);
         }
@@ -95,6 +121,9 @@ public final class CameraModeSettings extends ContentProvider {
 
     /** Strict value types are shared by HTTP intake, Binder and local persistence. */
     public static void validateSetting(String setting, Object value) {
+        if (SETTING_RECORDING_MODE.equals(setting) && value instanceof Integer) {
+            MotionRecordingMode.validate((Integer) value); return;
+        }
         if (SETTING_MIRROR_CABIN.equals(setting) && value instanceof Boolean) return;
         if (SETTING_RECORDING_SENSITIVITY.equals(setting) && value instanceof Integer
                 && (Integer) value >= 0 && (Integer) value <= 2) return;
@@ -169,6 +198,8 @@ public final class CameraModeSettings extends ContentProvider {
                     new SecurityException("Motion recording storage permission is not granted"));
 
         SharedPreferences preferences = target.getSharedPreferences(preferencesName, Context.MODE_PRIVATE);
+        if (MODE_RECORDING.equals(mode)) return MotionRecordingMode.save(preferences,
+                enabled ? MotionRecordingMode.ALWAYS : MotionRecordingMode.OFF);
         if (preferences.getBoolean(KEY_ENABLED, false) == enabled) return false;
         if (!preferences.edit().putBoolean(KEY_ENABLED, enabled).commit())
             throw modeFailure("persistence_failed",
@@ -183,6 +214,7 @@ public final class CameraModeSettings extends ContentProvider {
         result.putBoolean("motionAvailable", MotionOemSupport.isAvailable(context));
         result.putBoolean("tabletEnabled", config.warningEnabled);
         result.putBoolean("recordingEnabled", config.recordingEnabled);
+        result.putInt(SETTING_RECORDING_MODE, config.recordingMode);
         result.putBoolean(SETTING_MIRROR_CABIN, context.getSharedPreferences("settings", Context.MODE_PRIVATE)
                 .getBoolean(RemoteCameraView.MIRROR_CABIN_PREFERENCE_KEY, false));
         result.putInt(SETTING_RECORDING_SENSITIVITY, config.recordingSensitivity);
@@ -221,6 +253,51 @@ public final class CameraModeSettings extends ContentProvider {
         } catch (Exception error) {
             Log.e(TAG, "connect tablet blind windows", error);
             throw new IllegalStateException("connect tablet blind windows", error);
+        }
+    }
+
+    private IBinder registered(String service) throws Exception {
+        return (IBinder) Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, service);
+    }
+
+    private void verifyRuntimeCaller() {
+        getContext().enforceCallingPermission(Manifest.permission.DUMP, "widget requires DUMP");
+        Parcel data = Parcel.obtain(), reply = Parcel.obtain();
+        try {
+            if (Binder.getCallingUid() != 2000) throw new SecurityException("widget requires shell UID");
+            IBinder helper = registered(TurnSignalShellProtocol.SERVICE_NAME);
+            if (helper == null) throw new SecurityException("registered runtime missing");
+            data.writeInterfaceToken(TurnSignalShellProtocol.DESCRIPTOR);
+            if (!helper.transact(TurnSignalShellProtocol.TX_PING, data, reply, 0))
+                throw new SecurityException("runtime identity ping rejected");
+            reply.readException();
+            int protocol = reply.readInt(), build = reply.readInt(), pid = reply.readInt();
+            boolean apkMatches = CameraViewingShellProtocol.currentApkIdentity(getContext()).equals(reply.readString());
+            if (protocol != TurnSignalShellProtocol.VERSION || build != BuildConfig.VERSION_CODE
+                    || pid != Binder.getCallingPid() || !apkMatches || reply.dataAvail() != 0)
+                throw new SecurityException("widget runtime identity mismatch: protocol=" + protocol
+                        + " build=" + build + " registered_pid=" + pid + " caller_pid=" + Binder.getCallingPid()
+                        + " apk_matches=" + apkMatches);
+        } catch (Exception failure) {
+            com.byd.extend.remote.CameraViewingDiagnostics.initializeApp(getContext());
+            com.byd.extend.remote.CameraViewingDiagnostics.failure("recording_widget_caller", "shared", failure);
+            throw new SecurityException("widget caller verification failed", failure);
+        }
+        finally { data.recycle(); reply.recycle(); }
+    }
+
+    private void verifyMotionCaller() {
+        getContext().enforceCallingPermission(Manifest.permission.DUMP, "recording completion requires DUMP");
+        try {
+            if (Binder.getCallingUid() != 2000) throw new SecurityException("recording completion requires shell UID");
+            IBinder worker = registered(MotionDetectorProtocol.SERVICE_NAME);
+            if (MotionDetectorClient.verifiedWorkerPid(worker,
+                    CameraViewingShellProtocol.currentApkIdentity(getContext())) != Binder.getCallingPid())
+                throw new SecurityException("recording completion worker mismatch");
+        } catch (Exception failure) {
+            com.byd.extend.remote.CameraViewingDiagnostics.initializeApp(getContext());
+            com.byd.extend.remote.CameraViewingDiagnostics.failure("recording_completion_caller", "shared", failure);
+            throw new SecurityException("recording completion caller verification failed", failure);
         }
     }
 

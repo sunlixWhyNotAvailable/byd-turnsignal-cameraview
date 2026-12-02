@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="motion_record_mode">"Режим записи"</string>
+  <string name="motion_record_mode_off">"Выключено"</string>
+  <string name="motion_record_mode_once">"Однократно"</string>
+  <string name="motion_record_mode_always">"Постоянно"</string>
+  <string name="motion_record_once_hint">"«Однократно» активирует запись на следующую стоянку, а на уже выключенном авто — на текущую. После следующего включения авто режим изменится на «Выключено»."</string>
+  <string name="motion_record_widget">"Плавающий виджет записи"</string>
+  <string name="motion_record_widget_hint">"Показывается только при включённых авто и экране. Скрытие виджета не меняет режим записи."</string>
+  <string name="motion_record_widget_appearance">"Вид виджета"</string>
+  <string name="motion_record_widget_size">"Размер виджета"</string>
+  <string name="motion_record_widget_transparency">"Прозрачность виджета"</string>
+  <string name="motion_record_widget_background">"Фон виджета"</string>
+  <string name="motion_record_widget_always_color">"Индикатор «Постоянно»"</string>
+  <string name="motion_record_widget_once_color">"Индикатор «Однократно»"</string>
+  <string name="motion_record_widget_gestures">"Нажатие — выбор режима. Перетаскивание — перемещение. Удержание 1 секунду — скрыть до следующего открытия BYD Extend."</string>
+  <string name="motion_record_widget_hidden">"Виджет записи движения скрыт. Откройте BYD Extend, чтобы вернуть."</string>
+  <string name="motion_record_widget_permission">"Разрешить показ поверх других приложений"</string>
+  <string name="motion_record_widget_error">"Не удалось показать виджет записи. Подробности — в журналах BYD Extend."</string>
+</resources>

@@ -35,6 +35,22 @@ public final class CameraModeClient implements AutoCloseable {
         }
     }
 
+    void completeRecording(long revision) throws Exception {
+        Bundle extras = new Bundle(); extras.putLong("revision", revision);
+        Bundle result = request(CameraModeSettings.METHOD_COMPLETE_RECORDING, null, extras);
+        if (result == null || !result.getBoolean("completed"))
+            throw new IllegalStateException("recording completion not acknowledged");
+    }
+
+    Bundle widget(Bundle changes) throws Exception {
+        return request(CameraModeSettings.METHOD_WIDGET, null, changes);
+    }
+
+    JSONObject setWidgetRecordingMode(int mode) throws Exception {
+        Bundle extras = new Bundle(); extras.putInt("value", MotionRecordingMode.validate(mode));
+        return write(CameraModeSettings.METHOD_WIDGET_MODE, CameraModeSettings.SETTING_RECORDING_MODE, extras);
+    }
+
     public JSONObject setMode(String mode, boolean enabled) throws Exception {
         if (!CameraModeSettings.MODE_TABLET.equals(mode)
                 && !CameraModeSettings.MODE_RECORDING.equals(mode))
@@ -103,6 +119,8 @@ public final class CameraModeClient implements AutoCloseable {
                     new IllegalStateException("app mode snapshot is unavailable"));
         Object tablet = response.get("tabletEnabled");
         Object recording = response.get("recordingEnabled");
+        Object recordingMode = response.get(CameraModeSettings.SETTING_RECORDING_MODE);
+        CameraModeSettings.validateSetting(CameraModeSettings.SETTING_RECORDING_MODE, recordingMode);
         Object mirror = response.get(CameraModeSettings.SETTING_MIRROR_CABIN);
         Object sensitivity = response.get(CameraModeSettings.SETTING_RECORDING_SENSITIVITY);
         Object quality = response.get(CameraModeSettings.SETTING_VIEWING_QUALITY);
@@ -124,6 +142,7 @@ public final class CameraModeClient implements AutoCloseable {
                 .put("motionAvailable", response.getBoolean("motionAvailable", true))
                 .put("tabletEnabled", (Boolean) tablet)
                 .put("recordingEnabled", (Boolean) recording)
+                .put(CameraModeSettings.SETTING_RECORDING_MODE, recordingMode)
                 .put(CameraModeSettings.SETTING_MIRROR_CABIN, mirror)
                 .put(CameraModeSettings.SETTING_RECORDING_SENSITIVITY, sensitivity)
                 .put(CameraModeSettings.SETTING_VIEWING_QUALITY, quality)

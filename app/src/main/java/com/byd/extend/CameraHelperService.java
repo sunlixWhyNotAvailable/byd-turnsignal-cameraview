@@ -86,6 +86,7 @@ public final class CameraHelperService extends Service {
     private static final String ACTION_MIRROR_SETTINGS_CHANGED =
             "com.byd.extend.action.MIRROR_SETTINGS_CHANGED";
     private static final String ACTION_DISTANCE_PREVIEW = "com.byd.extend.action.DISTANCE_PREVIEW";
+    private static final String ACTION_RECORDING_WIDGET_EDITOR = "com.byd.extend.action.RECORDING_WIDGET_EDITOR";
     private static final String ACTION_DISTANCE_TOGGLE = "com.byd.extend.action.DISTANCE_TOGGLE";
     private static final String ACTION_MIRROR_BUTTON =
             "com.byd.extend.action.MIRROR_BUTTON";
@@ -602,6 +603,16 @@ public final class CameraHelperService extends Service {
                 .setAction(ACTION_DISTANCE_PREVIEW).putExtra(EXTRA_ENABLED, enabled));
     }
 
+    public static void recordingWidgetEditor(Context context, boolean open) {
+        try {
+            context.startService(new Intent(context, CameraHelperService.class)
+                    .setAction(ACTION_RECORDING_WIDGET_EDITOR).putExtra(EXTRA_ENABLED, open));
+        } catch (RuntimeException failure) {
+            com.byd.extend.remote.CameraViewingDiagnostics.initializeApp(context);
+            com.byd.extend.remote.CameraViewingDiagnostics.failure("recording_widget_editor_" + open, "shared", failure);
+        }
+    }
+
     static void distanceToggle(Context context) {
         context.startService(new Intent(context, CameraHelperService.class).setAction(ACTION_DISTANCE_TOGGLE));
     }
@@ -614,6 +625,11 @@ public final class CameraHelperService extends Service {
     static void cameraSettingsChanged(Context context) {
         context.startService(new Intent(context, CameraHelperService.class)
                 .setAction(ACTION_CAMERA_SETTINGS_CHANGED));
+    }
+
+    static void recordingWidgetSettingsChanged(Context context) {
+        context.startService(new Intent(context, CameraHelperService.class)
+                .setAction(ACTION_CAMERA_SETTINGS_CHANGED).putExtra(EXTRA_REASON, "recording_widget"));
     }
 
     static void mirrorSettingsChanged(Context context) {
@@ -1212,6 +1228,7 @@ public final class CameraHelperService extends Service {
         }
         ensureHelperStarted();
         if (ACTION_DISTANCE_PREVIEW.equals(action)) cameraRuntime.distancePreview(command.enabled);
+        if (ACTION_RECORDING_WIDGET_EDITOR.equals(action)) cameraRuntime.recordingWidgetEditor(command.enabled);
         if (ACTION_DISTANCE_TOGGLE.equals(action)) cameraRuntime.distanceToggle();
         if (ACTION_CALLS_CONFIGURE.equals(action)) {
             helper.configureCalls(CallsRuntime.requiresRescueSubscription(this));
@@ -1230,7 +1247,7 @@ public final class CameraHelperService extends Service {
                     settings.getBoolean("music_capture_focus_on_open", true),
                     settings.getBoolean("music_engine_visualization_enabled", false));
         } else if (ACTION_CAMERA_SETTINGS_CHANGED.equals(action)) {
-            cameraRuntime.settingsChanged("all");
+            cameraRuntime.settingsChanged("recording_widget".equals(command.reason) ? "recording_widget" : "all");
         } else if (ACTION_CAMERA_CHANNELS_CHANGED.equals(action)) {
             cameraRuntime.settingsChanged("sync");
             if (motionRuntime != null) motionRuntime.refresh();
@@ -2035,7 +2052,8 @@ public final class CameraHelperService extends Service {
                 && AvasRecoveryPolicy.daemonRequired(
                 GuardRecovery.shouldRecover(this),
                 GuardRecovery.isUserShutdownActive(this),
-                AvasNotificationAccess.hasEnabledAvasAudio(settings) || MotionConfig.readEffective(this).requiresHelper());
+                AvasNotificationAccess.hasEnabledAvasAudio(settings) || MotionConfig.readEffective(this).requiresHelper()
+                        || settings.getBoolean("record_widget_enabled", false));
     }
 
     private boolean logcatRecordingRequested(SharedPreferences settings) {

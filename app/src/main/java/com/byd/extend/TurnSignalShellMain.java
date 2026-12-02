@@ -115,6 +115,7 @@ public final class TurnSignalShellMain {
         private final Handler guardHandler;
         private final int appUid;
         private final int versionCode;
+        private final String apkIdentity;
         private final TurnSignalGuardRuntime runtime;
         private final BlindSpotWarningRuntime warningRuntime;
         private final ReverseGearRuntime reverseGearRuntime;
@@ -178,6 +179,8 @@ public final class TurnSignalShellMain {
             this.handler = handler;
             this.appUid = appUid;
             this.versionCode = versionCode;
+            try { this.apkIdentity = CameraViewingShellProtocol.currentApkIdentity(context); }
+            catch (Exception failure) { throw new IllegalStateException("helper APK identity unavailable", failure); }
             this.processTerminator = processTerminator;
             powerManager = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
             awakeSession = loadAwakeSession();
@@ -255,6 +258,13 @@ public final class TurnSignalShellMain {
             }
             try {
                 data.enforceInterface(TurnSignalShellProtocol.DESCRIPTOR);
+                if (code == TurnSignalShellProtocol.TX_RECORDING_WIDGET_REFRESH) {
+                    android.os.Bundle snapshot = data.readBundle(getClass().getClassLoader());
+                    if (snapshot == null || data.dataAvail() != 0)
+                        throw new IllegalArgumentException("recording widget snapshot required");
+                    if (cameraRuntime != null) cameraRuntime.recordingWidgetUpdated(snapshot);
+                    reply.writeNoException(); return true;
+                }
                 if (code == TurnSignalShellProtocol.TX_LEGACY_ACCESSIBILITY_RESTART) {
                     String reference = data.readString();
                     if (!LegacyAccessibilityRecovery.applies() || reference == null
@@ -435,6 +445,7 @@ public final class TurnSignalShellMain {
                     reply.writeInt(TurnSignalShellProtocol.VERSION);
                     reply.writeInt(versionCode);
                     reply.writeInt(Process.myPid());
+                    reply.writeString(apkIdentity);
                     return true;
                 }
                 if (code == TurnSignalShellProtocol.TX_REGISTER_CALLBACK) {

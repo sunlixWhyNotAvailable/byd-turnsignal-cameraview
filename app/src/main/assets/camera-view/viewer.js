@@ -1,5 +1,5 @@
 (() => {
-  const WEB_REVISION = 20;
+  const WEB_REVISION = 21;
   const REVISION_HEADER = 'X-Byd-Viewer-Revision';
   const app = document.getElementById('app');
   // Keep the video on page composition only for desktop Firefox; mobile keeps its existing path.
@@ -119,6 +119,12 @@
       recordingSensitivity: '录像灵敏度', sensitivityLow: '低', sensitivityMedium: '中', sensitivityHigh: '高',
       updateRequired: '查看器已更新。请刷新页面以继续。'
     }
+  }[locale];
+  const recordingText = {
+    en: { labels: ['Off', 'Once', 'Always'], hint: 'Once arms the next parking session, or the current session if the car is already off. It resets to Off when the car is next switched on.' },
+    uk: { labels: ['Вимкнено', 'Разово', 'Постійно'], hint: '«Разово» активує запис на наступну стоянку, а на вже вимкненому авто — на поточну. Після наступного увімкнення авто режим зміниться на «Вимкнено».' },
+    ru: { labels: ['Выключено', 'Однократно', 'Постоянно'], hint: '«Однократно» активирует запись на следующую стоянку, а на уже выключенном авто — на текущую. При следующем включении авто режим сменится на «Выключено».' },
+    zh: { labels: ['关闭', '单次', '始终'], hint: '单次模式用于下一次停车；车辆已关闭时立即用于本次停车。下次启动车辆时恢复为关闭。' }
   }[locale];
   const cameras = ['composition', 'front', 'rear', 'left', 'right'];
   function normalizeInteriorCameraMask(value) {
@@ -397,7 +403,11 @@
           </div>
           <p class="view-settings-hint">${escapeHtml(text.initialHint)}</p>
           <label class="mode-row" for="mode-tablet"><span class="mode-label"><strong>${escapeHtml(text.showOnTablet)}</strong><small id="mode-state-tablet"></small></span><input class="mode-toggle" id="mode-tablet" type="checkbox" data-mode="tablet" aria-describedby="mode-state-tablet"></label>
-          <label class="mode-row" for="mode-recording"><span class="mode-label"><strong>${escapeHtml(text.recordCameras)}</strong><small id="mode-state-recording"></small></span><input class="mode-toggle" id="mode-recording" type="checkbox" data-mode="recording" aria-describedby="mode-state-recording"></label>
+          <section class="mode-setting" role="group" aria-labelledby="mode-setting-recording">
+            <strong id="mode-setting-recording">${escapeHtml(text.recordCameras)}</strong>
+            <div class="setting-choices">${recordingText.labels.map((label, value) => `<button type="button" data-setting="recordingMode" data-value="${value}" aria-pressed="false">${escapeHtml(label)}</button>`).join('')}</div>
+            <p class="mode-note">${escapeHtml(recordingText.hint)}</p>
+          </section>
           <label class="mode-row" for="mode-mirror-cabin"><span class="mode-label"><strong>${escapeHtml(text.mirrorCabin)}</strong><small id="mode-state-mirror-cabin"></small></span><input class="mode-toggle" id="mode-mirror-cabin" type="checkbox" role="switch" data-setting="mirrorCabin" aria-describedby="mode-state-mirror-cabin"></label>
           <section class="mode-setting" role="group" aria-labelledby="mode-setting-sensitivity">
             <strong id="mode-setting-sensitivity">${escapeHtml(text.recordingSensitivity)}</strong>
@@ -443,6 +453,7 @@
       motionAvailable: modes.motionAvailable !== false,
       tabletEnabled: available && typeof modes.tabletEnabled === 'boolean' ? modes.tabletEnabled : null,
       recordingEnabled: available && typeof modes.recordingEnabled === 'boolean' ? modes.recordingEnabled : null,
+      recordingMode: available && Number.isInteger(modes.recordingMode) && modes.recordingMode >= 0 && modes.recordingMode <= 2 ? modes.recordingMode : null,
       applyState: ['applied', 'pending', 'error'].includes(modes.applyState) ? modes.applyState : null,
       error: typeof modes.error === 'string' ? modes.error : null
     };
@@ -466,6 +477,7 @@
       available,
       mirrorCabin,
       recordingSensitivity,
+      recordingMode: Number.isInteger(settings.recordingMode) && settings.recordingMode >= 0 && settings.recordingMode <= 2 ? settings.recordingMode : null,
       viewingQuality: Number.isInteger(settings.viewingQuality) && settings.viewingQuality >= 0 && settings.viewingQuality <= 3 ? settings.viewingQuality : null,
       initialView: Number.isInteger(settings.initialView) && settings.initialView >= 0 && settings.initialView <= 2 ? settings.initialView : null,
       qualityApplyState: settings.qualityApplyState,
@@ -538,7 +550,7 @@
     if (!panel) return;
     const controlsEnabled = state.authenticated && !state.replaced && !['ended', 'replaced'].includes(state.status) &&
       state.modes.available === true && state.modes.motionAvailable !== false && !state.modePending;
-    for (const [mode, field] of [['tablet', 'tabletEnabled'], ['recording', 'recordingEnabled']]) {
+    for (const [mode, field] of [['tablet', 'tabletEnabled']]) {
       const input = panel.querySelector(`[data-mode="${mode}"]`);
       if (!input) continue;
       const known = state.modes.available === true && typeof state.modes[field] === 'boolean';
@@ -547,6 +559,12 @@
       input.disabled = !controlsEnabled || !known;
       const label = panel.querySelector(`#mode-state-${mode}`);
       if (label && label.textContent !== modeValueLabel(field)) label.textContent = modeValueLabel(field);
+    }
+    for (const button of panel.querySelectorAll('button[data-setting="recordingMode"]')) {
+      const known = Number.isInteger(state.settings.recordingMode);
+      button.setAttribute('aria-pressed', String(known && Number(button.dataset.value) === state.settings.recordingMode));
+      button.disabled = !state.authenticated || state.replaced || ['ended', 'replaced'].includes(state.status)
+        || state.settings.available !== true || !known || state.settingPending.has('recordingMode');
     }
     for (const setting of ['viewingQuality', 'initialView']) {
       const input = panel.querySelector(`select[data-setting="${setting}"]`);
@@ -641,7 +659,7 @@
 
   async function changeSetting(setting, value) {
     const valid = setting === 'mirrorCabin' ? typeof value === 'boolean'
-      : ['recordingSensitivity', 'initialView', 'viewingQuality'].includes(setting) && Number.isInteger(value)
+      : ['recordingMode', 'recordingSensitivity', 'initialView', 'viewingQuality'].includes(setting) && Number.isInteger(value)
         && value >= 0 && value <= (setting === 'viewingQuality' ? 3 : 2);
     if (!valid) return;
     if (!state.authenticated || state.replaced || state.settingPending.has(setting)
@@ -2072,7 +2090,7 @@
   });
 
   app.addEventListener('click', async (event) => {
-    const setting = event.target.closest('button[data-setting="recordingSensitivity"]');
+    const setting = event.target.closest('button[data-setting="recordingSensitivity"],button[data-setting="recordingMode"]');
     if (setting && !setting.disabled) {
       await changeSetting(setting.dataset.setting, Number(setting.dataset.value));
       return;

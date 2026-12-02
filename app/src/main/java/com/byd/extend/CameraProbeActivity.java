@@ -1177,6 +1177,7 @@ public final class CameraProbeActivity extends ComponentActivity
         setIntent(intent);
         acceptDiagnosticIntent(intent);
         acceptUpdateHintIntent(intent);
+        CameraHelperService.activityOpened(this);
     }
 
     @Override
