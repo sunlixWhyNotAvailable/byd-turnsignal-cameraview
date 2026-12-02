@@ -356,9 +356,11 @@ public final class LegacyStockAvm {
         try { invoke("freeDisplay", new Class<?>[0]); } catch (Throwable error) { failure = error; }
         try { invoke("terminate", new Class<?>[0]); }
         catch (Throwable error) { if (failure == null) failure = error; else failure.addSuppressed(error); }
+        try { if (input != null) input.release(); }
+        catch (Throwable cleanup) {
+            if (failure == null) failure = cleanup; else failure.addSuppressed(cleanup);
+        } finally { input = null; api = null; }
         if (failure != null) throw new Exception("PI cleanup failed", failure);
-        if (input != null) input.release();
-        input = null; api = null;
     }
 
     static int viewpoint(int view, boolean horizontal) {

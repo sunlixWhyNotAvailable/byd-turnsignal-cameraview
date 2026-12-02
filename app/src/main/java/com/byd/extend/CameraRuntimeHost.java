@@ -225,18 +225,18 @@ final class CameraRuntimeHost {
             switch (operation) {
                 case ATTACH:
                     if (callback == null || settings == null) throw new IllegalArgumentException("missing attachment");
+                    boolean initialAppSnapshot = !appSettingsReceived;
+                    helper.updateCameraChannels(context.settings.incomingChannels(settings, true, initialAppSnapshot));
                     linkClient(callback);
                     context.overlayAllowed = flag;
-                    boolean initialAppSnapshot = !appSettingsReceived;
                     Bundle changes = context.settings.reconcile(settings, initialAppSnapshot);
-                    appSettingsReceived = true;
-                    helper.updateCameraChannels();
                     if (!lifetime.started()) {
                         visible = initialVisible; preview = initialPreview;
                         context.uiVisible = visible;
                     }
                     boolean retained;
                     retained = lifetime.attach(callback, () -> initializeForCaller(false));
+                    appSettingsReceived = true;
                     distance.visibility(initialVisible);
                     distance.settingsChanged();
                     recordingWidget.settingsChanged();
@@ -253,10 +253,10 @@ final class CameraRuntimeHost {
                     reverse.reportNativeDirection("client_attached");
                     return changes;
                 case SETTINGS:
+                    helper.updateCameraChannels(context.settings.incomingChannels(settings, false, false));
                     context.overlayAllowed = flag;
                     Bundle unsaved = context.settings.updateFromClient(settings);
                     recordingWidget.settingsChanged();
-                    helper.updateCameraChannels();
                     CameraMeshPreparation.warmSettings(context);
                     if (!"sync".equals(scope)) applySettings(scope);
                     return unsaved;
@@ -1052,7 +1052,7 @@ final class CameraRuntimeHost {
         catch (RuntimeException | LinkageError failure) {
             boolean terminal = false;
             for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-                if (cause instanceof SecurityException || cause instanceof LinkageError
+                if (cause instanceof LinkageError
                         || cause instanceof OemCameraApi.UnsupportedApi) terminal = true;
             }
             try { stopOnHandler(); }
@@ -1131,9 +1131,7 @@ final class CameraRuntimeHost {
 
     void recordingWidgetUpdated(Bundle snapshot) {
         RecordingWidgetStore.validateSnapshot(snapshot);
-        Bundle applied = new Bundle(snapshot);
-        for (String key : snapshot.keySet()) if (context.settings.hasPending(key)) applied.remove(key);
-        context.settings.updateFromClient(applied);
+        context.settings.mergeSnapshotPreservingPending(snapshot);
         recordingWidget.settingsChanged();
     }
 
@@ -1624,7 +1622,6 @@ final class CameraRuntimeHost {
     void shutdown() {
         if (lifetime.stopped()) return;
         distance.shutdown();
-        recordingWidget.shutdown();
         try { call("shutdown", () -> { stopOnHandler(); return null; }); }
         catch (Exception error) { event("camera_runtime_shutdown_error", "failure",
                 com.byd.extend.remote.CameraViewingDiagnostics.describe(error)); }
@@ -1646,6 +1643,7 @@ final class CameraRuntimeHost {
     private void stopOnHandler() {
         synchronized (dispatchLock) { acceptingCalls = false; }
         distance.shutdown();
+        recordingWidget.shutdown();
         lifetime.shutdown(() -> {
             try { clearViewer(); }
             catch (Exception error) { reportViewerCleanupFailure("runtime_shutdown", error); }

@@ -54,6 +54,8 @@ final class LegacyOverlayProtection {
     static synchronized boolean isCurrent(long value) { return value == revision; }
 
     private static void refresh() {
+        long retryRevision = -1;
+        boolean retried = false;
         while (true) {
             final long observed;
             final boolean empty;
@@ -61,6 +63,7 @@ final class LegacyOverlayProtection {
                 observed = revision;
                 empty = hosts.isEmpty();
             }
+            if (retryRevision != observed) { retryRevision = observed; retried = false; }
             Set<Integer> protectedDisplays = null;
             try {
                 if (empty) unregister();
@@ -82,6 +85,10 @@ final class LegacyOverlayProtection {
                 if (observed != revision) continue;
                 // null means unknown, never evidence that a previously protected dialog closed.
                 for (LegacyCameraOverlayHost host : hosts) host.protectionChanged(protectedDisplays, observed);
+                if (!empty && protectedDisplays == null && !retried) {
+                    retried = true;
+                    continue;
+                }
                 pending = false;
                 return;
             }
@@ -90,7 +97,7 @@ final class LegacyOverlayProtection {
 
     private static void register() throws Exception {
         if (registrationAttempted) return;
-        registrationAttempted = true;
+        if (listener != null) unregister();
         IBinder binder = (IBinder) Class.forName("android.os.ServiceManager")
                 .getMethod("getService", String.class).invoke(null, "activity_task");
         if (binder == null) throw new IOException("activity_task service unavailable");
@@ -127,8 +134,14 @@ final class LegacyOverlayProtection {
             }
         };
         Object candidate = stub.getMethod("asInterface", IBinder.class).invoke(null, callback);
-        taskType.getMethod("registerTaskStackListener", listenerType).invoke(tasks, candidate);
         listener = candidate;
+        try {
+            taskType.getMethod("registerTaskStackListener", listenerType).invoke(tasks, candidate);
+            registrationAttempted = true;
+        } catch (Exception failure) {
+            try { unregister(); } catch (Exception cleanup) { failure.addSuppressed(cleanup); }
+            throw failure;
+        }
         CameraViewingDiagnostics.detail("legacy_overlay_protection", "shared",
                 "state=registered uid=" + Process.myUid() + " pid=" + Process.myPid());
     }
@@ -161,8 +174,7 @@ final class LegacyOverlayProtection {
         try {
             if (!command.waitFor(1500, TimeUnit.MILLISECONDS)) throw new IOException("window dump exceeded 1500 ms");
             String text = output.get(300, TimeUnit.MILLISECONDS);
-            if (command.exitValue() != 0 || text.contains("DUMP TIMEOUT")
-                    || text.contains("Permission Denial") || text.contains("Can't find service"))
+            if (command.exitValue() != 0 || commandDiagnostic(text))
                 throw new IOException("window dump failed: exit=" + command.exitValue()
                         + "; diagnostic=" + dumpFailure(text));
             return text;
@@ -186,6 +198,15 @@ final class LegacyOverlayProtection {
                 else throw new IOException("window dump cleanup failed", cleanupFailure);
             }
         }
+    }
+
+    static boolean commandDiagnostic(String text) {
+        for (String line : text.split("\\r?\\n")) {
+            if (line.startsWith("DUMP TIMEOUT") || line.startsWith("*** SERVICE 'window' DUMP TIMEOUT")
+                    || line.startsWith("Permission Denial:") || line.startsWith("Can't find service: window"))
+                return true;
+        }
+        return false;
     }
 
     private static String dumpFailure(String text) {

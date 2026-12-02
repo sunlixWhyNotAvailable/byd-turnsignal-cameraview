@@ -36,6 +36,7 @@ final class CameraButtonGesturePolicy {
                 EnumSet.noneOf(CameraButtonBindings.Action.class);
         final List<EnumSet<CameraButtonBindings.Action>> additionalActions = new ArrayList<>();
         final List<List<KeyEvent>> stock = new ArrayList<>();
+        final List<SteeringKeyReplay.Part> continuations = new ArrayList<>();
     }
 
     private final long holdTimeout;
@@ -46,6 +47,8 @@ final class CameraButtonGesturePolicy {
     private final Map<Integer, Long> lateNativeTails = new HashMap<>();
     private CameraButtonBindings.Action learningAction;
     private List<SteeringKeyTraining> training = Collections.emptyList();
+    private static final java.util.concurrent.atomic.AtomicLong streams = new java.util.concurrent.atomic.AtomicLong();
+    private final List<SteeringKeyReplay.Part> cancelledStreams = new ArrayList<>();
 
     void setTraining(List<SteeringKeyTraining> keys) {
         cancelActions();
@@ -84,6 +87,11 @@ final class CameraButtonGesturePolicy {
     void cancelActions() {
         pendingSingles.clear();
         for (ActivePress press : presses.values()) {
+            if (press.streamId != 0) {
+                cancelledStreams.add(new SteeringKeyReplay.Part(press.streamId, Collections.emptyList(), true));
+                press.streamId = 0;
+                press.events.clear();
+            }
             press.assignments.clear();
             press.cancelled = true;
         }
@@ -94,10 +102,18 @@ final class CameraButtonGesturePolicy {
     }
 
     void reset() {
+        cancelActions();
         learningAction = null;
         presses.clear();
         pendingSingles.clear();
         lateNativeTails.clear();
+    }
+
+    Result takeCancellations() {
+        Result result = new Result();
+        result.continuations.addAll(cancelledStreams);
+        cancelledStreams.clear();
+        return result;
     }
 
     Result onKey(KeyEvent event, long now, List<Assignment> current, boolean helperReady,
@@ -108,7 +124,7 @@ final class CameraButtonGesturePolicy {
         boolean cancelled = event.isCanceled();
         long downTime = event.getDownTime();
         long eventTime = event.getEventTime();
-        Result result = new Result();
+        Result result = takeCancellations();
         refresh(current);
         SteeringKeyTraining learnedProfile = SteeringKeyTraining.find(training, rawKey);
         int key = physicalKey(rawKey);
@@ -125,6 +141,9 @@ final class CameraButtonGesturePolicy {
                 }
             }
         }
+        ActivePress liveTail = presses.get(key);
+        if (liveTail != null && action == KeyEvent.ACTION_DOWN && repeats > 0
+                && liveTail.ownsTail(rawKey, downTime, event.getDeviceId())) liveTail.lastSeen = now;
         expireLostPress(key, now);
         ActivePress press = presses.get(key);
         Long lateNativeTail = lateNativeTails.get(key);
@@ -231,6 +250,7 @@ final class CameraButtonGesturePolicy {
             return result;
         }
         if (cancelled) {
+            if (press != null) press.flushStream(result, true);
             pendingSingles.remove(key);
             if (action == KeyEvent.ACTION_UP && press != null
                     && press.downTime == downTime) {
@@ -246,7 +266,9 @@ final class CameraButtonGesturePolicy {
         if (action == KeyEvent.ACTION_DOWN) {
             if (repeats != 0) {
                 if (press != null && press.ownsTail(rawKey, downTime, event.getDeviceId())) {
+                    press.lastSeen = now;
                     press.append(event);
+                    press.flushStream(result, false);
                 }
                 if (press == null) {
                     ActivePress tail = new ActivePress(downTime, eventTime, now, false,
@@ -257,6 +279,7 @@ final class CameraButtonGesturePolicy {
                 return result;
             }
             if (press != null && press.expiredTimerHold) {
+                press.flushStream(result, true);
                 presses.remove(key);
                 press = null;
                 if (assigned.isEmpty()) return result;
@@ -325,17 +348,19 @@ final class CameraButtonGesturePolicy {
                 else single.finish(result);
             }
         }
+        if (press != null) press.flushStream(result, !press.ordinaryDown && !press.nativeDown);
         return result;
     }
 
     Result advance(long now, List<Assignment> current) {
-        Result result = new Result();
+        Result result = takeCancellations();
         refresh(current);
         Iterator<Map.Entry<Integer, ActivePress>> active = presses.entrySet().iterator();
         while (active.hasNext()) {
             Map.Entry<Integer, ActivePress> entry = active.next();
             ActivePress press = entry.getValue();
             if (!press.expiredTimerHold && now >= press.lastSeen + tailTimeout) {
+                press.flushStream(result, true);
                 if (press.timerHeld && press.ordinaryDown) press.expiredTimerHold = true;
                 else active.remove();
                 continue;
@@ -346,6 +371,7 @@ final class CameraButtonGesturePolicy {
                 press.timerHeld = true;
                 if (press.first != null) press.first.finish(result);
                 press.executed = emit(press.assignments, CameraButtonBindings.Press.Hold, result);
+                if (!press.executed) press.startStream(result);
             }
         }
         Iterator<Map.Entry<Integer, PendingSingle>> pending = pendingSingles.entrySet().iterator();
@@ -392,6 +418,7 @@ final class CameraButtonGesturePolicy {
             return;
         }
         if (cancelled) {
+            if (press != null) press.flushStream(result, true);
             if (press != null && (action == KeyEvent.ACTION_DOWN || press.nativeDown)) {
                 press.cancelled = true;
                 press.assignments.clear();
@@ -405,7 +432,7 @@ final class CameraButtonGesturePolicy {
         if (action == KeyEvent.ACTION_DOWN) {
             if (press != null) press.lastSeen = now;
             if (repeats != 0) {
-                if (press != null) press.append(event);
+                if (press != null) { press.append(event); press.flushStream(result, false); }
                 return;
             }
             if (press == null) {
@@ -431,6 +458,7 @@ final class CameraButtonGesturePolicy {
                 }
                 press.held = true;
                 press.executed = emit(press.assignments, nativeGesture, result);
+                if (!press.executed) press.startStream(result);
             }
         } else if (action == KeyEvent.ACTION_UP && press != null && press.nativeDown
                 && press.ownsTail(event.getKeyCode(), downTime, event.getDeviceId())) {
@@ -441,6 +469,7 @@ final class CameraButtonGesturePolicy {
                 if (!press.cancelled && !press.executed) press.replay(result);
             }
         }
+        if (press != null) press.flushStream(result, !press.ordinaryDown && !press.nativeDown);
     }
 
     private void refresh(List<Assignment> current) {
@@ -621,10 +650,15 @@ final class CameraButtonGesturePolicy {
         boolean waitForDouble = true;
         PendingSingle first;
         KeyEvent nativeInput;
+        KeyEvent ordinaryInput;
+        long streamId;
         CameraButtonBindings.Press nativeGesture;
         final List<KeyEvent> events = new ArrayList<>();
 
         void append(KeyEvent event) {
+            if (ordinaryInput == null && event.getAction() == KeyEvent.ACTION_DOWN
+                    && event.getRepeatCount() == 0 && ordinaryDown && event.getDownTime() == downTime)
+                ordinaryInput = new KeyEvent(event);
             if (event.getRepeatCount() == 0 || events.size() < SteeringKeyReplay.MAX_EVENTS - 4) {
                 events.add(new KeyEvent(event));
             }
@@ -633,12 +667,27 @@ final class CameraButtonGesturePolicy {
         boolean ownsTail(int code, long time, int device) {
             return (nativeInput != null && nativeInput.getKeyCode() == code
                     && nativeInput.getDownTime() == time && nativeInput.getDeviceId() == device)
-                    || (!events.isEmpty() && ordinaryDown && events.get(0).getKeyCode() == code
-                    && downTime == time && events.get(0).getDeviceId() == device);
+                    || (ordinaryInput != null && ordinaryDown && ordinaryInput.getKeyCode() == code
+                    && downTime == time && ordinaryInput.getDeviceId() == device);
         }
 
         void replay(Result result) {
+            if (held && streamId == 0 && !events.isEmpty()) streamId = streams.incrementAndGet();
+            if (streamId != 0) { flushStream(result, !ordinaryDown && !nativeDown); return; }
             if (!events.isEmpty()) result.stock.add(events);
+        }
+
+        void startStream(Result result) {
+            if (streamId == 0 && !events.isEmpty()) streamId = streams.incrementAndGet();
+            flushStream(result, false);
+        }
+
+        void flushStream(Result result, boolean end) {
+            if (streamId == 0) return;
+            if (end || !events.isEmpty()) result.continuations.add(
+                    new SteeringKeyReplay.Part(streamId, new ArrayList<>(events), end));
+            events.clear();
+            if (end) { streamId = 0; cancelled = true; }
         }
 
         ActivePress(long downTime, long downAt, long lastSeen, boolean second,

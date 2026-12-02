@@ -1165,6 +1165,12 @@ public final class MotionDetectorShellMain {
         MotionSessionRuntime.Change change = sessionRuntime.updateInPlaceConfig(
                 next.config, SystemClock.elapsedRealtime());
         config = next.config;
+        if (config.anyEnabled() && (cameraChargeOwner == null || !cameraChargeOwner.isMonitoring())) {
+            chargeHandlingEnabled = false;
+            if (startChargeTelemetry(config, id, sessionGeneration))
+                sendStatus(id, "preparing", "waiting for a fresh charge sample before camera or native preparation");
+            else chargeHandlingEnabled = true;
+        }
         applyEligibilityChange(id, change);
         if (!sameSession(id)) return true;
         if (!config.warningEnabled && warning) closeWarningForStop(id);
@@ -1172,7 +1178,8 @@ public final class MotionDetectorShellMain {
             stopRecording("recording_disabled");
             if (!eligible) detachAndCloseReader(false);
         }
-        if (!previous.recordingEnabled && config.recordingEnabled && eligible) startRecording(id);
+        if (!previous.recordingEnabled && config.recordingEnabled && eligible && !chargeStartupPending)
+            startRecording(id);
         if (!previous.motionEnabled() && config.motionEnabled() && !prepared
                 && !cameraChargeState.isBlocked() && !chargeStartupPending
                 && !control.post(() -> prepareSession(id)))
@@ -2184,7 +2191,10 @@ public final class MotionDetectorShellMain {
             attachPendingUiOnControl(id);
             return;
         }
-        beginWorkerBinding(id);
+        if (workerBound) {
+            if (config.motionEnabled() && !prepared) prepareSession(id);
+            updateCameraDemand();
+        } else beginWorkerBinding(id);
     }
 
     private void beginWorkerBinding(String id) {
@@ -3931,7 +3941,7 @@ public final class MotionDetectorShellMain {
     private void updateCameraDemand() {
         boolean recordingDrain = recorder != null && recorder.isRecording();
         boolean motionDemand = config != null && config.motionEnabled()
-                && !cameraChargeState.isBlocked()
+                && !chargeStartupPending && !cameraChargeState.isBlocked()
                 && (sessionRuntime.arming() || sessionRuntime.armed() || eligible);
         boolean viewingDemand = config != null && config.remoteViewingEnabled
                 && !remoteViewLeases.isEmpty() && !cameraChargeState.isBlocked();

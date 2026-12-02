@@ -7,6 +7,24 @@ import static org.junit.Assert.assertTrue;
 import org.junit.Test;
 
 public final class ClusterFullscreenControllerTest {
+    @Test public void endingShowDoesNotReplenishAwakeAttempts() {
+        ClusterFullscreenController.Attempts budget = new ClusterFullscreenController.Attempts();
+        budget.scope(11, 1, 4, true);
+        assertEquals(1, budget.next(false, true));
+        budget.startShow();
+        assertEquals(1, budget.next(true, true));
+        // Ending/cancelling a show leaves the same global session/target eligibility.
+        budget.scope(11, 1, 4, true);
+        assertEquals(3, budget.next(false, true));
+        assertEquals(4, budget.next(false, true));
+        assertTrue(budget.finished(false));
+        budget.startShow();
+        assertFalse(budget.finished(true));
+        assertTrue(budget.finished(false));
+        budget.scope(12, 1, 4, true);
+        assertFalse(budget.finished(false));
+        assertEquals(1, budget.next(false, true));
+    }
     @Test public void onlyEnabledOrConfiguredClusterModesQualify() {
         ReverseCameraLayout reverseLayout = ReverseCameraLayout.defaults();
         assertFalse(hasTarget(false, CameraDisplayTarget.TABLET, CameraDisplayTarget.TABLET,

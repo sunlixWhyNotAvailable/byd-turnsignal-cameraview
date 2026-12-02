@@ -98,14 +98,6 @@ public final class CameraViewingShellClient implements AutoCloseable {
                 }
             }
             request("diagnostics", new JSONObject().put("extended", extendedLogsEnabled()));
-            Parcel metadata = Parcel.obtain(), accepted = Parcel.obtain();
-            try {
-                metadata.writeInterfaceToken(CameraViewingShellProtocol.DESCRIPTOR);
-                metadata.writeBundle(OemCameraApi.captureMetadata(context));
-                if (!helper.transact(CameraViewingShellProtocol.TX_CAMERA_METADATA, metadata, accepted, 0))
-                    throw new IllegalStateException("camera metadata transfer unsupported");
-                accepted.readException();
-            } finally { metadata.recycle(); accepted.recycle(); }
             CameraViewingDiagnostics.detail("helper_ready", "shared", "pid=" + helperPid
                     + " protocol=" + identity.protocol + " build=" + identity.build);
         }
@@ -114,6 +106,14 @@ public final class CameraViewingShellClient implements AutoCloseable {
     public void prepareCameraBackend() throws Exception {
         IBinder candidate = requireHelper();
         int pid = helperPid;
+        Parcel metadata = Parcel.obtain(), accepted = Parcel.obtain();
+        try {
+            metadata.writeInterfaceToken(CameraViewingShellProtocol.DESCRIPTOR);
+            metadata.writeBundle(OemCameraApi.captureMetadata(context));
+            if (!candidate.transact(CameraViewingShellProtocol.TX_CAMERA_METADATA, metadata, accepted, 0))
+                throw new IllegalStateException("camera metadata transfer unsupported");
+            accepted.readException();
+        } finally { metadata.recycle(); accepted.recycle(); }
         // Do not hold the client lock across worker bootstrap: auth/revoke are independent.
         RemoteCameraPreparation.registerViewingHelper(context, candidate, pid);
         registerCameraViewingHelper(candidate, pid);

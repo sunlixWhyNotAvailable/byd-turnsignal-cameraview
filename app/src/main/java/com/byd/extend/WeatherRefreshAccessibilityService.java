@@ -222,11 +222,13 @@ public final class WeatherRefreshAccessibilityService extends AccessibilityServi
         steeringHandler.removeCallbacks(steeringTimeout);
         steeringGestures.cancelLearning();
         steeringGestures.cancelActions();
+        dispatchSteeringResult(steeringGestures.takeCancellations(), preferences());
     }
 
     private void resetSteeringState() {
         steeringHandler.removeCallbacks(steeringTimeout);
         steeringGestures.reset();
+        dispatchSteeringResult(steeringGestures.takeCancellations(), preferences());
     }
 
     @Override
@@ -389,6 +391,18 @@ public final class WeatherRefreshAccessibilityService extends AccessibilityServi
                     "status", "requested", "key", first.getKeyCode(), "events", sequence.size());
             CameraHelperService.replaySteeringKey(steeringEndpoint, sequence, start);
         }
+        for (SteeringKeyReplay.Part part : result.continuations) {
+            long start = SystemClock.uptimeMillis();
+            replayMarks.removeIf(mark -> mark.until < start);
+            for (KeyEvent event : part.events) {
+                replayMarks.removeIf(mark -> mark.code == event.getKeyCode()
+                        && mark.source == event.getSource() && mark.scan == event.getScanCode()
+                        && mark.down == event.getDownTime());
+                replayMarks.add(new ReplayMark(event.getKeyCode(), event.getSource(),
+                        event.getScanCode(), event.getDownTime(), start + 65_000L));
+            }
+            CameraHelperService.replaySteeringKey(steeringEndpoint, part.events, start, part.id, part.end);
+        }
         if (result.learnedAction != null) {
             CameraButtonBindings.Binding current = CameraButtonBindings.load(
                     preferences, result.learnedAction);
@@ -463,6 +477,7 @@ public final class WeatherRefreshAccessibilityService extends AccessibilityServi
     }
 
     private void syncSteeringTimeout() {
+        dispatchSteeringResult(steeringGestures.takeCancellations(), preferences());
         steeringHandler.removeCallbacks(steeringTimeout);
         long deadline = steeringGestures.nextDeadline();
         if (deadline != Long.MAX_VALUE) steeringHandler.postAtTime(steeringTimeout, deadline);

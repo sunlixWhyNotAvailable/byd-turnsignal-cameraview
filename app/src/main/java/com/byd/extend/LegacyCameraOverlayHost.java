@@ -213,8 +213,10 @@ final class LegacyCameraOverlayHost extends CameraOverlayHost {
             if (failure != null) throw attachFailure("legacy_overlay_remove_failed", failure);
             event("removed", null);
         } finally {
-            LegacyOverlayProtection.remove(this);
-            view = null;
+            if (view != null && view.getParent() == null) {
+                LegacyOverlayProtection.remove(this);
+                view = null;
+            }
         }
     }
     @Override boolean ensureClusterAttachment() throws Exception {

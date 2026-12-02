@@ -18,6 +18,7 @@ final class PanoramaOutputProbe {
     private final Listener listener;
     private final int[] surfaces = new int[5];
     private final boolean[] attempted = new boolean[5];
+    private final boolean[] measured = new boolean[5];
     private final Runnable next = this::advance;
     private Runnable timeout;
     private Method register;
@@ -36,8 +37,10 @@ final class PanoramaOutputProbe {
     }
 
     synchronized void attached(int index) {
-        if (!closed && index >= 0 && index < surfaces.length && ++surfaces[index] == 1 && started)
-            handler.post(next);
+        if (!closed && index >= 0 && index < surfaces.length && ++surfaces[index] == 1) {
+            if (!measured[index] && active != index) attempted[index] = false;
+            if (started) handler.post(next);
+        }
     }
 
     synchronized void detached(int index) {
@@ -93,7 +96,10 @@ final class PanoramaOutputProbe {
     private synchronized void finish(int index, int width, int height, boolean timedOut) {
         if (closed || active != index) return;
         try {
-            if (width >= 2 && height >= 2) listener.measured(index, width, height);
+            if (width >= 2 && height >= 2) {
+                listener.measured(index, width, height);
+                measured[index] = true;
+            }
             else listener.failed(index, "onPreview", new IllegalStateException(
                     timedOut ? "no indexed dimensions within 3000 ms" :
                             "invalid indexed dimensions " + width + "x" + height));

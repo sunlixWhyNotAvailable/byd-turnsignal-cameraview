@@ -128,10 +128,14 @@ public final class TurnSignalShellMain {
         private final Runnable processTerminator;
         private final ExecutorService recoveryWorker = Executors.newSingleThreadExecutor();
         private final ExecutorService avasCloseWorker = Executors.newSingleThreadExecutor();
-        private final ExecutorService steeringReplayWorker = new java.util.concurrent.ThreadPoolExecutor(
+        private final java.util.concurrent.ThreadPoolExecutor steeringReplayWorker = new java.util.concurrent.ThreadPoolExecutor(
                 1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
-                new java.util.concurrent.ArrayBlockingQueue<>(4),
+                new java.util.concurrent.ArrayBlockingQueue<>(33),
                 task -> new Thread(task, "steering-replay"));
+        private final SteeringKeyReplay.Streams steeringStreams = new SteeringKeyReplay.Streams();
+        private final Runnable steeringExpiry = () -> enqueueSteeringCleanup(false);
+        // Normal replay traffic may use 32 slots; one is reserved for releasing owned DOWNs.
+        private boolean steeringCleanupQueued, steeringCleanupAll;
         private final Runnable recoveryRunnable = this::attemptRecovery;
         private final Runnable wakeCheckRunnable = this::checkDeferredRecovery;
         private final AwakeSessionState awakeSession;
@@ -226,13 +230,15 @@ public final class TurnSignalShellMain {
         }
 
         void stop() {
+            nonAvasStopped = true;
             rescueButtons.configure(false);
             CameraRuntimeHost cameras = cameraRuntime;
             if (cameras != null) cameras.shutdown();
             handler.removeCallbacks(recoveryRunnable);
             handler.removeCallbacks(wakeCheckRunnable);
             recoveryWorker.shutdownNow();
-            steeringReplayWorker.shutdownNow();
+            enqueueSteeringCleanup(true);
+            steeringReplayWorker.shutdown();
             clearCallback();
             musicRuntime.stop();
             reverseGearRuntime.stop();
@@ -276,33 +282,48 @@ public final class TurnSignalShellMain {
                 }
                 if (code == TurnSignalShellProtocol.TX_REPLAY_STEERING_KEY) {
                     long start = data.readLong();
+                    long streamId = data.readLong();
+                    int finish = data.readInt();
                     int count = data.readInt();
                     long now = SystemClock.uptimeMillis();
                     if (start < 0 || start > now || now - start > SteeringKeyReplay.MAX_QUEUE_AGE
-                            || count < 2 || count > SteeringKeyReplay.MAX_EVENTS) {
+                            || streamId < 0 || finish < 0 || finish > 1
+                            || count < (streamId == 0 ? 2 : finish == 1 ? 0 : 1)
+                            || count > SteeringKeyReplay.MAX_EVENTS) {
                         throw new IllegalArgumentException("invalid steering replay request");
                     }
                     java.util.List<android.view.KeyEvent> events = new java.util.ArrayList<>(count);
                     for (int i = 0; i < count; i++) {
                         events.add(android.view.KeyEvent.CREATOR.createFromParcel(data));
                     }
-                    if (data.dataAvail() != 0 || !SteeringKeyReplay.valid(events)) {
+                    if (data.dataAvail() != 0 || streamId == 0 && !SteeringKeyReplay.valid(events)) {
                         throw new IllegalArgumentException("invalid steering replay sequence");
                     }
                     IBinder owner = controllerToken;
                     if (owner == null || nonAvasStopped) {
                         throw new IllegalStateException("steering replay controller unavailable");
                     }
+                    synchronized (steeringReplayWorker) {
+                    if (steeringReplayWorker.getQueue().size() >= 32)
+                        throw new java.util.concurrent.RejectedExecutionException("steering replay queue full");
                     steeringReplayWorker.execute(() -> {
                         try {
-                            SteeringKeyReplay.replay(events, start, () -> owner == controllerToken
-                                    && owner.isBinderAlive() && !nonAvasStopped);
-                            emit("steering_replay", "id", start, "events", count, "status", "accepted");
+                            java.util.function.BooleanSupplier attached = () -> owner == controllerToken
+                                    && owner.isBinderAlive() && !nonAvasStopped;
+                            if (streamId == 0) SteeringKeyReplay.replay(events, start, attached);
+                            else steeringStreams.accept(new SteeringKeyReplay.Part(streamId, events, finish == 1),
+                                    start, attached);
+                            if (streamId == 0 || finish == 1 || DiagnosticLogPolicy.extended())
+                                emit("steering_replay", "id", start, "stream_id", streamId,
+                                        "events", count, "status", "accepted");
                         } catch (Throwable error) {
                             emit("steering_replay", "id", start, "events", count, "status", "failed",
                                     "error", android.util.Log.getStackTraceString(error));
+                        } finally {
+                            scheduleSteeringExpiry();
                         }
                     });
+                    }
                     reply.writeNoException();
                     return true;
                 }
@@ -715,6 +736,7 @@ public final class TurnSignalShellMain {
                             if (avasRuntime != null) avasRuntime.setCameraTelemetryEnabled(false);
                         }
                         nonAvasStopped = true;
+                        enqueueSteeringCleanup(true);
                         guardDetachPending = true;
                         long detachGeneration = ++guardDetachGeneration;
                         if (avasRuntime != null) {
@@ -860,6 +882,7 @@ public final class TurnSignalShellMain {
         private synchronized void attachController(IBinder token, boolean requestedRecovery)
                 throws RemoteException {
             if (token == null) throw new IllegalArgumentException("controller token is null");
+            if (controllerToken != token) enqueueSteeringCleanup(true);
             boolean completedRecovery = controllerToken == null && recoveryEnabled;
             if (controllerToken != null) {
                 controllerToken.unlinkToDeath(controllerDeathRecipient, 0);
@@ -902,6 +925,7 @@ public final class TurnSignalShellMain {
                 detachedCallback = callback;
                 restart = recoveryEnabled;
             }
+            enqueueSteeringCleanup(true);
             if (detachedCallback != null) clearCallback(detachedCallback);
             boolean interactive = isInteractive();
             emit("controller_died", "recovery_enabled", restart,
@@ -916,6 +940,45 @@ public final class TurnSignalShellMain {
             } else {
                 emit("controller_recovery_deferred", "reason", "android_not_interactive");
                 scheduleWakeCheck();
+            }
+        }
+
+        private void scheduleSteeringExpiry() {
+            long expiry = steeringStreams.nextExpiry();
+            handler.post(() -> {
+                handler.removeCallbacks(steeringExpiry);
+                if (expiry != Long.MAX_VALUE && !steeringReplayWorker.isShutdown())
+                    handler.postDelayed(steeringExpiry, Math.max(1, expiry - SystemClock.uptimeMillis()));
+            });
+        }
+
+        private void enqueueSteeringCleanup(boolean all) {
+            handler.removeCallbacks(steeringExpiry);
+            synchronized (steeringReplayWorker) {
+            steeringCleanupAll |= all;
+            if (steeringCleanupQueued) return;
+            steeringCleanupQueued = true;
+            try {
+                steeringReplayWorker.execute(() -> {
+                    boolean releaseAll;
+                    synchronized (steeringReplayWorker) {
+                        releaseAll = steeringCleanupAll;
+                        steeringCleanupAll = steeringCleanupQueued = false;
+                    }
+                    try {
+                        if (releaseAll) steeringStreams.releaseAll();
+                        else steeringStreams.expire(SystemClock.uptimeMillis());
+                        scheduleSteeringExpiry();
+                    } catch (Throwable error) {
+                        emit("steering_replay", "status", "release_failed",
+                                "error", android.util.Log.getStackTraceString(error));
+                    }
+                });
+            } catch (java.util.concurrent.RejectedExecutionException error) {
+                steeringCleanupQueued = false;
+                emit("steering_replay", "status", "release_queue_failed",
+                        "error", android.util.Log.getStackTraceString(error));
+            }
             }
         }
 

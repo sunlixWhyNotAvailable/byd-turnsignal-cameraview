@@ -23,7 +23,7 @@ internal class RecordingWidgetWindows(private val context: CameraRuntimeContext,
             host.setVisible(true, layout.alpha)
             hosts[view] = host
         } catch (failure: Exception) {
-            try { host.quiesce() } catch (cleanup: Exception) { failure.addSuppressed(cleanup) }
+            try { release(host) } catch (cleanup: Exception) { failure.addSuppressed(cleanup) }
             throw IllegalStateException("Recording widget surface attachment failed", failure)
         }
     }
@@ -40,8 +40,11 @@ internal class RecordingWidgetWindows(private val context: CameraRuntimeContext,
     }
     fun removeViewImmediate(view: View) {
         val host = hosts[view] ?: return
-        try { host.quiesce(); hosts.remove(view) }
+        try { release(host); hosts.remove(view) }
         catch (failure: Exception) { throw IllegalStateException("Recording widget surface release failed", failure) }
+    }
+    private fun release(host: CameraOverlayHost) {
+        if (host is LegacyCameraOverlayHost) host.remove() else host.quiesce()
     }
     fun close() {
         hosts.keys.toList().forEach { view ->

@@ -436,7 +436,8 @@ final class TurnSignalController {
         });
     }
 
-    void replaySteeringKey(IBinder endpoint, java.util.List<android.view.KeyEvent> events, long start) {
+    void replaySteeringKey(IBinder endpoint, java.util.List<android.view.KeyEvent> events,
+            long start, long streamId, boolean end) {
         worker.execute(() -> {
             Parcel data = Parcel.obtain();
             Parcel reply = Parcel.obtain();
@@ -446,6 +447,8 @@ final class TurnSignalController {
                 }
                 data.writeInterfaceToken(TurnSignalShellProtocol.DESCRIPTOR);
                 data.writeLong(start);
+                data.writeLong(streamId);
+                data.writeInt(end ? 1 : 0);
                 data.writeInt(events.size());
                 for (android.view.KeyEvent event : events) event.writeToParcel(data, 0);
                 requireTransact(endpoint, TurnSignalShellProtocol.TX_REPLAY_STEERING_KEY, data, reply);

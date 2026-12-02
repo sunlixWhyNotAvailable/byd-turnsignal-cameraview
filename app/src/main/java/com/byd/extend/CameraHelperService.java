@@ -2377,13 +2377,18 @@ public final class CameraHelperService extends Service {
 
     static void replaySteeringKey(android.os.IBinder endpoint,
             java.util.List<android.view.KeyEvent> events, long start) {
+        replaySteeringKey(endpoint, events, start, 0, true);
+    }
+
+    static void replaySteeringKey(android.os.IBinder endpoint,
+            java.util.List<android.view.KeyEvent> events, long start, long streamId, boolean end) {
         CameraHelperMain.HelperBinder current = activeSteeringHelper();
         if (endpoint == null || current == null || endpoint != current.steeringReplayEndpoint()) {
             logSteeringKey("steering_replay", "id", start, "status", "helper_disconnected");
             return;
         }
         try {
-            current.replaySteeringKey(endpoint, events, start);
+            current.replaySteeringKey(endpoint, events, start, streamId, end);
         } catch (RuntimeException error) {
             logSteeringKey("steering_replay", "id", start, "status", "queue_failed",
                     "error", android.util.Log.getStackTraceString(error));

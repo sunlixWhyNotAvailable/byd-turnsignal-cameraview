@@ -58,7 +58,7 @@ public final class MusicArtworkWorker {
             try {
                 provider = new Provider(user);
                 event(out, "connected", "uid", android.os.Process.myUid(), "user", user,
-                        "provider_uid", provider.uid);
+                        "provider_uid", provider.uid, "caller_type", provider.methods.callerName());
                 try { reapReleased(in, out, user, token, nullable(provider.query(), "cover")); }
                 catch (Throwable secondary) { error(out, "orphan_cleanup_secondary", secondary); }
                 while (true) {
@@ -252,12 +252,14 @@ public final class MusicArtworkWorker {
         final Class<?> callerType;
         final Method query, update;
         final boolean legacy;
+        final boolean tagged;
 
         ProviderMethods() throws Exception {
             Class<?> provider = Class.forName("android.content.IContentProvider");
             Class<?> cancellation = Class.forName("android.os.ICancellationSignal");
             Class<?> type;
             Method read, write;
+            boolean tag = false;
             try {
                 type = Class.forName("android.content.AttributionSource");
                 read = provider.getMethod("query", type, Uri.class, String[].class, Bundle.class, cancellation);
@@ -265,25 +267,43 @@ public final class MusicArtworkWorker {
             } catch (ClassNotFoundException | NoSuchMethodException modernAbsent) {
                 type = String.class;
                 try {
-                    read = provider.getMethod("query", type, Uri.class, String[].class, Bundle.class, cancellation);
-                    write = provider.getMethod("update", type, Uri.class, ContentValues.class, String.class, String[].class);
-                } catch (NoSuchMethodException legacyAbsent) {
-                    legacyAbsent.addSuppressed(modernAbsent);
-                    throw legacyAbsent;
+                    read = provider.getMethod("query", type, String.class, Uri.class, String[].class, Bundle.class, cancellation);
+                    write = provider.getMethod("update", type, String.class, Uri.class, ContentValues.class, Bundle.class);
+                    tag = true;
+                } catch (NoSuchMethodException taggedAbsent) {
+                    try {
+                        read = provider.getMethod("query", type, Uri.class, String[].class, Bundle.class, cancellation);
+                        write = provider.getMethod("update", type, Uri.class, ContentValues.class, String.class, String[].class);
+                    } catch (NoSuchMethodException legacyAbsent) {
+                        legacyAbsent.addSuppressed(modernAbsent);
+                        legacyAbsent.addSuppressed(taggedAbsent);
+                        throw legacyAbsent;
+                    }
                 }
             }
             callerType = type;
-            legacy = type == String.class;
+            tagged = tag;
+            legacy = type == String.class && !tagged;
             query = read;
             update = write;
         }
 
         Object attribution() throws Exception {
             // cellsservice_host executes this worker as root, which has no Android package.
-            if (legacy) return null;
+            if (callerType == String.class) return null;
             Class<?> builder = Class.forName("android.content.AttributionSource$Builder");
             return builder.getMethod("build").invoke(builder.getConstructor(int.class)
                     .newInstance(android.os.Process.myUid()));
+        }
+
+        String callerName() { return callerType.getName() + (tagged ? "+attributionTag" : ""); }
+
+        Object[] arguments(Object... values) {
+            if (!tagged) return values;
+            Object[] result = new Object[values.length + 1];
+            result[0] = values[0];
+            System.arraycopy(values, 1, result, 2, values.length - 1);
+            return result;
         }
     }
 
@@ -312,7 +332,7 @@ public final class MusicArtworkWorker {
         }
         JSONObject query() throws Exception {
             try (Cursor cursor = (Cursor) invoke(provider, pi, "query", methods.query.getParameterTypes(),
-                    attribution, URI, new String[]{"device", "source", "cover"}, null, null)) {
+                    methods.arguments(attribution, URI, new String[]{"device", "source", "cover"}, null, null))) {
                 if (cursor == null || !cursor.moveToFirst()) throw new IOException("No active-speaker row");
                 if (cursor.isNull(cursor.getColumnIndexOrThrow("device")) || cursor.isNull(cursor.getColumnIndexOrThrow("source")))
                     throw new IOException("Active-speaker row lacks device/source");
@@ -329,7 +349,7 @@ public final class MusicArtworkWorker {
             if (cover == null) values.putNull("cover"); else values.put("cover", cover);
             return methods.legacy
                     ? (Integer) invoke(provider, pi, "update", methods.update.getParameterTypes(), attribution, URI, values, null, null)
-                    : (Integer) invoke(provider, pi, "update", methods.update.getParameterTypes(), attribution, URI, values, null);
+                    : (Integer) invoke(provider, pi, "update", methods.update.getParameterTypes(), methods.arguments(attribution, URI, values, null));
         }
         @Override public void close() throws IOException {
             try { invoke(am, ami, "removeContentProviderExternalAsUser", new Class<?>[]{String.class, IBinder.class, int.class}, AUTH, token, user); }

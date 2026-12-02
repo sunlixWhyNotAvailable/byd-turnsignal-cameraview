@@ -107,7 +107,15 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
         cancelGesture(); closeMenu(immediate = true)
         if (attached) { remove(anchor, "hide_anchor"); attached = false }
     }
-    fun shutdown() { main.post { stopped = true; hideWindows(); windows.close(); displayManager.unregisterDisplayListener(displayListener); writes.shutdown() } }
+    fun shutdown() { main.post {
+        if (stopped) return@post
+        stopped = true
+        try { hideWindows(); windows.close() }
+        finally {
+            try { displayManager.unregisterDisplayListener(displayListener) }
+            finally { writes.shutdown() }
+        }
+    } }
     private lateinit var windows: RecordingWidgetWindows
     private lateinit var metrics: WindowManager
     private lateinit var windowContext: Context

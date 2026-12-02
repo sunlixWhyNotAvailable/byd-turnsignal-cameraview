@@ -670,7 +670,7 @@ final class DirectCameraCrop {
                 rotationDegrees, rotationMode).withMirrorHorizontally(mirrorHorizontally);
     }
 
-    DirectCameraCrop resize(int edges, float dx, float dy) {
+    DirectCameraCrop resize(int edges, float dx, float dy, int sourceIndex) {
         if (aspectMode == ASPECT_FREE) return resizeFree(edges, dx, dy);
 
         boolean dragLeft = (edges & EDGE_LEFT) != 0;
@@ -679,7 +679,7 @@ final class DirectCameraCrop {
         boolean dragBottom = (edges & EDGE_BOTTOM) != 0;
         if (!(dragLeft || dragRight || dragTop || dragBottom)) return move(dx, dy);
 
-        float ratio = heightPerWidth(aspectMode);
+        float ratio = heightPerWidth(aspectMode, sourceIndex);
         if ((dragLeft || dragRight) && (dragTop || dragBottom)) {
             float anchorX = dragLeft ? right() : left;
             float anchorY = dragTop ? bottom() : top;
@@ -687,8 +687,8 @@ final class DirectCameraCrop {
             float movingY = (dragTop ? top : bottom()) + dy;
             float widthFromX = Math.abs(anchorX - movingX);
             float widthFromY = Math.abs(anchorY - movingY) / ratio;
-            float requestedWidth = Math.abs(dx * SOURCE_WIDTH)
-                    >= Math.abs(dy * SOURCE_HEIGHT) ? widthFromX : widthFromY;
+            float requestedWidth = Math.abs(dx * PanoramaViewSizes.width(sourceIndex))
+                    >= Math.abs(dy * PanoramaViewSizes.height(sourceIndex)) ? widthFromX : widthFromY;
             float maxWidthX = dragLeft ? anchorX : 1.0f - anchorX;
             float maxHeight = dragTop ? anchorY : 1.0f - anchorY;
             float safeWidth = clamp(requestedWidth, TOUCH_MIN_WIDTH,
@@ -804,6 +804,10 @@ final class DirectCameraCrop {
     }
 
     private static float heightPerWidth(int mode) {
+        return heightPerWidth(mode, -1);
+    }
+
+    static float heightPerWidth(int mode, int sourceIndex) {
         float outputAspect;
         switch (sanitizeAspectMode(mode)) {
             case ASPECT_SIXTEEN_NINE:
@@ -816,7 +820,7 @@ final class DirectCameraCrop {
                 outputAspect = OUTPUT_ASPECT;
                 break;
         }
-        return SOURCE_WIDTH / (SOURCE_HEIGHT * outputAspect);
+        return PanoramaViewSizes.width(sourceIndex) / (PanoramaViewSizes.height(sourceIndex) * outputAspect);
     }
 
     private static boolean finite(float value) {

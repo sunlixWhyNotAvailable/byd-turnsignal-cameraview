@@ -281,6 +281,10 @@ public final class CameraShellMain {
                 }
                 if (code == CameraShellProtocol.TX_SHUTDOWN) {
                     try {
+                        if (appWindows != null) appWindows.cancelAll();
+                        if (appWindows != null) appWindows.call(() -> {
+                            appWindows.closeAll("controller_shutdown"); return null;
+                        });
                         runOnMain(() -> {
                             closeAll("controller_shutdown");
                             emit("camera_shell_shutdown", "reason", "controller_request");
@@ -297,6 +301,13 @@ public final class CameraShellMain {
                             CameraShellProtocol.OverlaySpec.readFromParcel(data);
                     int prepareResult;
                     try {
+                        boolean appOwned = appWindows != null
+                                && LegacyBlindWindowPeer.tabletBlind(spec.cameraId, spec.target);
+                        long windowRevision = appWindows == null ? 0 : appWindows.revision(spec.cameraId);
+                        if (appWindows != null && !appOwned) appWindows.cancel(spec.cameraId);
+                        if (appWindows != null && !appOwned) appWindows.call(() -> {
+                            appWindows.close(spec.cameraId, "window_owner_changed"); return null;
+                        });
                         prepareResult = runOnMain(() -> {
                             if (isReverseOverlayOpen()
                                     && !overlayAllowedWhileReverseActive(spec.cameraId)) {
@@ -307,12 +318,21 @@ public final class CameraShellMain {
                                 throw new IllegalArgumentException("only tablet blind windows are supported");
                             if (appWindows != null && tabletBlind) {
                                 overlay(spec.cameraId).close("window_owner_changed");
-                                return appWindows.prepare(spec);
+                                return CameraShellProtocol.PREPARE_OK;
                             }
-                            if (appWindows != null) appWindows.close(spec.cameraId, "window_owner_changed");
                             overlay(spec.cameraId).prepare(spec);
                             return CameraShellProtocol.PREPARE_OK;
                         });
+                        if (appOwned && prepareResult == CameraShellProtocol.PREPARE_OK) {
+                            prepareResult = appWindows.call(() -> appWindows.prepare(spec, windowRevision));
+                            boolean stillAllowed = runOnMain(() -> !isReverseOverlayOpen()
+                                    || overlayAllowedWhileReverseActive(spec.cameraId));
+                            if (!stillAllowed) {
+                                appWindows.call(() -> { appWindows.closeRequest(spec.cameraId, spec.requestId,
+                                        "reverse_priority"); return null; });
+                                prepareResult = CameraShellProtocol.PREPARE_DEFERRED;
+                            }
+                        }
                         if (prepareResult == CameraShellProtocol.PREPARE_DEFERRED) {
                             emit("camera_shell_prepare_deferred",
                                     "camera_id", spec.cameraId,
@@ -333,14 +353,10 @@ public final class CameraShellMain {
                 if (code == CameraShellProtocol.TX_OVERLAY_ACQUIRE_SURFACE) {
                     int cameraId = data.readInt();
                     int requestId = data.readInt();
-                    ShellCameraOverlay.SurfaceSnapshot snapshot = runOnMain(() -> {
-                        IBinder peer = appWindow(cameraId);
-                        if (peer == null) return overlay(cameraId).acquireSurface(requestId);
-                        TurnSignalController.OverlaySurface copy = TurnSignalController.transactOverlayAcquire(
-                                peer, cameraId, requestId, appUid);
-                        return new ShellCameraOverlay.SurfaceSnapshot(copy.requestId,
-                                copy.surfaceGeneration, copy.surface, appUid, true);
-                    });
+                    long windowRevision = appWindows == null ? 0 : appWindows.revision(cameraId);
+                    ShellCameraOverlay.SurfaceSnapshot snapshot = appWindows == null ? null
+                            : appWindows.call(() -> appWindows.acquire(cameraId, requestId, appUid, windowRevision));
+                    if (snapshot == null) snapshot = runOnMain(() -> overlay(cameraId).acquireSurface(requestId));
                     try {
                         reply.writeNoException();
                         reply.writeInt(cameraId);
@@ -356,10 +372,8 @@ public final class CameraShellMain {
                 if (code == CameraShellProtocol.TX_OVERLAY_ARM_FRAME) {
                     OverlayFrameArm arm = OverlayFrameArm.fromWireFields(
                             data.readInt(), data.readInt(), data.readInt(), data.readInt());
-                    runOnMain(() -> {
-                        IBinder peer = appWindow(arm.cameraId);
-                        if (peer == null) overlay(arm.cameraId).armFirstFrame(arm);
-                        else TurnSignalController.transactOverlayFrame(peer, arm);
+                    if (!routeApp(arm.cameraId, peer -> TurnSignalController.transactOverlayFrame(peer, arm))) runOnMain(() -> {
+                        overlay(arm.cameraId).armFirstFrame(arm);
                         return null;
                     });
                     reply.writeNoException();
@@ -370,11 +384,9 @@ public final class CameraShellMain {
                     int requestId = data.readInt();
                     int surfaceGeneration = data.readInt();
                     boolean visible = data.readInt() != 0;
-                    runOnMain(() -> {
-                        IBinder peer = appWindow(cameraId);
-                        if (peer == null) overlay(cameraId).setVisible(requestId, surfaceGeneration, visible);
-                        else TurnSignalController.transactOverlayVisibility(
-                                peer, cameraId, requestId, surfaceGeneration, visible);
+                    if (!routeApp(cameraId, peer -> TurnSignalController.transactOverlayVisibility(
+                            peer, cameraId, requestId, surfaceGeneration, visible))) runOnMain(() -> {
+                        overlay(cameraId).setVisible(requestId, surfaceGeneration, visible);
                         return null;
                     });
                     reply.writeNoException();
@@ -383,8 +395,9 @@ public final class CameraShellMain {
                 if (code == CameraShellProtocol.TX_OVERLAY_CLOSE) {
                     int cameraId = data.readInt();
                     String reason = data.readString();
+                    if (appWindows != null) appWindows.cancel(cameraId);
+                    if (appWindows != null) appWindows.call(() -> { appWindows.close(cameraId, reason); return null; });
                     runOnMain(() -> {
-                        if (appWindows != null) appWindows.close(cameraId, reason);
                         overlay(cameraId).close(reason);
                         return null;
                     });
@@ -399,11 +412,9 @@ public final class CameraShellMain {
                     int mode = data.readInt();
                     CameraShellProtocol.validateWarning(
                             cameraId, requestId, surfaceGeneration, edge, mode);
-                    runOnMain(() -> {
-                        IBinder peer = appWindow(cameraId);
-                        if (peer == null) overlay(cameraId).setWarning(requestId, surfaceGeneration, edge, mode);
-                        else TurnSignalController.transactOverlayWarning(
-                                peer, cameraId, requestId, surfaceGeneration, edge, mode);
+                    if (!routeApp(cameraId, peer -> TurnSignalController.transactOverlayWarning(
+                            peer, cameraId, requestId, surfaceGeneration, edge, mode))) runOnMain(() -> {
+                        overlay(cameraId).setWarning(requestId, surfaceGeneration, edge, mode);
                         return null;
                     });
                     reply.writeNoException();
@@ -631,13 +642,15 @@ public final class CameraShellMain {
                     int transparencyPercent = data.readInt();
                     CameraShellProtocol.validateVisualStyle(
                             cornerRadiusDp, transparencyPercent);
-                    runOnMain(() -> {
-                        Throwable[] failure = new Throwable[1];
+                    Throwable[] failure = new Throwable[1];
                         try {
-                            if (appWindows != null) appWindows.visuals(cornerRadiusDp, transparencyPercent);
+                            if (appWindows != null) appWindows.call(() -> {
+                                appWindows.visuals(cornerRadiusDp, transparencyPercent); return null;
+                            });
                         } catch (Exception error) {
                             failure[0] = error;
                         }
+                    runOnMain(() -> {
                         for (ShellCameraOverlay overlay : overlays) {
                             try {
                                 overlay.updateVisuals(cornerRadiusDp, transparencyPercent);
@@ -668,8 +681,16 @@ public final class CameraShellMain {
             }
         }
 
-        private IBinder appWindow(int id) {
-            return appWindows == null ? null : appWindows.route(id);
+        private interface PeerCommand { void run(IBinder peer) throws Exception; }
+
+        private boolean routeApp(int id, PeerCommand command) throws Exception {
+            if (appWindows == null) return false;
+            return appWindows.call(() -> {
+                IBinder peer = appWindows.route(id);
+                if (peer == null) return false;
+                command.run(peer);
+                return true;
+            });
         }
 
         private static boolean isAppWindowCommand(int code) {
@@ -897,7 +918,7 @@ public final class CameraShellMain {
         private void closeOverlays(String reason, int count) {
             Throwable failure = null;
             try {
-                if (appWindows != null) appWindows.closeAll(reason);
+                if (appWindows != null) appWindows.closeAllAsync(reason);
             } catch (Exception error) {
                 failure = error;
             }

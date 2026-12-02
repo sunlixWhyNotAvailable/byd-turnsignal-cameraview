@@ -66,6 +66,7 @@ interface MotionMediaProvider extends AutoCloseable {
         private final Object provider;
         private final Object attribution;
         private final boolean legacy;
+        private final boolean tagged;
         private final Context shellContext;
         private final Method query;
         private final Method insert;
@@ -83,23 +84,24 @@ interface MotionMediaProvider extends AutoCloseable {
             Class<?> attributionType = caller.type;
             attribution = caller.value;
             legacy = caller.legacy;
+            tagged = caller.tagged;
 
             Class<?> providerType = Class.forName("android.content.IContentProvider");
-            query = providerType.getMethod("query", attributionType, Uri.class, String[].class,
+            query = caller.method(providerType, "query", Uri.class, String[].class,
                     Bundle.class, Class.forName("android.os.ICancellationSignal"));
             insert = legacy
-                    ? providerType.getMethod("insert", String.class, Uri.class, ContentValues.class)
-                    : providerType.getMethod("insert", attributionType, Uri.class, ContentValues.class, Bundle.class);
+                    ? caller.method(providerType, "insert", Uri.class, ContentValues.class)
+                    : caller.method(providerType, "insert", Uri.class, ContentValues.class, Bundle.class);
             update = legacy
-                    ? providerType.getMethod("update", String.class, Uri.class, ContentValues.class, String.class, String[].class)
-                    : providerType.getMethod("update", attributionType, Uri.class, ContentValues.class, Bundle.class);
+                    ? caller.method(providerType, "update", Uri.class, ContentValues.class, String.class, String[].class)
+                    : caller.method(providerType, "update", Uri.class, ContentValues.class, Bundle.class);
             delete = legacy
-                    ? providerType.getMethod("delete", String.class, Uri.class, String.class, String[].class)
-                    : providerType.getMethod("delete", attributionType, Uri.class, Bundle.class);
+                    ? caller.method(providerType, "delete", Uri.class, String.class, String[].class)
+                    : caller.method(providerType, "delete", Uri.class, Bundle.class);
             Class<?> cancellation = Class.forName("android.os.ICancellationSignal");
-            openFile = legacy
-                    ? providerType.getMethod("openFile", String.class, Uri.class, String.class, cancellation, IBinder.class)
-                    : providerType.getMethod("openFile", attributionType, Uri.class, String.class, cancellation);
+            openFile = legacy || tagged
+                    ? caller.method(providerType, "openFile", Uri.class, String.class, cancellation, IBinder.class)
+                    : caller.method(providerType, "openFile", Uri.class, String.class, cancellation);
 
             token = new android.os.Binder();
             Class<?> activityManagerType = Class.forName("android.app.IActivityManager");
@@ -157,7 +159,7 @@ interface MotionMediaProvider extends AutoCloseable {
 
         @Override public ParcelFileDescriptor openFileDescriptor(Uri uri, String mode) throws IOException {
             try {
-                return (ParcelFileDescriptor) (legacy ? call(openFile, attribution, uri, mode, null, token)
+                return (ParcelFileDescriptor) (legacy || tagged ? call(openFile, attribution, uri, mode, null, token)
                         : call(openFile, attribution, uri, mode, null));
             } catch (Exception failure) {
                 throw new IOException("MediaStore openFile failed", failure);
@@ -190,7 +192,7 @@ interface MotionMediaProvider extends AutoCloseable {
 
         private synchronized Object call(Method method, Object... args) throws Exception {
             if (closed) throw new IllegalStateException("MediaProvider handle is closed");
-            return invoke(method, provider, args);
+            return invoke(method, provider, ShellProviderCaller.arguments(tagged, args));
         }
 
         private static RuntimeException providerFailure(String operation, Exception failure) {
@@ -251,6 +253,7 @@ interface MotionMediaProvider extends AutoCloseable {
             private final Object provider;
             private final Object attribution;
             private final boolean legacy;
+            private final boolean tagged;
             private final Object activityManager;
             private final Method removeProvider;
             private final IBinder token;
@@ -263,12 +266,13 @@ interface MotionMediaProvider extends AutoCloseable {
                 Class<?> attributionType = caller.type;
                 attribution = caller.value;
                 legacy = caller.legacy;
+                tagged = caller.tagged;
                 Class<?> providerType = Class.forName("android.content.IContentProvider");
-                query = providerType.getMethod("query", attributionType, Uri.class, String[].class,
+                query = caller.method(providerType, "query", Uri.class, String[].class,
                         Bundle.class, Class.forName("android.os.ICancellationSignal"));
                 delete = legacy
-                        ? providerType.getMethod("delete", String.class, Uri.class, String.class, String[].class)
-                        : providerType.getMethod("delete", attributionType, Uri.class, Bundle.class);
+                        ? caller.method(providerType, "delete", Uri.class, String.class, String[].class)
+                        : caller.method(providerType, "delete", Uri.class, Bundle.class);
                 token = new android.os.Binder();
                 Class<?> activityManagerType = Class.forName("android.app.IActivityManager");
                 activityManager = invoke(Class.forName("android.app.ActivityManager")
@@ -313,7 +317,7 @@ interface MotionMediaProvider extends AutoCloseable {
 
             private synchronized Object call(Method method, Object... args) throws Exception {
                 if (closed) throw new IllegalStateException("CDR provider handle is closed");
-                return invoke(method, provider, args);
+                return invoke(method, provider, ShellProviderCaller.arguments(tagged, args));
             }
         }
     }

@@ -370,6 +370,11 @@ public final class CameraSettingsTransfer {
                 RearviewMirrorSettings.PREF_SUPPRESS_WHILE_PANORAMA}) {
             if (!imported.containsKey(key)) editor.putBoolean(key, bool(preferences, key, true));
         }
+        for (String key : new String[]{ClusterFullscreenController.PREF_AUTO_ENABLED,
+                ClusterFullscreenController.PREF_REVERSE_AUTO_SWITCH}) {
+            if (!imported.containsKey(key) && preferences.contains(key))
+                editor.putBoolean(key, preferences.getBoolean(key, false));
+        }
     }
 
     private static void preserveMissingReverseDisplayState(

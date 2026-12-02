@@ -5,6 +5,8 @@ import java.util.WeakHashMap;
 /** Indexed frame geometry shared by the views in one process. Zero means no measured frame yet. */
 public final class PanoramaViewSizes {
     private static final long[] sizes = new long[5];
+    // Geometry may remain useful for a live output after its measurement epoch expires.
+    private static final long[] lastSizes = new long[5];
     private static final WeakHashMap<Runnable, Boolean> listeners = new WeakHashMap<>();
 
     static synchronized long[] snapshot() { return sizes.clone(); }
@@ -13,13 +15,17 @@ public final class PanoramaViewSizes {
         return index >= 0 && index < sizes.length ? sizes[index] : 0;
     }
 
+    private static synchronized long effective(int index) {
+        return index >= 0 && index < sizes.length ? lastSizes[index] : 0;
+    }
+
     public static int width(int index) {
-        long size = measured(index);
+        long size = effective(index);
         return size == 0 ? 1920 : (int) (size >>> 32);
     }
 
     public static int height(int index) {
-        long size = measured(index);
+        long size = effective(index);
         return size == 0 ? (index == 0 ? 990 : 1300) : (int) size;
     }
 
@@ -43,6 +49,7 @@ public final class PanoramaViewSizes {
         long size = ((long) width << 32) | (height & 0xffffffffL);
         if (sizes[index] == size) return;
         sizes[index] = size;
+        lastSizes[index] = size;
         notifyViews();
     }
 
@@ -55,6 +62,8 @@ public final class PanoramaViewSizes {
         }
         if (!java.util.Arrays.equals(sizes, incoming)) {
             System.arraycopy(incoming, 0, sizes, 0, sizes.length);
+            for (int i = 0; i < incoming.length; i++)
+                if (incoming[i] != 0) lastSizes[i] = incoming[i];
             notifyViews();
         }
     }

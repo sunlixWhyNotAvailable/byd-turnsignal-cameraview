@@ -203,7 +203,8 @@ final class BlindSpotCameraView extends FrameLayout
     private void updateGpuFrameNotifications() {
         if (directOutput != null && preserveInputFrameTimestamp)
             directOutput.setFrameNotificationsEnabled(overlayFramePending
-                    || handoverPresentation != 0 && !handoverReady);
+                    || handoverPresentation != 0 && !handoverReady
+                    || legacyWindow && !legacyPresentationHidden && !legacyFrameReady);
     }
 
     long cameraFrameTimestampNanos() {
@@ -223,6 +224,7 @@ final class BlindSpotCameraView extends FrameLayout
 
     private int panoramaIndex = -1;
     private long lastGeometry;
+    private int lastGeometryIndex = Integer.MIN_VALUE;
     private Runnable externalGeometryChanged;
     private final Runnable geometryChanged = () -> mainHandler.post(this::refreshGeometry);
 
@@ -234,9 +236,10 @@ final class BlindSpotCameraView extends FrameLayout
     }
 
     private void refreshGeometry() {
-        long next = PanoramaViewSizes.measured(panoramaIndex);
-        if (lastGeometry == next) return;
+        long next = ((long) sourceWidth() << 32) | (sourceHeight() & 0xffffffffL);
+        if (lastGeometry == next && lastGeometryIndex == panoramaIndex) return;
         lastGeometry = next;
+        lastGeometryIndex = panoramaIndex;
         applyCurrentCrop();
         if (externalGeometryChanged != null) externalGeometryChanged.run();
         if (directOutput != null) mainHandler.post(resizeOutput);
@@ -297,12 +300,26 @@ final class BlindSpotCameraView extends FrameLayout
     }
 
     private int[] desiredOutputSize() {
-        int[] size = paneBoundedBufferSize(outputPaneWidth, outputPaneHeight, outputQuality, outputCrop, sourceWidth(), sourceHeight());
+        return finalBufferSize(outputPaneWidth, outputPaneHeight, outputQuality, outputCrop,
+                sourceWidth(), sourceHeight(), captureWidth, captureHeight,
+                android.os.Build.VERSION.SDK_INT == 29 && directView != null);
+    }
+
+    static int[] finalBufferSizeForPane(int paneWidth, int paneHeight, int quality, DirectCameraCrop crop,
+            int sourceWidth, int sourceHeight) {
+        int[] capture = CameraBufferQuality.bufferSizeForPane(paneWidth, paneHeight, sourceWidth, sourceHeight, quality);
+        return finalBufferSize(paneWidth, paneHeight, quality, crop, sourceWidth, sourceHeight,
+                capture[0], capture[1], android.os.Build.VERSION.SDK_INT == 29);
+    }
+
+    private static int[] finalBufferSize(int paneWidth, int paneHeight, int quality, DirectCameraCrop crop,
+            int sourceWidth, int sourceHeight, int captureWidth, int captureHeight, boolean legacyPane) {
+        int[] size = paneBoundedBufferSize(paneWidth, paneHeight, quality, crop, sourceWidth, sourceHeight);
         size[0] = Math.min(size[0], captureWidth);
         size[1] = Math.min(size[1], captureHeight);
         // Geometry and the dewarp mesh (capture aspect) are normalized, so any buffer aspect works.
-        if (android.os.Build.VERSION.SDK_INT == 29 && directView != null) {
-            size = CameraBufferQuality.matchPaneAspect(size, outputPaneWidth, outputPaneHeight,
+        if (legacyPane) {
+            size = CameraBufferQuality.matchPaneAspect(size, paneWidth, paneHeight,
                     captureWidth, captureHeight);
         }
         return size;
@@ -392,6 +409,7 @@ final class BlindSpotCameraView extends FrameLayout
             legacyResumeAfterNanos = System.nanoTime();
             directView.resumePresentation();
         }
+        updateGpuFrameNotifications();
     }
 
     boolean legacyPresentationReady() {
@@ -848,7 +866,10 @@ final class BlindSpotCameraView extends FrameLayout
             directFrameTimestamp = timestamp;
             boolean becameLegacyReady = legacyWindow && !legacyPresentationHidden && !legacyFrameReady
                     && timestamp > legacyResumeAfterNanos && directView.available();
-            if (becameLegacyReady) legacyFrameReady = true;
+            if (becameLegacyReady) {
+                legacyFrameReady = true;
+                updateGpuFrameNotifications();
+            }
             if (callback != null && (!preserveInputFrameTimestamp || overlayFramePending))
                 callback.onCameraFrameUpdated(this, generation);
             if (handoverPresentation == presentation && !handoverReady) {

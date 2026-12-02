@@ -109,6 +109,7 @@ final class CameraHelperMain {
         private int sourceHubGeneration;
         private volatile DirectCameraSourceHub rawSourceHub;
         private PanoramaOutputProbe outputProbe;
+        private final long[] physicalSizes = new long[5];
         private int defaultPanoramaWidth, defaultPanoramaHeight;
         private boolean unconfirmedOneShotOwner;
         private Surface surface;
@@ -258,8 +259,8 @@ final class CameraHelperMain {
         }
 
         void replaySteeringKey(android.os.IBinder endpoint,
-                java.util.List<android.view.KeyEvent> events, long start) {
-            turnController.replaySteeringKey(endpoint, events, start);
+                java.util.List<android.view.KeyEvent> events, long start, long streamId, boolean end) {
+            turnController.replaySteeringKey(endpoint, events, start, streamId, end);
         }
 
         void configureParkingRadar(boolean anyEnabled) {
@@ -1410,13 +1411,23 @@ final class CameraHelperMain {
         }
 
         synchronized void updateCameraChannels() throws Exception {
-            CameraChannelBindings next = CameraChannelBindings.load(settings);
+            updateCameraChannels(CameraChannelBindings.load(settings));
+        }
+
+        synchronized void updateCameraChannels(CameraChannelBindings next) throws Exception {
             if (persistentSession.channels.equals(next) && !persistentSession.channelsPending) return;
             persistentSession.channelsPending = true;
+            CameraChannelBindings previous = persistentSession.channels;
             try {
                 persistentSession.rebindDirectionalSources(persistentPort(), next);
+                remapReportedSizes();
                 persistentSession.channelsPending = false;
             } catch (Exception failure) {
+                try {
+                    persistentSession.rebindDirectionalSources(persistentPort(), previous);
+                    remapReportedSizes();
+                }
+                catch (Exception rollback) { failure.addSuppressed(rollback); }
                 emit("camera_error", "stage", "channel_reassignment", "requested", next.toString(),
                         "producer_epoch", producerEpoch, "error_stack", android.util.Log.getStackTraceString(failure));
                 throw failure;
@@ -1448,9 +1459,28 @@ final class CameraHelperMain {
 
         synchronized MotionInputLayout motionInputLayout() throws Exception {
             if (panoCameraId() < 0) throw new IllegalStateException(panoramaError());
-            if (persistentPanoProducer) return motionInputLayout(camera, true);
+            if (persistentPanoProducer) {
+                MotionInputLayout layout = motionInputLayout(camera, true);
+                persistentSession.motionLayoutPending = true;
+                return layout;
+            }
             if (PanoramaSource.HIGH.equals(cameraTag) && (defaultPanoramaWidth <= 0 || defaultPanoramaHeight <= 0))
                 return MotionInputLayout.HIGH; // The opened producer rechecks the actual size before attachment.
+            if (PanoramaSource.LOW.equals(cameraTag) && (defaultPanoramaWidth <= 0 || defaultPanoramaHeight <= 0)) {
+                persistentSession.motionLayoutPending = true;
+                try {
+                    String opened = openPersistentProducer(persistentSession.motionGroup,
+                            new Surface[0], new int[0], 1, "motion_layout", false, false,
+                            null, "motion_layout_open", panoCameraId(), false, 0, null);
+                    if (!persistentPanoProducer) throw new IllegalStateException(opened);
+                    return motionInputLayout(camera, true);
+                } catch (Exception failure) {
+                    persistentSession.motionLayoutPending = false;
+                    try { closePersistentProducerIfIdle("motion_layout_failed"); }
+                    catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
+                    throw failure;
+                }
+            }
             return motionInputLayout(defaultPanoramaWidth, defaultPanoramaHeight, true);
         }
 
@@ -1500,6 +1530,7 @@ final class CameraHelperMain {
             persistentSession.motionLayout = layout;
             persistentSession.motionDetectionSurface = surface;
             persistentSession.motionDetectionWanted = true;
+            persistentSession.motionLayoutPending = false;
             try {
                 if (persistentPanoProducer) {
                     persistentSession.attachMotionInput(persistentPort());
@@ -1528,7 +1559,11 @@ final class CameraHelperMain {
         }
 
         synchronized void detachMotionDetector() throws Exception {
-            if (persistentSession.motionDetectionSurface == null) return;
+            persistentSession.motionLayoutPending = false;
+            if (persistentSession.motionDetectionSurface == null) {
+                closePersistentProducerIfIdle("motion_layout_cancelled");
+                return;
+            }
             persistentSession.motionDetectionWanted = false;
             if (closePersistentProducerIfIdle("motion_detector_idle") != null) return;
             try {
@@ -2845,15 +2880,24 @@ final class CameraHelperMain {
                     // The indexed byte callback subsamples horizontally. Surface outputs use the full tile.
                     for (int index = 1; index <= 4; index++) {
                         openedHub.setSourceSize(index, directionalWidth, stripHeight);
+                        physicalSizes[index] = ((long) directionalWidth << 32) | (stripHeight & 0xffffffffL);
                         reportSize(index, directionalWidth, stripHeight, cameraTag, requestedCameraId, openedProducerEpoch);
                     }
                 } else if (!legacySize) {
                     final String tag = cameraTag;
                     outputProbe = new PanoramaOutputProbe(opened, callbackHandler, new PanoramaOutputProbe.Listener() {
                         public void measured(int index, int width, int height) {
-                            int slot = persistentSession.channels.direction(index);
-                            hubForStart.setSourceSize(slot, width, height);
-                            reportSize(slot, width, height, tag, requestedCameraId, openedProducerEpoch);
+                            // The probe invokes its listener under its own lock. Never acquire
+                            // the helper lock there: producer teardown holds them in reverse order.
+                            if (!callbackHandler.post(() -> {
+                                synchronized (HelperBinder.this) {
+                                    if (rawSourceHub != hubForStart || producerEpoch != openedProducerEpoch) return;
+                                    physicalSizes[index] = ((long) width << 32) | (height & 0xffffffffL);
+                                    int slot = persistentSession.channels.direction(index);
+                                    hubForStart.setSourceSize(slot, width, height);
+                                    reportSize(slot, width, height, tag, requestedCameraId, openedProducerEpoch);
+                                }
+                            })) throw new IllegalStateException("geometry callback handler rejected measurement");
                         }
                         public void failed(int index, String operation, Throwable failure) {
                             emit("camera_source_geometry_error", "camera_tag", tag, "camera_id", requestedCameraId,
@@ -3495,10 +3539,26 @@ final class CameraHelperMain {
         }
 
         private void resetReportedSizes() {
+            Arrays.fill(physicalSizes, 0L);
             if (PanoramaViewSizes.clear()) {
                 turnController.panoramaSizesChanged();
                 emit("camera_geometry_reset");
             }
+        }
+
+        private void remapReportedSizes() {
+            long[] logical = remapSizes(physicalSizes, persistentSession.channels);
+            PanoramaViewSizes.replace(logical);
+            if (rawSourceHub != null) rawSourceHub.replaceSourceSizes(logical);
+            turnController.panoramaSizesChanged();
+            emit("camera_geometry_snapshot", "sizes", logical);
+        }
+
+        static long[] remapSizes(long[] physical, CameraChannelBindings channels) {
+            long[] logical = new long[physical.length];
+            for (int index = 0; index < physical.length; index++)
+                logical[channels.direction(index)] = physical[index];
+            return logical;
         }
 
         private void reportSize(int index, int width, int height, String tag, int id, int epoch) {
@@ -3873,7 +3933,7 @@ final class CameraHelperMain {
             };
             Surface motionDetectionSurface;
             MotionInputLayout motionLayout = MotionInputLayout.HIGH;
-            boolean motionDetectionWanted, motionDetectionAttached;
+            boolean motionDetectionWanted, motionDetectionAttached, motionLayoutPending;
             private final IdentityHashMap<Surface, DetachedConsumerIdentity>
                     detachedConsumerIdentities = new IdentityHashMap<>();
             final Surface[] sourceSurfaces = new Surface[5];
@@ -5198,7 +5258,7 @@ final class CameraHelperMain {
 
             boolean hasConsumers() {
                 for (ConsumerGroup group : consumerGroups()) if (group.has()) return true;
-                return motionDetectionWanted;
+                return motionDetectionWanted || motionLayoutPending;
             }
 
             private void reconcileIfOpen(PersistentCameraPort port) throws Exception {
@@ -5402,6 +5462,7 @@ final class CameraHelperMain {
                 motionDetectionSurface = null;
                 motionDetectionWanted = false;
                 motionDetectionAttached = false;
+                motionLayoutPending = false;
             }
         }
 

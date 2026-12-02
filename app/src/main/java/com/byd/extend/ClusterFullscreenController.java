@@ -54,8 +54,9 @@ final class ClusterFullscreenController {
     private String lastGate = "";
     private boolean stopped;
     private long generation, trackedSession = -1;
-    private int trackedDisplay = -1, trackedTargetMask = -1, attempts;
-    private boolean eligibleNow, inFlight, terminal;
+    private int trackedDisplay = -1, trackedTargetMask = -1;
+    private boolean eligibleNow, inFlight;
+    private final Attempts attempts = new Attempts();
     // One reverse show lasts from the session-policy start edge until it is no longer eligible.
     private boolean reverseShowActive, reverseShowPending;
     private String lastDistanceError = "";
@@ -84,13 +85,14 @@ final class ClusterFullscreenController {
     synchronized void acceptEvent(String line) {
         if (line == null || stopped) return;
         String kind = "";
+        String trigger = null;
         try {
             JSONObject event = new JSONObject(line);
             kind = event.optString("kind");
             if ("shell_power_state".equals(kind)) {
                 awakeSessionId = event.optLong("awake_session_id", -1);
                 interactive = event.optBoolean("interactive", false);
-                evaluate("power_state");
+                trigger = "power_state";
             } else if ("camera_vehicle_power_state".equals(kind)) {
                 Object knownValue = event.opt("known");
                 Object offValue = event.opt("off");
@@ -127,7 +129,7 @@ final class ClusterFullscreenController {
                 consecutiveFailedPowerReads = failures;
                 vehiclePowerSourceEpoch = sourceEpoch;
                 vehiclePowerRevision = revision;
-                evaluate("vehicle_power_state");
+                trigger = "vehicle_power_state";
             } else if ("reverse_camera_decision".equals(kind)) {
                 Object startedValue = event.opt("started");
                 Object eligibleValue = event.opt("eligible");
@@ -138,16 +140,25 @@ final class ClusterFullscreenController {
                 if ((Boolean) startedValue && !reverseShowActive) {
                     reverseShowActive = true;
                     reverseShowPending = true;
-                    evaluate("reverse_show_started");
+                    attempts.startShow();
+                    trigger = "reverse_show_started";
                 } else if (!(Boolean) eligibleValue && reverseShowActive) {
                     reverseShowActive = false;
                     reverseShowPending = false;
-                    evaluate("reverse_show_ended");
+                    trigger = "reverse_show_ended";
                 }
             }
         } catch (Throwable error) {
             emit("cluster_fullscreen_error", "stage", "parse_event",
-                    "event", kind, "error", summary(error));
+                    "event", kind, "error", ClusterFullscreenProtocol.stackTrace(error));
+            return;
+        }
+        if (trigger != null) {
+            try { evaluate(trigger); }
+            catch (Throwable error) {
+                emit("cluster_fullscreen_error", "stage", "evaluate", "trigger", trigger,
+                        "event", kind, "error", ClusterFullscreenProtocol.stackTrace(error));
+            }
         }
     }
 
@@ -229,13 +240,14 @@ final class ClusterFullscreenController {
         boolean eligible = targetMask != 0;
         boolean ready = eligible && displayReady && interactive && awakeSessionId >= 0
                 && !(vehiclePowerKnown && vehiclePowerOff);
+        attempts.scope(awakeSessionId, displayId, globalOn ? baseMask : 0,
+                displayReady && interactive && awakeSessionId >= 0
+                        && !(vehiclePowerKnown && vehiclePowerOff));
         if (trackedSession != awakeSessionId || trackedDisplay != displayId
                 || trackedTargetMask != targetMask || eligibleNow != ready) {
             generation++;
             cancelRetry();
             cancelInFlight();
-            attempts = 0;
-            terminal = false;
             trackedSession = awakeSessionId;
             trackedDisplay = displayId;
             trackedTargetMask = targetMask;
@@ -244,6 +256,7 @@ final class ClusterFullscreenController {
         // A reverse show requests once per show, even after this session already succeeded.
         boolean needsCommand = showRequested ? ready : shouldAttempt(ready, displayReady,
                 awakeSessionId, succeeded, bootId, succeededBoot, displayId, succeededDisplay);
+        boolean terminal = attempts.finished(showRequested);
         String gate = !eligible ? (globalOn ? "no_enabled_cluster_target" : "disabled_by_setting")
                 : !displayReady ? "waiting_for_cluster_display"
                 : vehiclePowerKnown && vehiclePowerOff ? "vehicle_power_off"
@@ -271,7 +284,7 @@ final class ClusterFullscreenController {
         long session = awakeSessionId;
         long attemptGeneration = generation;
         inFlight = true;
-        int attempt = ++attempts;
+        int attempt = attempts.next(forShow, globalOn && baseMask != 0);
         CancellationSignal cancellation = new CancellationSignal();
         inFlightCancellation = cancellation;
         emit("cluster_fullscreen", "state", "requested",
@@ -341,7 +354,7 @@ final class ClusterFullscreenController {
                 }
             };
             handler.postDelayed(pendingRetry, Math.max(0, completedAt + retryDelay - SystemClock.uptimeMillis()));
-        } else terminal = true;
+        } else attempts.finish(forShow);
         // No second request within the same show after success or exhausted show retries.
         if (forShow && pendingRetry == null) {
             reverseShowPending = false;
@@ -360,6 +373,41 @@ final class ClusterFullscreenController {
     static long retryDelay(int attempt, boolean reverseShow) {
         long[] delays = reverseShow ? REVERSE_SHOW_RETRY_DELAYS_MS : RETRY_DELAYS_MS;
         return attempt >= 1 && attempt <= delays.length ? delays[attempt - 1] : -1;
+    }
+
+    /** The per-show request can be cancelled without replenishing the awake-session budget. */
+    static final class Attempts {
+        private long session = Long.MIN_VALUE;
+        private int display = -1, targets;
+        private boolean ready, globalDone, showDone;
+        private int global, show;
+
+        void scope(long nextSession, int nextDisplay, int nextTargets, boolean nextReady) {
+            if (session != nextSession || display != nextDisplay || targets != nextTargets
+                    || ready != nextReady) {
+                global = show = 0;
+                globalDone = showDone = false;
+                session = nextSession; display = nextDisplay; targets = nextTargets; ready = nextReady;
+            }
+        }
+
+        void startShow() { show = 0; showDone = false; }
+
+        int next(boolean forShow, boolean globalRequested) {
+            if (!forShow || globalRequested) global++;
+            return forShow ? ++show : global;
+        }
+
+        boolean finished(boolean forShow) {
+            return forShow ? showDone || show > REVERSE_SHOW_RETRY_DELAYS_MS.length
+                    : globalDone || global > RETRY_DELAYS_MS.length;
+        }
+
+        void finish(boolean forShow) {
+            if (forShow) showDone = true;
+            // The same completed command already served the global request; no fresh series.
+            if (!forShow || global != 0) globalDone = true;
+        }
     }
 
     private void cancelRetry() {

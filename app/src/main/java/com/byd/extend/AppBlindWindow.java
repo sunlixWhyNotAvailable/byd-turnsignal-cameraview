@@ -65,9 +65,11 @@ final class AppBlindWindow extends CameraOverlayHost {
     }
 
     void remove() {
-        if (root != null) manager.removeViewImmediate(root);
-        root = null;
+        try { if (root != null && root.getParent() != null) manager.removeViewImmediate(root); }
+        finally { if (root != null && root.getParent() == null) root = null; }
     }
+
+    boolean attached() { return root != null; }
 
     @Override void quiesce() { setVisible(false, 0); }
     @Override void setStrictVisible(boolean visible, float alpha) { setVisible(visible, alpha); }

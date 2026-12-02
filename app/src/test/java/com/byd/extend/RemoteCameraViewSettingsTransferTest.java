@@ -22,6 +22,25 @@ import java.util.Map;
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest = Config.NONE, sdk = 33)
 public final class RemoteCameraViewSettingsTransferTest {
+    @Test public void oldCameraAndLegacyPresetsPreserveBothClusterChoices() throws Exception {
+        settings.edit().putBoolean(ClusterFullscreenController.PREF_AUTO_ENABLED, false)
+                .putBoolean(ClusterFullscreenController.PREF_REVERSE_AUTO_SWITCH, true).commit();
+        String preset = CameraSettingsTransfer.exportCameraPreset(settings);
+        JSONObject oldJson = new JSONObject(preset);
+        oldJson.getJSONObject("settings").remove(ClusterFullscreenController.PREF_AUTO_ENABLED);
+        oldJson.getJSONObject("settings").remove(ClusterFullscreenController.PREF_REVERSE_AUTO_SWITCH);
+        Map<String, Object> old = CameraSettingsTransfer.parseCameraPreset(oldJson.toString());
+        CameraSettingsTransfer.applyCameraPreset(settings, old);
+        CameraSettingsTransfer.applyLegacySettings(settings, CameraSettingsTransfer.parseLegacySettings("<map/>"));
+        assertFalse(settings.getBoolean(ClusterFullscreenController.PREF_AUTO_ENABLED, true));
+        assertTrue(settings.getBoolean(ClusterFullscreenController.PREF_REVERSE_AUTO_SWITCH, false));
+        oldJson.getJSONObject("settings").put(ClusterFullscreenController.PREF_AUTO_ENABLED, true);
+        oldJson.getJSONObject("settings").put(ClusterFullscreenController.PREF_REVERSE_AUTO_SWITCH, false);
+        old = CameraSettingsTransfer.parseCameraPreset(oldJson.toString());
+        CameraSettingsTransfer.applyCameraPreset(settings, old);
+        assertTrue(settings.getBoolean(ClusterFullscreenController.PREF_AUTO_ENABLED, false));
+        assertFalse(settings.getBoolean(ClusterFullscreenController.PREF_REVERSE_AUTO_SWITCH, true));
+    }
     @Test public void viewingChoicesRoundTripAndOlderImportsPreserveThem() throws Exception {
         CameraSettingsTransfer.applyLegacySettings(settings, CameraSettingsTransfer.parseLegacySettings(
                 "<map><int name=\"cameras_viewing_quality\" value=\"2\"/>"

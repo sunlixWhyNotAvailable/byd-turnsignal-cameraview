@@ -134,6 +134,14 @@ final class DirectCameraSourceHub
         });
     }
 
+    void replaceSourceSizes(long[] geometry) {
+        for (int index = 0; index < geometry.length; index++) {
+            long size = geometry[index];
+            if (size == 0) sizes.set(index, 0);
+            else setSourceSize(index, (int) (size >>> 32), (int) size);
+        }
+    }
+
     private DirectCameraSourceHub(android.content.Context renderingContext, boolean legacySize, Listener listener) {
         this.legacySize = legacySize;
         this.renderingContext = renderingContext;
@@ -1002,7 +1010,7 @@ final class DirectCameraSourceHub
         }
 
         private void finishAcquisitionStatsOnClose(int sourceWidth, int sourceHeight) {
-            if (sourceWidth <= 0 || sourceHeight <= 0 || !refreshAcquisitionStatsPolicy()) return;
+            if (!refreshAcquisitionStatsPolicy()) return;
             FpsMeasurementWindow measurement = fpsWindow;
             long finishedNs = SystemClock.elapsedRealtimeNanos();
             Stats tail = acquisitionStats.finish(finishedNs, 0, 0,

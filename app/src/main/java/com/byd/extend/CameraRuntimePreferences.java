@@ -50,6 +50,21 @@ final class CameraRuntimePreferences implements SharedPreferences {
         return encode(pending);
     }
 
+    synchronized void mergeSnapshotPreservingPending(Bundle snapshot) {
+        Map<String, Object> incoming = new HashMap<>();
+        for (String key : snapshot.keySet()) incoming.put(key, normalize(snapshot.get(key)));
+        mergeSnapshotPreservingPending(incoming);
+    }
+
+    synchronized void mergeSnapshotPreservingPending(Map<String, ?> snapshot) {
+        for (Map.Entry<String, ?> entry : snapshot.entrySet()) {
+            if (pending.containsKey(entry.getKey())) continue;
+            Object value = normalize(entry.getValue());
+            if (value == null) values.remove(entry.getKey());
+            else values.put(entry.getKey(), value);
+        }
+    }
+
     synchronized void acknowledge(Bundle applied) {
         for (String key : applied.keySet()) {
             acknowledge(key, normalize(applied.get(key)));
@@ -61,6 +76,13 @@ final class CameraRuntimePreferences implements SharedPreferences {
     }
 
     synchronized boolean hasPending(String key) { return pending.containsKey(key); }
+
+    synchronized CameraChannelBindings incomingChannels(Bundle snapshot, boolean complete, boolean initial) {
+        String key = CameraChannelBindings.KEY;
+        Object value = !initial && complete && pending.containsKey(key) ? pending.get(key)
+                : snapshot.containsKey(key) ? snapshot.get(key) : complete ? null : values.get(key);
+        return CameraChannelBindings.decode((String) value);
+    }
 
     static Object normalize(Object value) {
         return value instanceof ArrayList ? new HashSet<>((ArrayList<String>) value) : value;

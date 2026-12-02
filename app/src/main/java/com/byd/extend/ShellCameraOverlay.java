@@ -335,11 +335,15 @@ final class ShellCameraOverlay implements BlindSpotCameraView.Callback {
     }
 
     void close(String reason) {
-        try {
-            quiesce(reason);
-        } finally {
-            disposeAppWindow();
+        Throwable failure = null;
+        try { quiesce(reason); }
+        catch (RuntimeException | Error error) { failure = error; }
+        try { disposeAppWindow(); }
+        catch (RuntimeException | Error cleanup) {
+            if (failure == null) failure = cleanup; else failure.addSuppressed(cleanup);
         }
+        if (failure instanceof Error) throw (Error) failure;
+        if (failure != null) throw (RuntimeException) failure;
     }
 
     private void quiesce(String reason) {
@@ -379,24 +383,24 @@ final class ShellCameraOverlay implements BlindSpotCameraView.Callback {
 
     private void disposeAppWindow() {
         if (!(windowless instanceof AppBlindWindow)) return;
-        preview.setCallback(null);
-        RuntimeException failure = null;
-        try { preview.retireCameraInput(); }
-        catch (RuntimeException error) { failure = error; }
-        try { ((AppBlindWindow) windowless).remove(); }
-        catch (RuntimeException cleanup) {
-            if (failure == null) throw cleanup;
-            failure.addSuppressed(cleanup);
-            throw failure;
+        AppBlindWindow appWindow = (AppBlindWindow) windowless;
+        Throwable failure = null;
+        try {
+            if (preview != null) { preview.setCallback(null); preview.retireCameraInput(); }
+        } catch (RuntimeException | Error error) { failure = error; }
+        try { appWindow.remove(); }
+        catch (RuntimeException | Error cleanup) {
+            if (failure == null) failure = cleanup; else failure.addSuppressed(cleanup);
+        } finally {
+            active = false;
+            visible = false;
+            if (!appWindow.attached()) {
+                root = null; windowless = null; preview = null;
+                previewLayer = null; warningGlow = null;
+            }
         }
-        active = false;
-        visible = false;
-        root = null;
-        windowless = null;
-        preview = null;
-        previewLayer = null;
-        warningGlow = null;
-        if (failure != null) throw failure;
+        if (failure instanceof Error) throw (Error) failure;
+        if (failure != null) throw (RuntimeException) failure;
     }
 
     boolean isOpen() {

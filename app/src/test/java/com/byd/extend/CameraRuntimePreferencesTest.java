@@ -29,4 +29,19 @@ public class CameraRuntimePreferencesTest {
         preferences.acknowledge("record_widget_x", .8f);
         assertFalse(preferences.hasPending("record_widget_x"));
     }
+
+    @Test public void snapshotPreservesPendingGestureAndAcceptsOtherFields() {
+        CameraRuntimePreferences preferences = new CameraRuntimePreferences();
+        preferences.reconcile(Map.of("record_widget_x", .2f, "record_widget_size", 48), true);
+        preferences.edit().putFloat("record_widget_x", .8f).apply();
+        preferences.mergeSnapshotPreservingPending(Map.of("record_widget_x", .2f, "record_widget_size", 64));
+        assertEquals(.8f, preferences.getFloat("record_widget_x", 0), .0001f);
+        assertEquals(64, preferences.getInt("record_widget_size", 0));
+        assertTrue(preferences.hasPending("record_widget_x"));
+        preferences.acknowledge("record_widget_x", .2f);
+        assertTrue(preferences.hasPending("record_widget_x"));
+        preferences.acknowledge("record_widget_x", .8f);
+        preferences.mergeSnapshotPreservingPending(Map.of("record_widget_x", .5f));
+        assertEquals(.5f, preferences.getFloat("record_widget_x", 0), .0001f);
+    }
 }

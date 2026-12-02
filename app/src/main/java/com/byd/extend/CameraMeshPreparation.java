@@ -152,13 +152,14 @@ final class CameraMeshPreparation {
         add(requests, spec.dewarp, spec.rawFallbackCrop, size[0], size[1]);
     }
 
-    private static int[] meshSize(CameraShellProtocol.OverlaySpec spec) {
-        if (android.os.Build.VERSION.SDK_INT == 29) {
-            // Legacy outputs use pane-shaped buffers, separate from the mesh capture aspect.
-            return BlindSpotCameraView.paneBoundedBufferSize(spec.width, spec.height, spec.bufferQuality);
-        }
-        return BlindSpotCameraView.paneBoundedBufferSize(spec.width, spec.height, spec.bufferQuality,
-                spec.dewarp.enabled ? spec.crop() : spec.rawFallbackCrop);
+    static int[] meshSize(CameraShellProtocol.OverlaySpec spec) {
+        int index = spec.cameraId < CameraOverlayProfile.BLIND_COUNT ? CameraProfile.of(spec.cameraId).previewIndex
+                : CameraOverlayProfile.isParking(spec.cameraId) ? ParkingCameraProfile.of(
+                        CameraOverlayProfile.parkingIdFor(spec.cameraId)).physicalCameraIndex
+                : spec.dewarp.lens == CameraDewarpConfig.LENS_FRONT ? 4 : 1;
+        int width = PanoramaViewSizes.width(index), height = PanoramaViewSizes.height(index);
+        return BlindSpotCameraView.finalBufferSizeForPane(spec.width, spec.height, spec.bufferQuality,
+                spec.dewarp.enabled ? spec.crop() : spec.rawFallbackCrop, width, height);
     }
 
     private static void add(List<CameraMeshCache.Request> requests, CameraDewarpConfig config,

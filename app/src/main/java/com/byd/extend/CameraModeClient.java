@@ -184,6 +184,7 @@ public final class CameraModeClient implements AutoCloseable {
     private static final class ExternalProvider implements AutoCloseable {
         private final Object provider;
         private final Object attribution;
+        private final boolean tagged;
         private final Object activityManager;
         private final Method removeProvider;
         private final IBinder token;
@@ -196,9 +197,10 @@ public final class CameraModeClient implements AutoCloseable {
             ShellProviderCaller caller = new ShellProviderCaller(shellContext);
             Class<?> attributionType = caller.type;
             attribution = caller.value;
+            tagged = caller.tagged;
 
             Class<?> providerType = Class.forName("android.content.IContentProvider");
-            call = providerType.getMethod("call", attributionType, String.class, String.class,
+            call = caller.method(providerType, "call", String.class, String.class,
                     String.class, Bundle.class);
             token = new Binder();
             Class<?> managerType = Class.forName("android.app.IActivityManager");
@@ -231,8 +233,8 @@ public final class CameraModeClient implements AutoCloseable {
 
         Bundle call(String method, String mode, Bundle extras) throws Exception {
             if (closed) throw new IllegalStateException("camera mode provider handle is closed");
-            return (Bundle) invoke(call, provider, attribution,
-                    CameraModeSettings.AUTHORITY, method, mode, extras);
+            return (Bundle) invoke(call, provider, ShellProviderCaller.arguments(tagged, attribution,
+                    CameraModeSettings.AUTHORITY, method, mode, extras));
         }
 
         @Override public void close() throws Exception {

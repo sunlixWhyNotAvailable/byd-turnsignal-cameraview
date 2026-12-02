@@ -1709,6 +1709,7 @@ final class MusicMetadataRuntime {
 
     static final class BydMediaWriter {
         private final BiConsumer<String, Object[]> eventSink;
+        private final MusicFidDiagnostics writeDiagnostics;
         private final Object autoManager;
         private final Method setInt;
         private final Method setBuffer;
@@ -1751,6 +1752,7 @@ final class MusicMetadataRuntime {
                 int titleFid, int singerFid, int progressFid, int[] timeFids)
                 throws Exception {
             this.eventSink = eventSink;
+            this.writeDiagnostics = new MusicFidDiagnostics(eventSink);
             this.autoManager = autoManager;
             if (this.autoManager == null) {
                 throw new IllegalStateException("BYDAutoManager unavailable");
@@ -1894,18 +1896,15 @@ final class MusicMetadataRuntime {
                 }
                 status = (Integer) result;
             } catch (Exception failure) {
-                eventSink.accept("music_metadata_fid_write_failed", new Object[]{
-                        "operation", method.getName(), "field", field, "device", device,
-                        "fids", Arrays.toString(fids),
-                        "error", com.byd.extend.remote.CameraViewingDiagnostics.describe(failure)});
+                writeDiagnostics.failed(method.getName(), field, device, fids, failure, null);
                 throw failure;
             }
             if (status != 0) {
-                eventSink.accept("music_metadata_fid_write_failed", new Object[]{
-                        "operation", method.getName(), "field", field, "device", device,
-                        "fids", Arrays.toString(fids), "framework_status", status});
-                throw new IllegalStateException(field + " framework status " + status);
+                IllegalStateException failure = new IllegalStateException(field + " framework status " + status);
+                writeDiagnostics.failed(method.getName(), field, device, fids, failure, status);
+                throw failure;
             }
+            writeDiagnostics.recovered(method.getName(), field, device, fids);
             if (DiagnosticLogPolicy.shouldProduce("music_metadata_fid_write")) {
                 eventSink.accept("music_metadata_fid_write", new Object[]{
                         "field", field, "device", device, "fids", Arrays.toString(fids),

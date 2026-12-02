@@ -29,6 +29,8 @@ final class CameraRuntimeClient {
     private IBinder attemptedShell;
     private boolean terminalInitialization;
     private String lastConnectFailure = "";
+    private boolean packageRefreshDeferred;
+    private String lastPackageRefreshFailure = "";
     private boolean reconcilePackage = true;
     private boolean explicitDiscovery;
     private boolean packageRegistered;
@@ -36,7 +38,11 @@ final class CameraRuntimeClient {
         @Override public void onReceive(Context ignored, Intent intent) {
             if (intent == null || intent.getData() == null
                     || !"com.byd.avc".equals(intent.getData().getSchemeSpecificPart())) return;
-            synchronized (CameraRuntimeClient.this) { reconcilePackage = true; }
+            synchronized (CameraRuntimeClient.this) {
+                OemCameraApi.invalidateFailure();
+                reconcilePackage = true;
+                packageRefreshDeferred = false;
+            }
             connect();
         }
     };
@@ -182,7 +188,10 @@ final class CameraRuntimeClient {
         } catch (RuntimeException error) { failure("camera_package_receiver_registration_failed", error); }
     }
 
-    synchronized void requestDiscovery() { reconcilePackage = true; explicitDiscovery = true; }
+    synchronized void requestDiscovery() {
+        OemCameraApi.invalidateFailure();
+        reconcilePackage = true; explicitDiscovery = true; packageRefreshDeferred = false;
+    }
 
     synchronized CameraHelperMain.DiscoveryResult connectionResult() {
         if (connect()) return CameraHelperMain.DiscoveryResult.READY;
@@ -191,17 +200,22 @@ final class CameraRuntimeClient {
     }
 
     synchronized boolean connect() {
-        if (detached) return false;
-        if (camera != null && camera.isBinderAlive() && !reconcilePackage) return true;
+        if (detached) return unavailable("camera runtime client detached");
+        if (camera != null && camera.isBinderAlive() && (!reconcilePackage || packageRefreshDeferred)) return true;
         try {
             IBinder candidate = (IBinder) Class.forName("android.os.ServiceManager")
                     .getMethod("getService", String.class).invoke(null, TurnSignalShellProtocol.SERVICE_NAME);
             // A retained host may belong to the previous APK. The existing launcher replaces it.
-            if (!TurnSignalController.ping(candidate).healthy()) return false;
+            TurnSignalController.Ping ping = TurnSignalController.ping(candidate);
+            if (!ping.healthy()) {
+                shell = null; camera = null;
+                return unavailable("camera helper unavailable: " + ping.error);
+            }
             if (attemptedShell != candidate) {
                 attemptedShell = candidate;
                 terminalInitialization = false;
                 reconcilePackage = true;
+                packageRefreshDeferred = false;
             }
             if (reconcilePackage) {
                 Parcel refresh = Parcel.obtain(), result = Parcel.obtain();
@@ -216,9 +230,24 @@ final class CameraRuntimeClient {
                     reconcilePackage = false;
                     explicitDiscovery = false;
                     terminalInitialization = false;
+                    lastPackageRefreshFailure = "";
+                } catch (Exception refreshFailure) {
+                    if (shell != candidate || camera == null || !camera.isBinderAlive()) throw refreshFailure;
+                    String diagnostic = com.byd.extend.remote.CameraViewingDiagnostics.describe(refreshFailure);
+                    if (!diagnostic.equals(lastPackageRefreshFailure)) {
+                        lastPackageRefreshFailure = diagnostic;
+                        com.byd.extend.remote.CameraViewingDiagnostics.failure(
+                                "camera_package_refresh_failed", "shared", refreshFailure);
+                    }
+                    // Keep reconciliation pending; a new discovery/package event re-arms it.
+                    packageRefreshDeferred = true;
+                    return true;
                 } finally { refresh.recycle(); result.recycle(); }
             }
-            if (terminalInitialization) return false;
+            if (terminalInitialization) {
+                if (lastConnectFailure.isEmpty()) return unavailable("camera initialization remains rejected by helper");
+                return false;
+            }
             if (shell == candidate && camera != null && camera.isBinderAlive()) return true;
             Parcel data = Parcel.obtain(), reply = Parcel.obtain();
             try {
@@ -230,11 +259,12 @@ final class CameraRuntimeClient {
                 data.writeInt(Settings.canDrawOverlays(context) ? 1 : 0);
                 data.writeInt(visible ? 1 : 0);
                 data.writeInt(preview ? 1 : 0);
-                if (!candidate.transact(TurnSignalShellProtocol.TX_CAMERA_RUNTIME, data, reply, 0)) return false;
+                if (!candidate.transact(TurnSignalShellProtocol.TX_CAMERA_RUNTIME, data, reply, 0))
+                    throw new IllegalStateException("camera helper does not accept ATTACH");
                 if (CameraRuntimeFailure.readReply(reply) != 1)
                     throw new IllegalStateException("camera runtime refused attachment");
                 IBinder endpoint = reply.readStrongBinder();
-                if (endpoint == null) return false;
+                if (endpoint == null) throw new IllegalStateException("camera attachment returned no endpoint");
                 Bundle pending = reply.readBundle(getClass().getClassLoader());
                 shell = candidate; camera = endpoint;
                 lastConnectFailure = "";
@@ -248,7 +278,8 @@ final class CameraRuntimeClient {
                 MotionDetectorClient.notifyCameraHostReady(context);
                 // A new host needs the viewing capability registered again, without a polling loop.
                 com.byd.extend.remote.CameraViewingController.get(context).workerReconfigured();
-                return camera != null && camera.isBinderAlive();
+                return camera != null && camera.isBinderAlive()
+                        || unavailable("camera endpoint died while completing attachment");
             } finally { data.recycle(); reply.recycle(); }
         } catch (Exception error) {
             shell = null; camera = null;
@@ -258,6 +289,14 @@ final class CameraRuntimeClient {
             failure("camera_runtime_attach_failed", error);
             return false;
         }
+    }
+
+    private boolean unavailable(String reason) {
+        if (!reason.equals(lastConnectFailure)) {
+            lastConnectFailure = reason;
+            failure("camera_runtime_unavailable", new IllegalStateException(reason));
+        }
+        return false;
     }
 
     private synchronized void applyRuntimeSettings(Bundle delta, java.util.Map<String, Object> snapshot) {

@@ -66,7 +66,7 @@ final class ClusterFullscreenProtocol {
                 connected.countDown();
             }
         };
-        boolean bound = false;
+        boolean bindAttempted = false;
         boolean submitted = false;
         try {
             cancellation.setOnCancelListener(connected::countDown);
@@ -75,7 +75,8 @@ final class ClusterFullscreenProtocol {
             if (TRANSACTION_IN_FLIGHT.get())
                 return new Result("previous transaction still in flight", false, true);
             Intent intent = new Intent(SERVICE_ACTION).setComponent(SERVICE);
-            bound = context.bindService(intent, connection, Context.BIND_AUTO_CREATE);
+            bindAttempted = true;
+            boolean bound = context.bindService(intent, connection, Context.BIND_AUTO_CREATE);
             if (!bound) return bindFailure(context, intent);
             long serviceDeadlineNanos = System.nanoTime()
                     + TimeUnit.MILLISECONDS.toNanos(SERVICE_READY_TIMEOUT_MS);
@@ -124,11 +125,12 @@ final class ClusterFullscreenProtocol {
                     + stackTrace(error), false, submitted);
         } finally {
             cancellation.setOnCancelListener(null);
-            if (bound) {
+            if (bindAttempted) {
                 try {
                     context.unbindService(connection);
                 } catch (RuntimeException error) {
-                    Log.e("BydExtendCameraProtocol", "cluster fullscreen unbind failed", error);
+                    com.byd.extend.remote.CameraViewingDiagnostics.failure(
+                            "cluster_fullscreen_unbind_secondary", "shared", error);
                 }
             }
         }

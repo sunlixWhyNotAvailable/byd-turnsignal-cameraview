@@ -29,4 +29,19 @@ public class MusicArtworkProviderApiTest {
         assertEquals(Process.myUid(), methods.callerType.getMethod("getUid").invoke(caller));
         assertSame(android.os.Bundle.class, methods.update.getParameterTypes()[3]);
     }
+
+    @Test @Config(sdk = 30)
+    public void androidElevenResolvesTaggedPackageWithBundleUpdate() throws Exception {
+        MusicArtworkWorker.ProviderMethods methods = new MusicArtworkWorker.ProviderMethods();
+        assertFalse(methods.legacy);
+        assertTrue(methods.tagged);
+        assertNull(methods.attribution());
+        assertEquals("java.lang.String+attributionTag", methods.callerName());
+        Object[] arguments = methods.arguments(null, android.net.Uri.parse("content://test/item"),
+                new android.content.ContentValues(), null);
+        assertEquals(methods.update.getParameterCount(), arguments.length);
+        assertNull(arguments[0]);
+        assertNull(arguments[1]);
+        assertSame(android.os.Bundle.class, methods.update.getParameterTypes()[4]);
+    }
 }

@@ -221,6 +221,53 @@ public final class CameraButtonGesturePolicyTest {
         return new CameraButtonGesturePolicy(HOLD, DOUBLE);
     }
 
+    @Test public void unmatchedLongHoldStreamsLiveTailsBeyondThreeSeconds() {
+        CameraButtonGesturePolicy policy = policy();
+        List<CameraButtonGesturePolicy.Assignment> bindings = assignments(
+                assignment(CameraButtonBindings.Action.MirrorVisibility, 293, CameraButtonBindings.Press.Double, 1));
+        down(policy, 293, 100, bindings);
+        CameraButtonGesturePolicy.Result classified = policy.advance(500, bindings);
+        assertEquals(1, classified.continuations.size());
+        SteeringKeyReplay.Part first = classified.continuations.get(0);
+        assertFalse(first.end);
+        SteeringKeyReplay.Sequence sequence = new SteeringKeyReplay.Sequence();
+        sequence.accept(first.events);
+        for (int at = 600; at <= 10600; at += 1000) {
+            CameraButtonGesturePolicy.Result repeated = event(policy, 293, KeyEvent.ACTION_DOWN,
+                    at / 100, false, 100, at, bindings);
+            assertEquals(1, repeated.continuations.size());
+            assertEquals(first.id, repeated.continuations.get(0).id);
+            sequence.accept(repeated.continuations.get(0).events);
+            assertTrue(policy.advance(at + 1, bindings).continuations.isEmpty());
+        }
+        CameraButtonGesturePolicy.Result released = up(policy, 293, 100, 10700, bindings);
+        assertTrue(released.stock.isEmpty());
+        assertEquals(1, released.continuations.size());
+        assertTrue(released.continuations.get(0).end);
+        assertEquals(1, released.continuations.get(0).events.size());
+        sequence.accept(released.continuations.get(0).events);
+        assertTrue(sequence.complete());
+    }
+
+    @Test public void streamedTailRetainsPhysicalIdentityAndCancelsOnReset() {
+        CameraButtonGesturePolicy policy = policy();
+        List<CameraButtonGesturePolicy.Assignment> bindings = assignments(
+                assignment(CameraButtonBindings.Action.MirrorVisibility, 293, CameraButtonBindings.Press.Double, 1));
+        down(policy, 293, 100, bindings);
+        SteeringKeyReplay.Part first = policy.advance(500, bindings).continuations.get(0);
+        SteeringKeyReplay.Sequence sequence = new SteeringKeyReplay.Sequence();
+        sequence.accept(first.events);
+        org.junit.Assert.assertThrows(IllegalArgumentException.class, () -> sequence.accept(
+                java.util.Collections.singletonList(physical(KeyEvent.ACTION_UP, 293, 200, 600, 0))));
+        assertFalse(sequence.complete());
+        policy.reset();
+        SteeringKeyReplay.Part cancel = policy.takeCancellations().continuations.get(0);
+        assertEquals(first.id, cancel.id);
+        assertTrue(cancel.end);
+        assertTrue(cancel.events.isEmpty());
+        assertTrue(policy.takeCancellations().continuations.isEmpty());
+    }
+
     private static CameraButtonGesturePolicy.Assignment assignment(
             CameraButtonBindings.Action action, int key,
             CameraButtonBindings.Press press, long token) {
