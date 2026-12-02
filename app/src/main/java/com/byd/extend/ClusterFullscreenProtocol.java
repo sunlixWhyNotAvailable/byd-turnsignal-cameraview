@@ -227,7 +227,7 @@ final class ClusterFullscreenProtocol {
         return OPERATION_FULLSCREEN;
     }
 
-    private static String stackTrace(Throwable error) {
+    static String stackTrace(Throwable error) {
         StringWriter trace = new StringWriter();
         error.printStackTrace(new PrintWriter(trace));
         return trace.toString();

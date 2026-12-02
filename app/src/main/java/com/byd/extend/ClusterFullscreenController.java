@@ -299,7 +299,7 @@ final class ClusterFullscreenController {
             // The widget's visibility button only hides it; it can be shown again in the same show.
             return distance.getEnabled() && distance.getTarget() == DistanceTarget.Cluster;
         } catch (Exception error) { // Kotlin decode can surface a checked JSONException.
-            String text = summary(error);
+            String text = ClusterFullscreenProtocol.stackTrace(error);
             if (!text.equals(lastDistanceError)) {
                 lastDistanceError = text;
                 emit("cluster_fullscreen_error", "stage", "read_distance_settings",
@@ -343,7 +343,11 @@ final class ClusterFullscreenController {
             handler.postDelayed(pendingRetry, Math.max(0, completedAt + retryDelay - SystemClock.uptimeMillis()));
         } else terminal = true;
         // No second request within the same show after success or exhausted show retries.
-        if (forShow && pendingRetry == null) reverseShowPending = false;
+        if (forShow && pendingRetry == null) {
+            reverseShowPending = false;
+            // Completing this show must not re-arm the global series through a mask change.
+            trackedTargetMask &= ~TARGET_REVERSE_SHOW;
+        }
         evaluate("attempt_finished");
     }
 
