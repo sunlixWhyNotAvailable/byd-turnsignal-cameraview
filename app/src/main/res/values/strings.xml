@@ -330,4 +330,7 @@
     <string name="music_apps_loading">"Loading apps…"</string>
     <string name="music_apps_error">"Could not load the app list"</string>
     <string name="music_apps_empty">"No apps found"</string>
+    <string name="background_support_project">"BYD Extend is a free, open-source project."</string>
+    <string name="background_support_body">"You can voluntarily support its development and improvement by card transfer, monobank or PayPal."</string>
+    <string name="background_support_action">"💙 Support the project"</string>
 </resources>

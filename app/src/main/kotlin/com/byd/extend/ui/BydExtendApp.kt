@@ -142,6 +142,12 @@ fun BydExtendApp(
     val lifecycleOwner = LocalView.current.findViewTreeLifecycleOwner()
     val strings = remember(state.language, context) { UiStrings(state.language, context) }
     val colors = remember(state.theme) { palette(state.theme) }
+    var supportVisible by rememberSaveable { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
+    val openSupport: () -> Unit = {
+        focus.clearFocus()
+        supportVisible = true
+    }
     val uiSession = remember {
         RuntimeUiSession.INSTANCE.getOrCreate(RuntimeUiSelections.from(state))
     }
@@ -211,7 +217,7 @@ fun BydExtendApp(
         Box(Modifier.fillMaxSize().background(colors.background).semantics { testTagsAsResourceId = true }) {
             Column(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                AppHeader(state, strings, colors, dispatchAction)
+                AppHeader(state, strings, colors, dispatchAction, onSupport = openSupport)
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     when (state.activeTab) {
                         RootTab.Signals -> SignalsScreen(
@@ -234,7 +240,11 @@ fun BydExtendApp(
                 }
                 BottomNavigation(state.activeTab, strings, colors) { dispatchAction(BydExtendUiAction.Navigate(it)) }
             }
-            state.dialog?.let { AppDialog(it, strings, colors, dispatchAction) }
+            if (supportVisible) SupportDialog(strings, colors) { supportVisible = false }
+            // Support temporarily hides the reminder without acknowledging its runtime owner.
+            state.dialog?.takeUnless { it.kind == DialogKind.Background && supportVisible }?.let {
+                AppDialog(it, strings, colors, dispatchAction, onSupport = openSupport)
+            }
             LocalWheelKeys.current?.let { keys ->
                 WheelKeyDialogs(keys, colors, strings) {
                     dispatchAction(BydExtendUiAction.Navigate(RootTab.Settings))
@@ -336,11 +346,9 @@ private fun AppHeader(
     strings: UiStrings,
     colors: UiPalette,
     onAction: (BydExtendUiAction) -> Unit,
+    onSupport: () -> Unit,
 ) {
-    var supportVisible by rememberSaveable { mutableStateOf(false) }
     val supportPress = rememberPressFeedback()
-    val focus = LocalFocusManager.current
-    if (supportVisible) SupportDialog(strings, colors) { supportVisible = false }
     Panel(colors, Modifier.fillMaxWidth(), padding = 0.dp) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -360,10 +368,7 @@ private fun AppHeader(
                             } else Color.Transparent)
                             .then(supportPress.modifier)
                             .clickable(role = Role.Button, interactionSource = supportPress.interactionSource,
-                                indication = null, onClick = {
-                                    focus.clearFocus()
-                                    supportVisible = true
-                                })
+                                indication = null, onClick = onSupport)
                             .padding(horizontal = 6.dp, vertical = 8.dp))
                 }
                 Text(strings.subtitle, color = colors.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -977,6 +982,7 @@ private fun AppDialog(
     strings: UiStrings,
     colors: UiPalette,
     onAction: (BydExtendUiAction) -> Unit,
+    onSupport: () -> Unit,
 ) {
     val captureDialog = state.kind == DialogKind.ReverseButtonCapture
     val dismissCommand = if (state.kind == DialogKind.Progress) CommandId.CancelOperation
@@ -1009,7 +1015,9 @@ private fun AppDialog(
                 fontWeight = if (captureDialog) FontWeight.SemiBold else FontWeight.Bold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (state.kind == DialogKind.Background) {
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.fillMaxWidth().weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
                         .background(colors.accent.copy(alpha = if (colors.dark) .22f else .12f))
                         .border(1.dp, colors.yellow.copy(alpha = .55f), RoundedCornerShape(8.dp)).padding(14.dp)) {
@@ -1019,6 +1027,16 @@ private fun AppDialog(
                             fontWeight = FontWeight.Bold, fontSize = 16.sp, lineHeight = 20.sp)
                     }
                     Text(state.message, color = colors.muted, fontSize = 14.sp, lineHeight = 19.sp)
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(colors.border))
+                    Text(strings.resource(R.string.background_support_project), color = colors.text,
+                        fontSize = 14.sp, fontWeight = FontWeight.SemiBold, lineHeight = 19.sp)
+                    Text(strings.resource(R.string.background_support_body), color = colors.muted,
+                        fontSize = 14.sp, lineHeight = 19.sp)
+                    Text(strings.resource(R.string.background_support_action), color = colors.accent,
+                        fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clip(RoundedCornerShape(4.dp))
+                            .clickable(role = Role.Button, onClick = onSupport)
+                            .padding(vertical = 12.dp))
                 }
             } else if (captureDialog) {
                 Text(state.message, color = colors.muted, fontSize = 13.sp, lineHeight = 19.sp)

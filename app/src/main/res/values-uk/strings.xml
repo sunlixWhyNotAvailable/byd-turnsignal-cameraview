@@ -330,4 +330,7 @@
     <string name="music_apps_loading">"Завантаження застосунків…"</string>
     <string name="music_apps_error">"Не вдалося завантажити перелік застосунків"</string>
     <string name="music_apps_empty">"Застосунків не знайдено"</string>
+    <string name="background_support_project">"BYD Extend — безкоштовний проєкт із відкритим вихідним кодом."</string>
+    <string name="background_support_body">"Ви можете добровільно підтримати його розробку та вдосконалення переказом на картку, через monobank або PayPal."</string>
+    <string name="background_support_action">"💙 Підтримати проєкт"</string>
 </resources>

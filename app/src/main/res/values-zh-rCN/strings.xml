@@ -330,4 +330,7 @@
     <string name="music_apps_loading">"正在加载应用…"</string>
     <string name="music_apps_error">"无法加载应用列表"</string>
     <string name="music_apps_empty">"未找到应用"</string>
+    <string name="background_support_project">"BYD Extend 是一个免费的开源项目。"</string>
+    <string name="background_support_body">"您可以自愿通过银行卡转账、monobank 或 PayPal 支持项目的开发和改进。"</string>
+    <string name="background_support_action">"💙 支持项目"</string>
 </resources>
