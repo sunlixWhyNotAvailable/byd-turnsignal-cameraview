@@ -3667,6 +3667,7 @@ public final class CameraProbeActivity extends ComponentActivity
         }
         if (action instanceof BydExtendUiAction.SetLanguage) {
             if (productionReverseEditor != null) productionReverseEditor.setLanguage(runtimeLanguage());
+            if (reverseCameraPreview != null) reverseCameraPreview.setLanguage(runtimeLanguage());
         } else if (action instanceof BydExtendUiAction.LearnCameraButton) {
             beginCameraButtonLearning(((BydExtendUiAction.LearnCameraButton) action).getAction());
         } else if (action instanceof BydExtendUiAction.ResetCameraButton) {
@@ -4314,6 +4315,7 @@ public final class CameraProbeActivity extends ComponentActivity
         int displayTarget = target == com.byd.extend.ui.DisplayTarget.Cluster
                 ? CameraDisplayTarget.CLUSTER : CameraDisplayTarget.TABLET;
         if (reverseCameraPreview != null) {
+            reverseCameraPreview.setLanguage(runtimeLanguage());
             if (reverseCameraPreview.displayTarget() != displayTarget) {
                 reverseCameraSurfacesReady = false;
                 if (activePreview == reverseCameraPreview && requestedOpen
@@ -7461,6 +7463,7 @@ public final class CameraProbeActivity extends ComponentActivity
     private View createProductionReverseHost() {
         if (reverseCameraPreview == null) {
             reverseCameraPreview = new ReverseCameraCompositionView(this);
+            reverseCameraPreview.setLanguage(runtimeLanguage());
             reverseCameraPreview.setCallback(this);
             reverseCameraPreview.setAutomaticBufferQuality(CameraBufferQuality.load(preferences));
             reverseCameraPreview.setForceDewarpPipeline(true);

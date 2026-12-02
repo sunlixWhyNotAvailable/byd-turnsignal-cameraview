@@ -32,6 +32,7 @@ final class ReverseCameraController {
     private static final long FIRST_FRAME_TIMEOUT_MS = 3_000;
     private static final long RETRY_MS = 3_000;
 
+    private final Context context;
     private final Handler handler;
     private final boolean independentRuntime;
     private final SharedPreferences settings;
@@ -94,6 +95,7 @@ final class ReverseCameraController {
             Context context, Handler handler,
             BiConsumer<String, Object[]> eventSink,
             Consumer<Boolean> prioritySink) {
+        this.context = context.getApplicationContext();
         this.handler = handler;
         independentRuntime = context instanceof CameraRuntimeContext;
         this.eventSink = eventSink;
@@ -476,7 +478,7 @@ final class ReverseCameraController {
         direction.resetRequest();
         emit("reverse_camera_start", "request_id", requestId);
         prioritySink.accept(true);
-        CameraShellProtocol.ReverseOverlaySpec spec = buildOverlaySpec(settings, requestId);
+        CameraShellProtocol.ReverseOverlaySpec spec = buildOverlaySpec(context, settings, requestId);
         expectedClusterTarget = spec.layout.containsTarget(CameraDisplayTarget.CLUSTER);
         clusterUnavailableForRequest = false;
         surfaceFallbackRequested = false;
@@ -653,7 +655,7 @@ final class ReverseCameraController {
     }
 
     static CameraShellProtocol.ReverseOverlaySpec buildOverlaySpec(
-            SharedPreferences settings, int requestId) {
+            Context context, SharedPreferences settings, int requestId) {
         ReverseCameraLayout frontLayout = loadFrontLayout(settings);
         ReverseCameraLayout frontRawLayout = loadFrontRawLayout(settings);
         CameraShellProtocol.ReverseOverlaySpec result =
@@ -688,6 +690,9 @@ final class ReverseCameraController {
                 ReverseGuidanceSettings.isCameraShiftWithSteeringEnabled(settings, false),
                 ReverseGuidanceSettings.isCameraShiftWithSteeringEnabled(settings, true));
         loadBorders(settings, result);
+        Context localized = AppLanguage.localizedContext(context, AppLanguage.read(settings));
+        result.setSelectorLabels(localized.getString(R.string.runtime_reverse_selector_front),
+                localized.getString(R.string.runtime_reverse_selector_rear));
         return result;
     }
 

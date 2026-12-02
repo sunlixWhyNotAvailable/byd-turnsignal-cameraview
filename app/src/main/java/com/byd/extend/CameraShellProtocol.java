@@ -14,7 +14,7 @@ final class CameraShellProtocol {
             "com.byd.extend.ICameraShellCallback";
     static final String LOCK_PATH = "/data/local/tmp/bydextend_camera.lock";
     static final String LOG_PATH = "/data/local/tmp/bydextend_camera.log";
-    static final int VERSION = 53;
+    static final int VERSION = 54;
 
     static final int TX_PING = IBinder.FIRST_CALL_TRANSACTION;
     static final int TX_REGISTER_CALLBACK = IBinder.FIRST_CALL_TRANSACTION + 1;
@@ -415,6 +415,8 @@ final class CameraShellProtocol {
         final boolean frontDirectionGuidelines;
         final boolean rearSteeringShift;
         final boolean frontSteeringShift;
+        String frontSelectorLabel = "Front";
+        String rearSelectorLabel = "Rear";
 
         ReverseOverlaySpec(int requestId, ReverseCameraLayout layout) {
             this(requestId, layout, 8,
@@ -657,6 +659,8 @@ final class CameraShellProtocol {
                 parcel.writeInt(borderDp[index]);
                 parcel.writeInt(borderArgb[index]);
             }
+            parcel.writeString(frontSelectorLabel);
+            parcel.writeString(rearSelectorLabel);
         }
 
         static ReverseOverlaySpec readFromParcel(Parcel parcel) {
@@ -842,6 +846,7 @@ final class CameraShellProtocol {
             for (int index = 0; index < BORDER_COUNT; index++) {
                 result.setBorder(index, parcel.readInt(), parcel.readInt());
             }
+            result.setSelectorLabels(parcel.readString(), parcel.readString());
             return result;
         }
 
@@ -927,6 +932,14 @@ final class CameraShellProtocol {
 
         boolean requiresCentralFrontSource() {
             return centralFrontIntegrated && (widgetVisible || switchByGear);
+        }
+
+        void setSelectorLabels(String front, String rear) {
+            if (front == null || front.trim().isEmpty() || rear == null || rear.trim().isEmpty()) {
+                throw new IllegalArgumentException("reverse selector labels required");
+            }
+            frontSelectorLabel = front;
+            rearSelectorLabel = rear;
         }
 
         void setBorder(int index, int widthDp, int colorArgb) {

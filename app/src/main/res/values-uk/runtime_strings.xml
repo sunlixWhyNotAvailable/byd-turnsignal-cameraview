@@ -131,6 +131,8 @@
     <string name="runtime_profile_unknown">Невідома камера</string>
     <string name="runtime_reverse_background">Фон</string>
     <string name="runtime_reverse_widget">Віджет</string>
+    <string name="runtime_reverse_selector_front">Перед</string>
+    <string name="runtime_reverse_selector_rear">Зад</string>
     <string name="runtime_reverse_rear">Задня</string>
     <string name="runtime_reverse_rear_left">Задня ліва</string>
     <string name="runtime_reverse_rear_right">Задня права</string>

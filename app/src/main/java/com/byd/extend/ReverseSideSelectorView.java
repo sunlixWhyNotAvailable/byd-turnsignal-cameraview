@@ -50,6 +50,8 @@ final class ReverseSideSelectorView extends View {
     private int pressedMode = -1;
     private long pendingGeneration;
     private Runnable pendingAction;
+    private String frontLabel = "Front";
+    private String rearLabel = "Rear";
 
     ReverseSideSelectorView(Context context) {
         super(context);
@@ -66,6 +68,17 @@ final class ReverseSideSelectorView extends View {
 
     void setListener(Listener value) {
         listener = value;
+    }
+
+    void setLabels(String front, String rear) {
+        if (front.equals(frontLabel) && rear.equals(rearLabel)) return;
+        frontLabel = front;
+        rearLabel = rear;
+        invalidate();
+    }
+
+    String labelForMode(int value) {
+        return requireMode(value) == MODE_FRONT ? frontLabel : rearLabel;
     }
 
     void setMode(int value) {
@@ -204,7 +217,7 @@ final class ReverseSideSelectorView extends View {
         stroke.setColor(active ? ACTIVE_COLOR : 0x887F92A9);
         canvas.drawRoundRect(rect, rect.height() * 0.28f, rect.height() * 0.28f, stroke);
         text.setTextSize(Math.max(dp(12), rect.height() * 0.46f));
-        canvas.drawText(buttonMode == MODE_FRONT ? "Перед" : "Зад",
+        canvas.drawText(labelForMode(buttonMode),
                 rect.centerX(), rect.centerY() - (text.ascent() + text.descent()) / 2.0f, text);
         if (pressed) canvas.restore();
     }

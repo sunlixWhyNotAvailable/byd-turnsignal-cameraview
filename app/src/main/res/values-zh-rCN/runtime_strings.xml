@@ -131,6 +131,8 @@
     <string name="runtime_profile_unknown">未知摄像头</string>
     <string name="runtime_reverse_background">背景</string>
     <string name="runtime_reverse_widget">小组件</string>
+    <string name="runtime_reverse_selector_front">前方</string>
+    <string name="runtime_reverse_selector_rear">后方</string>
     <string name="runtime_reverse_rear">后方</string>
     <string name="runtime_reverse_rear_left">后左</string>
     <string name="runtime_reverse_rear_right">后右</string>

@@ -27,6 +27,8 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
     private CameraOverlayHost windowless;
     private CameraOverlayHost frontControl;
     private CameraOverlayHost rearControl;
+    private View frontControlView;
+    private View rearControlView;
     private Throwable selectorAttachFailure;
     private ReverseCameraCompositionView root;
     private BiConsumer<Integer, Integer> modeRequest;
@@ -637,6 +639,8 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
             return;
         }
         if (frontControl != null && rearControl != null) {
+            root.labelSelectorControl(frontControlView, ReverseSideSelectorView.MODE_FRONT);
+            root.labelSelectorControl(rearControlView, ReverseSideSelectorView.MODE_REAR);
             long[] timing = phaseStart();
             try {
                 ReverseCameraLayout.PixelRect frontBounds = root.selectorButtonBounds(
@@ -687,8 +691,7 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
         button.setBackgroundColor(Color.TRANSPARENT);
         button.setClickable(true);
         button.setSoundEffectsEnabled(false);
-        button.setContentDescription(mode == ReverseSideSelectorView.MODE_FRONT
-                ? "Перед" : "Зад");
+        root.labelSelectorControl(button, mode);
         button.setOnTouchListener((view, event) -> {
             ReverseCameraCompositionView currentRoot = root;
             if (currentRoot != null) {
@@ -720,6 +723,8 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
         } catch (Throwable failure) {
             throw host.attachFailure("selector_attach_failed", failure);
         }
+        if (mode == ReverseSideSelectorView.MODE_FRONT) frontControlView = button;
+        else rearControlView = button;
         return host;
     }
 

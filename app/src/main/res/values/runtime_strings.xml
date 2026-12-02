@@ -131,6 +131,8 @@
     <string name="runtime_profile_unknown">Unknown camera</string>
     <string name="runtime_reverse_background">Background</string>
     <string name="runtime_reverse_widget">Widget</string>
+    <string name="runtime_reverse_selector_front">Front</string>
+    <string name="runtime_reverse_selector_rear">Rear</string>
     <string name="runtime_reverse_rear">Rear</string>
     <string name="runtime_reverse_rear_left">Rear left</string>
     <string name="runtime_reverse_rear_right">Rear right</string>

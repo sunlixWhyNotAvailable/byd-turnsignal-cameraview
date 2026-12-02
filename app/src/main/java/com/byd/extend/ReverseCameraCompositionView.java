@@ -30,7 +30,7 @@ final class ReverseCameraCompositionView extends FrameLayout {
         if (context == null || settings == null || requests == null)
             throw new IllegalArgumentException("mesh preparation inputs are required");
         CameraShellProtocol.ReverseOverlaySpec spec =
-                ReverseCameraController.buildOverlaySpec(settings, 1);
+                ReverseCameraController.buildOverlaySpec(context, settings, 1);
         ReverseCameraLayout frontLayout = withCentralAndSideCalibration(
                 spec.layout, spec.frontLayout);
         ReverseCameraLayout frontRawLayout = withCentralAndSideCalibration(
@@ -161,6 +161,7 @@ final class ReverseCameraCompositionView extends FrameLayout {
 
     private final View backgroundPane;
     private final ReverseSideSelectorView sideSelector;
+    private String selectorLanguage;
     private final PaneView[] panes = new PaneView[3];
     private PaneView centralFrontPane;
     private TextureView previewBase;
@@ -455,6 +456,8 @@ final class ReverseCameraCompositionView extends FrameLayout {
         int[] previousSources = outputSourceIndexes();
         applyingOverlayConfiguration = true;
         try {
+            selectorLanguage = null;
+            sideSelector.setLabels(spec.frontSelectorLabel, spec.rearSelectorLabel);
             setCornerRadiusDp(spec.cornerRadiusDp);
             setBorders(spec.borderDp, spec.borderArgb);
             applyDewarpConfigs(spec.rearDewarp, spec.leftDewarp, spec.rightDewarp,
@@ -474,6 +477,19 @@ final class ReverseCameraCompositionView extends FrameLayout {
         applyActiveDewarpConfigs();
         applyModel();
         finishOutputSetUpdate(previousSources);
+    }
+
+    void setLanguage(String language) {
+        String normalized = AppLanguage.normalize(language);
+        if (normalized.equals(selectorLanguage)) return;
+        Context localized = AppLanguage.localizedContext(getContext(), normalized);
+        sideSelector.setLabels(localized.getString(R.string.runtime_reverse_selector_front),
+                localized.getString(R.string.runtime_reverse_selector_rear));
+        selectorLanguage = normalized;
+    }
+
+    void labelSelectorControl(View control, int mode) {
+        control.setContentDescription(sideSelector.labelForMode(mode));
     }
 
     void applyDewarpConfigs(
