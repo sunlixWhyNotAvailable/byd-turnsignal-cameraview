@@ -1,35 +1,21 @@
 package com.byd.extend
 
-import android.animation.Animator
-import android.animation.AnimatorListenerAdapter
-import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.*
 import android.content.*
-import android.content.res.Configuration
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.PixelFormat
-import android.graphics.Rect
-import android.graphics.RectF
-import android.graphics.drawable.Drawable
 import android.hardware.display.DisplayManager
 import android.os.*
-import android.provider.Settings
-import android.util.Log
 import android.view.*
-import android.view.animation.DecelerateInterpolator
-import android.widget.LinearLayout
-import android.widget.TextView
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /** Retained by the shell runtime; no Activity, camera acquisition or wake command ownership. */
 internal class RecordingWidgetController(private val context: CameraRuntimeContext,
     private val main: Handler, private val event: java.util.function.BiConsumer<String, Array<Any>>) {
-    private val resources get() = context.resources
+    private val resources get() = windowContext.resources
     private var widgetSettings = MotionRecordingWidgetSettings()
     private var mode = RecordingWidgetMode.Off
     private var powerOn = false
@@ -120,15 +106,9 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
     private lateinit var metrics: WindowManager
     private lateinit var windowContext: Context
     private lateinit var anchor: RecordingModeCircle
-    private lateinit var menuContent: LinearLayout
-    private lateinit var caption: TextView
-    private var menu: LinearLayout? = null
-    private var currentLabel: TextView? = null
-    private var flowLayout: MotionRecordingWidgetLayout? = null
-    private var flowProgress = 0f
+    private lateinit var menuContent: RecordingWidgetMenuView
+    private var menuAttached = false
     private var attached = false
-    private var expanded = false
-    private var animation: ValueAnimator? = null
     private var dragging = false
     private var held = false
     private var gestureActive = false
@@ -140,7 +120,6 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
     private var screenHeight = 1f
     private val anchorParams = params()
     private val menuParams = params()
-    private val labelParams = params()
     private val hold = Runnable { if (gestureActive && !dragging) { held = true; closeMenu(immediate = true); hide() } }
     init {
         val display = displayManager.getDisplay(Display.DEFAULT_DISPLAY)
@@ -155,11 +134,7 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
             setOnClickListener { toggleMenu() }
             setOnLongClickListener { closeMenu(immediate = true); hide(); true }
         }
-        menuContent = LinearLayout(windowContext).apply { orientation = LinearLayout.VERTICAL }
-        caption = TextView(windowContext).apply {
-            isSoundEffectsEnabled = false; isHapticFeedbackEnabled = false
-            setOnClickListener { closeMenu() }
-        }
+        menuContent = RecordingWidgetMenuView(windowContext) { next -> closeMenu(); select(next) }
         installTouch()
         displayManager.registerDisplayListener(displayListener, main)
     }
@@ -212,7 +187,7 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
             anchorParams.alpha = 1f - widget.transparency / 100f
             if (attached) windows.updateViewLayout(anchor, anchorParams)
             else { windows.addView(anchor, anchorParams); attached = true }
-            if (expanded) { closeMenu(immediate = true); openMenu() }
+            if (menuAttached) updateMenu()
         } catch (failure: RuntimeException) {
             failure("widget_render_failed", failure)
             hideWindows()
@@ -259,130 +234,33 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
 
     private fun cancelGesture() { main.removeCallbacks(hold); dragging = false; held = false; gestureActive = false }
 
-    private fun toggleMenu() { if (expanded) closeMenu() else openMenu() }
+    private fun toggleMenu() { if (menuContent.expanded) closeMenu() else openMenu() }
+
+    private fun updateMenu() {
+        val titles = RecordingWidgetMode.entries.map { strings().getString(it.title) }
+        val layout = menuContent.bind(widgetSettings, mode, titles, screenWidth, screenHeight)
+        menuParams.width = dp(layout.menuWidth).coerceAtLeast(1)
+        menuParams.height = dp(layout.menuHeight).coerceAtLeast(1)
+        menuParams.x = dp(layout.menuX); menuParams.y = dp(layout.menuY)
+        menuParams.alpha = 1f - widgetSettings.transparency / 100f
+        if (menuAttached) windows.updateViewLayout(menuContent, menuParams)
+        else { windows.addView(menuContent, menuParams); menuAttached = true }
+    }
 
     private fun openMenu() {
         if (!attached) return
-        closeMenu(immediate = true)
-        val widget = widgetSettings
-        val textColor = if (Color.luminance(widget.background) > .5f) Color.BLACK else Color.WHITE
-        var layout = motionRecordingWidgetLayout(widget, screenWidth, screenHeight)
-        val list = menuContent.apply { removeAllViews() }
-        motionRecordingAlternatives(mode).forEach { mode ->
-            val row = LinearLayout(windowContext).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                isSoundEffectsEnabled = false; isHapticFeedbackEnabled = false
-                contentDescription = strings().getString(mode.title)
-                setOnClickListener { closeMenu(); select(mode) }
-            }
-            val label = TextView(windowContext).apply { text = strings().getString(mode.title); setTextColor(textColor); textSize = 16f }
-            val icon = RecordingModeCircle(windowContext).apply { bind(widget, mode); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
-            val iconSize = minOf(28f, layout.anchorSize)
-            val iconParams = LinearLayout.LayoutParams(dp(iconSize), dp(iconSize)).apply {
-                val margin = dp((layout.anchorSize - iconSize) / 2)
-                marginStart = margin; marginEnd = margin
-            }
-            if (layout.labelsFirst) {
-                label.setPadding(dp(12f), 0, dp(8f), 0)
-                row.addView(label, LinearLayout.LayoutParams(0, -2, 1f)); row.addView(icon, iconParams)
-            } else {
-                label.setPadding(dp(8f), 0, dp(12f), 0)
-                row.addView(icon, iconParams)
-                row.addView(label, LinearLayout.LayoutParams(0, -2, 1f))
-            }
-            list.addView(row, LinearLayout.LayoutParams(-1, 0, 1f))
-        }
-        val label = caption.apply {
-            text = strings().getString(mode.title)
-            textSize = 16f; setTextColor(textColor)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            isSelected = true
-            isEnabled = true
-            gravity = Gravity.CENTER_VERTICAL or if (layout.labelsFirst) Gravity.RIGHT else Gravity.LEFT
-            setPadding(dp(10f), 0, dp(10f), 0)
-        }
-        labelParams.width = dp(layout.labelWidth).coerceAtLeast(1)
-        labelParams.height = anchorParams.height
-        labelParams.x = if (layout.labelsFirst) anchorParams.x - labelParams.width else anchorParams.x + anchorParams.width
-        labelParams.y = anchorParams.y
-        menuParams.width = anchorParams.width + labelParams.width; menuParams.height = dp(layout.menuHeight)
-        menuParams.x = if (layout.labelsFirst) labelParams.x else anchorParams.x
-        menuParams.y = if (layout.upward) anchorParams.y - menuParams.height else anchorParams.y + anchorParams.height
-        menuParams.alpha = 1f - widget.transparency / 100f
-        labelParams.alpha = menuParams.alpha
-        val density = resources.displayMetrics.density
-        layout = layout.copy(anchorX = anchorParams.x / density, anchorY = anchorParams.y / density,
-            anchorSize = anchorParams.width / density, labelX = labelParams.x / density,
-            labelWidth = labelParams.width / density, menuX = menuParams.x / density, menuY = menuParams.y / density,
-            menuWidth = menuParams.width / density, menuHeight = menuParams.height / density)
-        flowLayout = layout
-        fun backdrop(x: Int, y: Int) = RecordingFlowBackground(widget, layout, density, x, y) { flowProgress }
-        anchor.background = backdrop(anchorParams.x, anchorParams.y)
-        anchor.flowing = true
-        list.background = backdrop(menuParams.x, menuParams.y)
-        label.background = backdrop(labelParams.x, labelParams.y)
-        flowProgress = 0f
-        list.clipBounds = Rect(0, 0, 0, 0)
-        label.clipBounds = Rect(0, 0, 0, 0)
         try {
-            windows.addView(list, menuParams)
-            menu = list
-            windows.addView(label, labelParams)
-            currentLabel = label
-            expanded = true
-            animateMenu(0f, 1f)
+            updateMenu()
+            menuContent.expand()
         } catch (failure: RuntimeException) {
             failure("widget_menu_open_failed", failure)
             closeMenu(immediate = true)
         }
     }
 
-    private fun updateFlow(progress: Float) {
-        flowProgress = progress
-        val layout = flowLayout ?: return
-        val bounds = motionRecordingFlowBounds(layout, progress)
-        fun clip(view: View?, params: WindowManager.LayoutParams) {
-            view ?: return
-            view.clipBounds = Rect((dp(bounds.left) - params.x).coerceIn(0, params.width),
-                (dp(bounds.top) - params.y).coerceIn(0, params.height),
-                (dp(bounds.right) - params.x).coerceIn(0, params.width),
-                (dp(bounds.bottom) - params.y).coerceIn(0, params.height))
-            view.invalidate()
-        }
-        clip(menu, menuParams); clip(currentLabel, labelParams)
-        anchor.invalidate()
-    }
-
-    private fun animateMenu(from: Float, to: Float, finished: (() -> Unit)? = null) {
-        animation?.cancel()
-        updateFlow(from)
-        animation = ValueAnimator.ofFloat(from, to).apply {
-            duration = 180; interpolator = DecelerateInterpolator()
-            addUpdateListener { updateFlow(it.animatedValue as Float) }
-            addListener(object : AnimatorListenerAdapter() {
-                private var cancelled = false
-                override fun onAnimationCancel(animation: Animator) { cancelled = true }
-                override fun onAnimationEnd(animation: Animator) { if (!cancelled) finished?.invoke() }
-            })
-            start()
-        }
-    }
-
     private fun closeMenu(immediate: Boolean = false) {
-        expanded = false
-        val view = menu
-        animation?.cancel()
-        fun detach() {
-            view?.let { remove(it, "menu_close") }; menu = null
-            currentLabel?.let { remove(it, "current_label_close") }; currentLabel = null
-            flowLayout = null; flowProgress = 0f
-            anchor.background = null; anchor.flowing = false; anchor.invalidate()
-        }
-        if (immediate || view == null) detach()
-        else {
-            for (i in 0 until view.childCount) view.getChildAt(i).isEnabled = false
-            currentLabel?.isEnabled = false
-            animateMenu(flowProgress, 0f, ::detach)
+        menuContent.collapse(immediate) {
+            if (menuAttached) { remove(menuContent, "menu_close"); menuAttached = false }
         }
     }
 
@@ -390,7 +268,6 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
         try { windows.hideView(view) } catch (failure: RuntimeException) { failure(operation, failure) }
     }
 
-    companion object { private const val TAG = "RecordingWidget" }
 }
 
 internal class RecordingModeCircle(context: Context) : View(context) {
@@ -398,7 +275,6 @@ internal class RecordingModeCircle(context: Context) : View(context) {
     private var settings = MotionRecordingWidgetSettings()
     private var mode = RecordingWidgetMode.Off
     private var borderScale = 1f
-    var flowing = false
     fun bind(value: MotionRecordingWidgetSettings, selected: RecordingWidgetMode, previewScale: Float = 1f) {
         settings = value; mode = selected; borderScale = previewScale; invalidate()
     }
@@ -406,46 +282,13 @@ internal class RecordingModeCircle(context: Context) : View(context) {
         val radius = minOf(width, height) / 2f
         val border = (settings.borderWidth * resources.displayMetrics.density * borderScale).coerceAtMost(radius * .75f)
         paint.style = Paint.Style.FILL
-        if (!flowing) {
-            paint.color = settings.background
-            canvas.drawCircle(width / 2f, height / 2f, radius, paint)
-            if (border > 0) {
-                paint.style = Paint.Style.STROKE; paint.strokeWidth = border; paint.color = settings.borderColor
-                canvas.drawCircle(width / 2f, height / 2f, radius - border / 2, paint)
-                paint.style = Paint.Style.FILL
-            }
+        paint.color = settings.background
+        canvas.drawCircle(width / 2f, height / 2f, radius, paint)
+        if (border > 0) {
+            paint.style = Paint.Style.STROKE; paint.strokeWidth = border; paint.color = settings.borderColor
+            canvas.drawCircle(width / 2f, height / 2f, radius - border / 2, paint)
+            paint.style = Paint.Style.FILL
         }
         settings.color(mode)?.let { paint.color = it; canvas.drawCircle(width / 2f, height / 2f, (radius - border) * .62f, paint) }
     }
-}
-
-/** Each adjacent window paints its part of the same expanding outline. */
-private class RecordingFlowBackground(private val settings: MotionRecordingWidgetSettings,
-    private val layout: MotionRecordingWidgetLayout, private val density: Float,
-    private val originX: Int, private val originY: Int, private val progress: () -> Float) : Drawable() {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    override fun draw(canvas: Canvas) {
-        val shape = motionRecordingFlowBounds(layout, progress())
-        val border = (settings.borderWidth * density).coerceAtMost(layout.anchorSize * density * .375f)
-        val rect = RectF(shape.left * density + border / 2, shape.top * density + border / 2,
-            shape.right * density - border / 2, shape.bottom * density - border / 2)
-        val radius = (shape.radius * density - border / 2).coerceAtLeast(0f)
-        val path = Path().apply { addRoundRect(rect, radius, radius, Path.Direction.CW) }
-        canvas.save(); canvas.translate(-originX.toFloat(), -originY.toFloat())
-        paint.style = Paint.Style.FILL; paint.color = settings.background
-        canvas.drawPath(path, paint)
-        canvas.save(); canvas.clipPath(path)
-        paint.color = 0x332F86F6
-        canvas.drawRect(layout.menuX * density, layout.anchorY * density,
-            (layout.menuX + layout.menuWidth) * density, (layout.anchorY + layout.anchorSize) * density, paint)
-        canvas.restore()
-        if (border > 0) {
-            paint.style = Paint.Style.STROKE; paint.strokeWidth = border; paint.color = settings.borderColor
-            canvas.drawPath(path, paint)
-        }
-        canvas.restore()
-    }
-    override fun setAlpha(alpha: Int) { paint.alpha = alpha }
-    override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) { paint.colorFilter = colorFilter }
-    @Suppress("OVERRIDE_DEPRECATION") override fun getOpacity() = PixelFormat.TRANSLUCENT
 }

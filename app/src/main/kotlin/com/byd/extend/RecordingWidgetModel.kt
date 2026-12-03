@@ -70,7 +70,11 @@ internal data class MotionRecordingWidgetSettings(
 internal data class MotionRecordingWidgetLayout(val anchorX: Float, val anchorY: Float, val anchorSize: Float,
     val labelX: Float, val labelWidth: Float,
     val menuX: Float, val menuY: Float, val menuWidth: Float, val menuHeight: Float,
-    val labelsFirst: Boolean, val upward: Boolean)
+    val labelsFirst: Boolean, val upward: Boolean,
+    val currentY: Float, val currentHeight: Float, val rowHeight: Float, val contentInset: Float) {
+    fun alternativeY(index: Int) = if (upward) currentY - (2 - index) * rowHeight
+        else currentY + currentHeight + index * rowHeight
+}
 
 internal fun motionRecordingAlternatives(current: RecordingWidgetMode) = RecordingWidgetMode.entries.filter { it != current }
 
@@ -81,29 +85,38 @@ internal fun motionRecordingFlowBounds(layout: MotionRecordingWidgetLayout, prog
     val p = progress.coerceIn(0f, 1f)
     fun interpolate(from: Float, to: Float) = from + (to - from) * p
     return MotionRecordingFlowBounds(interpolate(layout.anchorX, layout.menuX),
-        interpolate(layout.anchorY, minOf(layout.anchorY, layout.menuY)),
+        interpolate(layout.anchorY, layout.menuY),
         interpolate(layout.anchorX + layout.anchorSize, layout.menuX + layout.menuWidth),
-        interpolate(layout.anchorY + layout.anchorSize, maxOf(layout.anchorY + layout.anchorSize, layout.menuY + layout.menuHeight)),
+        interpolate(layout.anchorY + layout.anchorSize, layout.menuY + layout.menuHeight),
         interpolate(layout.anchorSize / 2, minOf(12f, layout.anchorSize / 2)))
 }
 
 internal fun motionRecordingWidgetLayout(settings: MotionRecordingWidgetSettings,
-    width: Float, height: Float): MotionRecordingWidgetLayout {
+    width: Float, height: Float, textWidth: Float = 0f, textHeight: Float = 0f): MotionRecordingWidgetLayout {
     val safe = settings.normalized()
     val size = minOf(safe.size.toFloat(), width, height).coerceAtLeast(1f)
     val x = safe.x * (width - size).coerceAtLeast(0f)
     val y = safe.y * (height - size).coerceAtLeast(0f)
     val labelsFirst = x + size / 2 > width / 2
-    val below = (height - y - size).coerceAtLeast(0f)
-    val above = y
-    val upward = below < 96 && above > below
-    val menuHeight = minOf(96f, if (upward) above else below).coerceAtLeast(1f)
-    val menuWidth = minOf(240f, if (labelsFirst) x + size else width - x).coerceAtLeast(size)
-    val panelX = if (labelsFirst) x + size - menuWidth else x
+    val inset = 8f + minOf(safe.borderWidth.toFloat(), size * .375f)
+    val rowHeight = maxOf(48f, textHeight + 16f)
+    val currentHeight = maxOf(size, rowHeight).coerceAtMost(height)
+    val currentY = (y + (size - currentHeight) / 2).coerceIn(0f, (height - currentHeight).coerceAtLeast(0f))
+    val below = (height - currentY - currentHeight).coerceAtLeast(0f)
+    val upward = below < rowHeight * 2 + inset && currentY > below
+    val available = if (upward) currentY else below
+    val actualRowHeight = minOf(rowHeight, (available - minOf(inset, available / 3)) / 2).coerceAtLeast(0f)
+    val firstY = if (upward) currentY - actualRowHeight * 2 else currentY
+    val lastY = if (upward) currentY + currentHeight else currentY + currentHeight + actualRowHeight * 2
+    val panelY = (firstY - inset).coerceAtLeast(0f)
+    val panelBottom = (lastY + inset).coerceAtMost(height)
+    val gap = 8f
+    val labelStart = if (labelsFirst) (x - gap - textWidth).coerceAtLeast(inset) else x + size + gap
+    val labelEnd = if (labelsFirst) x - gap else (labelStart + textWidth).coerceAtMost(width - inset)
+    val labelWidth = (labelEnd - labelStart).coerceAtLeast(0f)
+    val panelX = (minOf(x, labelStart) - inset).coerceAtLeast(0f)
+    val panelRight = (maxOf(x + size, labelStart + labelWidth) + inset).coerceAtMost(width)
     return MotionRecordingWidgetLayout(x, y, size,
-        if (labelsFirst) panelX else x + size, menuWidth - size,
-        panelX,
-        (if (upward) y - menuHeight else y + size)
-            .coerceIn(0f, (height - menuHeight).coerceAtLeast(0f)),
-        menuWidth, menuHeight, labelsFirst, upward)
+        labelStart, labelWidth, panelX, panelY, panelRight - panelX, panelBottom - panelY,
+        labelsFirst, upward, currentY, currentHeight, actualRowHeight, inset)
 }

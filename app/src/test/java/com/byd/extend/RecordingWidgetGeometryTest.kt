@@ -20,17 +20,23 @@ class RecordingWidgetGeometryTest {
     }
 
     @Test fun expansionKeepsCircleInPlaceAndMenuInsideEveryEdge() {
+        for (size in listOf(24, 48, 160)) for (border in listOf(0, 16))
         for (x in listOf(0f, .5f, 1f)) for (y in listOf(0f, .5f, 1f)) {
-            val settings = MotionRecordingWidgetSettings(x = x, y = y)
-            val layout = motionRecordingWidgetLayout(settings, 960f, 480f)
+            val settings = MotionRecordingWidgetSettings(size = size, borderWidth = border, x = x, y = y)
+            val layout = motionRecordingWidgetLayout(settings, 960f, 480f, 110f, 23f)
             assertEquals(x * (960 - settings.size), layout.anchorX, .0001f)
             assertEquals(y * (480 - settings.size), layout.anchorY, .0001f)
             assertTrue(layout.menuX >= 0 && layout.menuX + layout.menuWidth <= 960)
             assertTrue(layout.menuY >= 0 && layout.menuY + layout.menuHeight <= 480)
-            assertTrue(layout.upward || layout.menuY >= layout.anchorY + settings.size)
-            assertTrue(!layout.upward || layout.menuY + layout.menuHeight <= layout.anchorY)
+            assertTrue(layout.currentY <= layout.anchorY)
+            assertTrue(layout.currentY + layout.currentHeight >= layout.anchorY + settings.size)
+            assertTrue(layout.currentHeight >= 48f)
+            assertTrue(layout.rowHeight >= 48f)
+            assertEquals(110f, layout.labelWidth, .0001f)
+            assertTrue(layout.menuWidth < 240f || size == 160)
+            assertTrue(layout.labelX >= layout.menuX + layout.contentInset)
+            assertTrue(layout.labelX + layout.labelWidth <= layout.menuX + layout.menuWidth - layout.contentInset + .0001f)
             assertEquals(x > .5f, layout.labelsFirst)
-            assertEquals(layout.anchorY, if (layout.upward) layout.menuY + layout.menuHeight else layout.menuY - layout.anchorSize, .0001f)
             assertEquals(layout.labelsFirst, layout.labelX < layout.anchorX)
             val collapsed = motionRecordingFlowBounds(layout, 0f)
             assertEquals(layout.anchorX, collapsed.left, .0001f)
