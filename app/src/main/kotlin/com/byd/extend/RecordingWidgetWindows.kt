@@ -10,45 +10,58 @@ import android.widget.TextView
 internal class RecordingWidgetWindows(private val context: CameraRuntimeContext,
     private val events: java.util.function.BiConsumer<String, Array<Any>>) {
     private val hosts = java.util.IdentityHashMap<View, CameraOverlayHost>()
+    private val failedAttachments = java.util.IdentityHashMap<View, Exception>()
     var insetX = 0
     var insetY = 0
     fun addView(view: View, layout: WindowManager.LayoutParams) {
-        check(!hosts.containsKey(view)) { "Recording widget window already attached" }
+        failedAttachments[view]?.let { throw IllegalStateException("Recording widget attachment previously failed", it) }
+        if (hosts.containsKey(view)) { updateViewLayout(view, layout); return }
+        check(view.parent == null) { "Recording widget view already belongs to another window" }
         val display = context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
             ?: error("Recording widget display unavailable")
         val layer = Int.MAX_VALUE - when (view) { is RecordingModeCircle -> 1; is TextView -> 2; else -> 3 }
         val host = CameraOverlayHost.create(context, display, layer, "recording_widget", -1, events)
+        hosts[view] = host
+        var hostAttached = false
         try {
             host.attach(view, layout.width, layout.height, layout.x + insetX, layout.y + insetY, "BYD Extend recording widget", true, true)
+            hostAttached = true
             host.setVisible(true, layout.alpha)
-            hosts[view] = host
         } catch (failure: Exception) {
-            try { release(host) } catch (cleanup: Exception) { failure.addSuppressed(cleanup) }
+            if (host is WindowlessOverlayHost && !hostAttached) failedAttachments[view] = failure
+            try { hideOrRemove(host) } catch (cleanup: Exception) { failure.addSuppressed(cleanup) }
+            if (host is LegacyCameraOverlayHost && view.parent == null) hosts.remove(view)
             throw IllegalStateException("Recording widget surface attachment failed", failure)
         }
     }
     fun updateViewLayout(view: View, layout: WindowManager.LayoutParams) {
+        failedAttachments[view]?.let { throw IllegalStateException("Recording widget attachment previously failed", it) }
         val host = hosts[view] ?: error("Recording widget window not attached")
         try {
-            if (host.width() != layout.width || host.height() != layout.height) {
-                removeViewImmediate(view); addView(view, layout)
-            } else {
-                host.setPosition(layout.x + insetX, layout.y + insetY)
-                host.setVisible(true, layout.alpha)
+            when (host) {
+                is WindowlessOverlayHost -> {
+                    host.relayout(layout.width, layout.height)
+                    host.setPosition(layout.x + insetX, layout.y + insetY)
+                }
+                is LegacyCameraOverlayHost -> host.setBounds(layout.x + insetX, layout.y + insetY, layout.width, layout.height)
             }
+            host.setVisible(true, layout.alpha)
         } catch (failure: Exception) { throw IllegalStateException("Recording widget surface update failed", failure) }
     }
-    fun removeViewImmediate(view: View) {
+    fun hideView(view: View) {
         val host = hosts[view] ?: return
-        try { release(host); hosts.remove(view) }
+        try {
+            hideOrRemove(host)
+            if (host is LegacyCameraOverlayHost) hosts.remove(view)
+        }
         catch (failure: Exception) { throw IllegalStateException("Recording widget surface release failed", failure) }
     }
-    private fun release(host: CameraOverlayHost) {
+    private fun hideOrRemove(host: CameraOverlayHost) {
         if (host is LegacyCameraOverlayHost) host.remove() else host.quiesce()
     }
     fun close() {
         hosts.keys.toList().forEach { view ->
-            try { removeViewImmediate(view) } catch (failure: Exception) {
+            try { hideView(view) } catch (failure: Exception) {
                 events.accept("recording_widget_cleanup_error", arrayOf("error", com.byd.extend.remote.CameraViewingDiagnostics.describe(failure)))
             }
         }

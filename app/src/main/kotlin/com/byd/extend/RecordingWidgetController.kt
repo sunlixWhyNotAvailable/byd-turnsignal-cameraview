@@ -120,6 +120,8 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
     private lateinit var metrics: WindowManager
     private lateinit var windowContext: Context
     private lateinit var anchor: RecordingModeCircle
+    private lateinit var menuContent: LinearLayout
+    private lateinit var caption: TextView
     private var menu: LinearLayout? = null
     private var currentLabel: TextView? = null
     private var flowLayout: MotionRecordingWidgetLayout? = null
@@ -129,6 +131,7 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
     private var animation: ValueAnimator? = null
     private var dragging = false
     private var held = false
+    private var gestureActive = false
     private var downX = 0f
     private var downY = 0f
     private var previousX = 0f
@@ -138,7 +141,7 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
     private val anchorParams = params()
     private val menuParams = params()
     private val labelParams = params()
-    private val hold = Runnable { held = true; anchor.performLongClick() }
+    private val hold = Runnable { if (gestureActive && !dragging) { held = true; closeMenu(immediate = true); hide() } }
     init {
         val display = displayManager.getDisplay(Display.DEFAULT_DISPLAY)
         val displayContext = if (display == null) context else context.createDisplayContext(display)
@@ -148,8 +151,14 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
         windows = RecordingWidgetWindows(context, event)
         anchor = RecordingModeCircle(windowContext).apply {
             isClickable = true; isLongClickable = true
-            setOnClickListener { if (expanded) closeMenu() else openMenu() }
+            isSoundEffectsEnabled = false; isHapticFeedbackEnabled = false
+            setOnClickListener { toggleMenu() }
             setOnLongClickListener { closeMenu(immediate = true); hide(); true }
+        }
+        menuContent = LinearLayout(windowContext).apply { orientation = LinearLayout.VERTICAL }
+        caption = TextView(windowContext).apply {
+            isSoundEffectsEnabled = false; isHapticFeedbackEnabled = false
+            setOnClickListener { closeMenu() }
         }
         installTouch()
         displayManager.registerDisplayListener(displayListener, main)
@@ -206,7 +215,6 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
             if (expanded) { closeMenu(immediate = true); openMenu() }
         } catch (failure: RuntimeException) {
             failure("widget_render_failed", failure)
-            android.widget.Toast.makeText(context, strings().getString(R.string.motion_record_widget_error), android.widget.Toast.LENGTH_LONG).show()
             hideWindows()
         }
     }
@@ -217,10 +225,12 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     cancelGesture()
+                    gestureActive = true
                     downX = event.rawX; downY = event.rawY; previousX = downX; previousY = downY
                     main.postDelayed(hold, 1000)
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    if (!gestureActive) return@setOnTouchListener true
                     if (!held && !dragging && hypot(event.rawX - downX, event.rawY - downY) > ViewConfiguration.get(context).scaledTouchSlop) {
                         dragging = true; main.removeCallbacks(hold); closeMenu(immediate = true)
                     }
@@ -235,8 +245,10 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
                 }
                 MotionEvent.ACTION_UP -> {
                     main.removeCallbacks(hold)
-                    if (dragging) savePosition()
-                    else if (!held) anchor.performClick()
+                    if (gestureActive) {
+                        if (dragging) savePosition()
+                        else if (!held) toggleMenu()
+                    }
                     cancelGesture()
                 }
                 MotionEvent.ACTION_CANCEL -> { if (dragging) savePosition(); cancelGesture() }
@@ -245,7 +257,9 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
         }
     }
 
-    private fun cancelGesture() { main.removeCallbacks(hold); dragging = false; held = false }
+    private fun cancelGesture() { main.removeCallbacks(hold); dragging = false; held = false; gestureActive = false }
+
+    private fun toggleMenu() { if (expanded) closeMenu() else openMenu() }
 
     private fun openMenu() {
         if (!attached) return
@@ -253,12 +267,11 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
         val widget = widgetSettings
         val textColor = if (Color.luminance(widget.background) > .5f) Color.BLACK else Color.WHITE
         var layout = motionRecordingWidgetLayout(widget, screenWidth, screenHeight)
-        val list = LinearLayout(windowContext).apply {
-            orientation = LinearLayout.VERTICAL
-        }
+        val list = menuContent.apply { removeAllViews() }
         motionRecordingAlternatives(mode).forEach { mode ->
             val row = LinearLayout(windowContext).apply {
                 gravity = Gravity.CENTER_VERTICAL
+                isSoundEffectsEnabled = false; isHapticFeedbackEnabled = false
                 contentDescription = strings().getString(mode.title)
                 setOnClickListener { closeMenu(); select(mode) }
             }
@@ -279,14 +292,14 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
             }
             list.addView(row, LinearLayout.LayoutParams(-1, 0, 1f))
         }
-        val label = TextView(windowContext).apply {
+        val label = caption.apply {
             text = strings().getString(mode.title)
             textSize = 16f; setTextColor(textColor)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             isSelected = true
+            isEnabled = true
             gravity = Gravity.CENTER_VERTICAL or if (layout.labelsFirst) Gravity.RIGHT else Gravity.LEFT
             setPadding(dp(10f), 0, dp(10f), 0)
-            setOnClickListener { closeMenu() }
         }
         labelParams.width = dp(layout.labelWidth).coerceAtLeast(1)
         labelParams.height = anchorParams.height
@@ -374,7 +387,7 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
     }
 
     private fun remove(view: View, operation: String) {
-        try { windows.removeViewImmediate(view) } catch (failure: RuntimeException) { failure(operation, failure) }
+        try { windows.hideView(view) } catch (failure: RuntimeException) { failure(operation, failure) }
     }
 
     companion object { private const val TAG = "RecordingWidget" }

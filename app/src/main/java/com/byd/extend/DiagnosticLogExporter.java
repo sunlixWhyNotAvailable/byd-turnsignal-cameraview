@@ -41,6 +41,10 @@ final class DiagnosticLogExporter {
             new CollectorSpec(
                     "system/bydextend_helper.log",
                     "tail -c 1048576 /data/local/tmp/bydextend_helper.log 2>/dev/null"),
+            new CollectorSpec("system/" + ShellFatalJournal.FILE_NAME,
+                    "cat " + ShellFatalJournal.PATH + " 2>/dev/null"),
+            new CollectorSpec("system/" + ShellFatalJournal.FILE_NAME + ".1",
+                    "cat " + ShellFatalJournal.PATH + ".1 2>/dev/null"),
             new CollectorSpec(
                     "system/bydextend_camera.log",
                     "tail -c 1048576 /data/local/tmp/bydextend_camera.log 2>/dev/null"),

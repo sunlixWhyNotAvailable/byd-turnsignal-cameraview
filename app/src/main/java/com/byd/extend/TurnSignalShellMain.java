@@ -81,6 +81,7 @@ public final class TurnSignalShellMain {
         Handler handler = new Handler(looper);
         ShellBinder binder = new ShellBinder(context, handler, appUid, versionCode);
         binder.attachInterface(null, TurnSignalShellProtocol.DESCRIPTOR);
+        Throwable primary = null;
         try {
             Class<?> serviceManager = Class.forName("android.os.ServiceManager");
             Method addService = serviceManager.getMethod("addService", String.class, IBinder.class);
@@ -91,10 +92,30 @@ public final class TurnSignalShellMain {
                     + " build=" + versionCode);
             DiagnosticLogPolicy.flushOutput();
             Looper.loop();
+        } catch (Exception | Error failure) {
+            primary = failure;
+            ShellFatalJournal.record("main_loop", failure);
+            throw failure;
         } finally {
-            binder.stop();
-            DiagnosticLogPolicy.flushOutput();
-            owner.close();
+            Throwable cleanupFailure = null;
+            for (AutoCloseable cleanup : new AutoCloseable[] {
+                    binder::stop, DiagnosticLogPolicy::flushOutput, owner::close }) {
+                try { cleanup.close(); }
+                catch (Exception | Error failure) {
+                    if (cleanupFailure == null) cleanupFailure = failure;
+                    else if (cleanupFailure != failure) cleanupFailure.addSuppressed(failure);
+                }
+            }
+            if (cleanupFailure != null) {
+                if (primary != null) {
+                    if (primary != cleanupFailure) primary.addSuppressed(cleanupFailure);
+                    ShellFatalJournal.record("cleanup", primary);
+                } else {
+                    ShellFatalJournal.record("cleanup", cleanupFailure);
+                    if (cleanupFailure instanceof Error) throw (Error) cleanupFailure;
+                    throw (Exception) cleanupFailure;
+                }
+            }
         }
     }
 

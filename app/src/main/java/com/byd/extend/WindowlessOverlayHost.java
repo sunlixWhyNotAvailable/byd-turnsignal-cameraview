@@ -38,6 +38,7 @@ final class WindowlessOverlayHost extends CameraOverlayHost {
     private SurfaceControlViewHost.SurfacePackage surfacePackage;
     private SurfaceControl root;
     private View attachedView;
+    private WindowManager.LayoutParams windowLayout;
     private int width;
     private int height;
     private String trustedApi;
@@ -142,16 +143,39 @@ final class WindowlessOverlayHost extends CameraOverlayHost {
             root = nextRoot;
             clusterAttachment = nextClusterAttachment;
             attachedView = view;
+            windowLayout = layout;
             width = nextWidth;
             height = nextHeight;
             emitLifecycle("root_attached", attachStart, view, nextRoot, nextPackage, nextHost);
         } catch (Throwable error) {
+            // Retain the partial ViewRoot with its owner; its finalizer cannot safely
+            // detach a view whose input pipeline was never initialized.
+            host = nextHost;
+            surfacePackage = nextPackage;
+            root = nextRoot;
+            attachedView = view;
             emitLifecycle("attach_error", attachStart, view, nextRoot, nextPackage, nextHost, error);
             // An incomplete attach is terminal for this shell attempt.  Do not destroy a
             // partially-created ViewRoot here; the controller's bounded shell restart owns
             // reclamation and the process boundary avoids the firmware's unsafe HWUI teardown.
             throw asException(error);
         }
+    }
+
+    void relayout(int nextWidth, int nextHeight) throws Exception {
+        requireAttached();
+        if (nextWidth <= 0 || nextHeight <= 0) throw new IllegalArgumentException("valid size is required");
+        if (nextWidth == width && nextHeight == height) return;
+        WindowManager.LayoutParams next = new WindowManager.LayoutParams();
+        next.copyFrom(windowLayout);
+        next.width = nextWidth;
+        next.height = nextHeight;
+        // The width/height overload replaces the touch/trusted-overlay flags with defaults.
+        SurfaceControlViewHost.class.getMethod("relayout", WindowManager.LayoutParams.class)
+                .invoke(host, next);
+        windowLayout = next;
+        width = nextWidth;
+        height = nextHeight;
     }
 
     void setPosition(int x, int y) throws Exception {
