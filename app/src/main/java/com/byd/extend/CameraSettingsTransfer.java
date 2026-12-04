@@ -26,7 +26,8 @@ import org.xml.sax.SAXException;
 public final class CameraSettingsTransfer {
     public static final int MAX_INPUT_BYTES = 1_048_576;
     private static final String SCHEMA = "byd-extend-camera-preset";
-    private static final int VERSION = 8;
+    private static final int VERSION = 9;
+    private static final int RECORDING_WIDGET_VERSION = 9;
     private static final int REVERSE_GUIDANCE_VERSION = 6;
     private static final int BORDER_VERSION = 4;
     private static final int LEGACY_GEOMETRY_VERSION = 3;
@@ -93,6 +94,7 @@ public final class CameraSettingsTransfer {
             result.put("schema", SCHEMA).put("version", version);
             JSONObject settings = new JSONObject();
             for (Map.Entry<String, Object> entry : values.entrySet()) {
+                if (version < RECORDING_WIDGET_VERSION && RecordingWidgetStore.transferKeys().contains(entry.getKey())) continue;
                 if (version < 8 && DistanceWidgetStore.transferKeys().contains(entry.getKey())) continue;
                 if (entry.getKey().equals(RemoteCameraView.MIRROR_CABIN_PREFERENCE_KEY)
                         && version < 7) continue;
@@ -544,6 +546,7 @@ public final class CameraSettingsTransfer {
     private static Map<String, Object> effectiveCameraSettings(
             SharedPreferences p, GeometryResolver geometry) {
         LinkedHashMap<String, Object> out = new LinkedHashMap<>(DistanceWidgetStore.exportValues(p));
+        out.putAll(RecordingWidgetStore.exportValues(p));
         out.put(RemoteCameraView.MIRROR_CABIN_PREFERENCE_KEY,
                 p.getBoolean(RemoteCameraView.MIRROR_CABIN_PREFERENCE_KEY, false));
         out.put(BlindSpotOverlayController.PREF_ENABLED, bool(p, BlindSpotOverlayController.PREF_ENABLED, false));
@@ -1091,6 +1094,20 @@ public final class CameraSettingsTransfer {
     }
 
     private static void validateCameraValue(String key, Object value) {
+        if (RecordingWidgetStore.transferKeys().contains(key)) {
+            if (isBooleanKey(key)) {
+                if (!(value instanceof Boolean)) throw new IllegalArgumentException("boolean required: " + key);
+            } else if (isIntegerKey(key)) {
+                int number = intValue(value, key);
+                if (key.equals("record_widget_size")) requireRange(number, 24, 160, key);
+                if (key.equals("record_widget_transparency")) requireRange(number, 0, 100, key);
+                if (key.equals("record_widget_border_width")) requireRange(number, 0, 16, key);
+            } else {
+                floatValue(value, key);
+                requireRange(((Number) value).doubleValue(), 0, 1, key);
+            }
+            return;
+        }
         if (SteeringKeyTraining.KEY.equals(key)) {
             if (!(value instanceof String)) throw new IllegalArgumentException("invalid steering key training");
             SteeringKeyTraining.decode((String) value);
@@ -1378,6 +1395,7 @@ public final class CameraSettingsTransfer {
 
     private static Set<String> cameraPresetKeys() {
         LinkedHashSet<String> keys = new LinkedHashSet<>(DistanceWidgetStore.transferKeys());
+        keys.addAll(RecordingWidgetStore.transferKeys());
         keys.add(SteeringKeyTraining.KEY);
         keys.add(ReverseGearSwitching.KEY);
         keys.add(ReverseGearSwitching.LEGACY_KEY);
@@ -1488,6 +1506,7 @@ public final class CameraSettingsTransfer {
     }
 
     private static boolean isOptionalCameraPresetKey(String key, int version) {
+        if (RecordingWidgetStore.transferKeys().contains(key)) return true;
         if (SteeringKeyTraining.KEY.equals(key)) return true;
         if (DistanceWidgetStore.transferKeys().contains(key)) return true;
         return key != null && (key.equals(ReverseGearSwitching.KEY) || key.equals(ReverseGearSwitching.LEGACY_KEY)
@@ -1633,6 +1652,8 @@ public final class CameraSettingsTransfer {
     private static Set<String> cameraClearKeys(boolean preserveMirror) {
         LinkedHashSet<String> keys = new LinkedHashSet<>(cameraPresetKeys());
         keys.removeAll(DistanceWidgetStore.transferKeys());
+        // Old and partial presets must not reset independently saved widget preferences.
+        keys.removeAll(RecordingWidgetStore.transferKeys());
         // Every new front-Mirror field is optional. Imported files that omit
         // one must preserve its independently saved destination value.
         keys.remove(RearviewMirrorSettings.PREF_FRONT_INTEGRATED);
@@ -1690,6 +1711,8 @@ public final class CameraSettingsTransfer {
     }
 
     private static boolean isIntegerKey(String key) {
+        if (RecordingWidgetStore.transferKeys().contains(key))
+            return !key.equals("record_widget_enabled") && !key.equals("record_widget_x") && !key.equals("record_widget_y");
         return key.endsWith("_strength_percent") || (!key.endsWith("_frame_aspect") && key.endsWith("_aspect"))
                 || key.endsWith("_rotation") || key.endsWith("_rotation_mode")
                 || key.endsWith("_rotation_degrees") || key.endsWith("_display_mode") || key.endsWith("_fov")

@@ -7,6 +7,11 @@ import android.os.Bundle
 /** Appearance belongs to app preferences. The helper may write only position and manual hiding. */
 internal object RecordingWidgetStore {
     const val MODE = "record_widget_mode"
+    private val presetKeys = MotionRecordingWidgetSettings().encode().keys - "record_widget_hidden"
+    @JvmStatic fun transferKeys(): Set<String> = presetKeys
+    @JvmStatic fun exportValues(preferences: SharedPreferences): Map<String, Any> =
+        read(preferences).encode().filterKeys { it in presetKeys }
+
     @JvmStatic fun validateSnapshot(snapshot: Bundle) {
         val expected = MotionRecordingWidgetSettings().encode() + (MODE to 0)
         require(snapshot.keySet() == expected.keys) { "Invalid recording widget snapshot keys" }

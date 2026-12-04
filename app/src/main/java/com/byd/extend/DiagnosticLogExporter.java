@@ -122,7 +122,19 @@ final class DiagnosticLogExporter {
         searchDirectories.add(files);
         File[] operations = new File(files, "log_share").listFiles(File::isDirectory);
         if (operations != null) Collections.addAll(searchDirectories, operations);
-        return snapshot(searchDirectories.toArray(new File[0]));
+        Snapshot logs = snapshot(searchDirectories.toArray(new File[0]));
+        long wallMs = System.currentTimeMillis();
+        try {
+            JSONObject settings = new JSONObject(RecordingWidgetStore.read(
+                    context.getSharedPreferences("settings", Context.MODE_PRIVATE)).encode());
+            String event = new JSONObject().put("kind", "recording_widget_settings_snapshot")
+                    .put("source", "log_export").put("wall_time_ms", wallMs)
+                    .put("t_ms", android.os.SystemClock.elapsedRealtime()).put("settings", settings).toString();
+            return new Snapshot(logs.sources, (LogTime.withWallTime(event, wallMs) + "\n")
+                    .getBytes(StandardCharsets.UTF_8));
+        } catch (org.json.JSONException error) {
+            throw new IllegalStateException("Cannot snapshot recording widget settings", error);
+        }
     }
 
     static Snapshot snapshot(File... searchDirectories) {
@@ -258,6 +270,19 @@ final class DiagnosticLogExporter {
             return;
         }
         Set<String> usedNames = new HashSet<>();
+        if (snapshot.recordingWidgetSettings != null) {
+            String name = "recording-widget-settings.jsonl";
+            String entry = uniqueLogEntry(name, usedNames);
+            byte[] bytes = snapshot.recordingWidgetSettings;
+            SourceRecord record = new SourceRecord("app_jsonl", entry, name, bytes.length);
+            records.add(record);
+            progress.stage(entry, bytes.length);
+            zip.putNextEntry(new ZipEntry(entry));
+            new CountingOutputStream(zip, progress).write(bytes);
+            zip.closeEntry();
+            record.archivedBytes = bytes.length;
+            record.status = "included";
+        }
         for (Source source : snapshot.sources) {
             String entry = uniqueLogEntry(source.file.getName(), usedNames);
             progress.stage(entry, -1);
@@ -555,15 +580,22 @@ final class DiagnosticLogExporter {
     static final class Snapshot {
         final List<Source> sources;
         final File archive;
+        final byte[] recordingWidgetSettings;
 
         Snapshot(List<Source> sources) {
+            this(sources, null);
+        }
+
+        Snapshot(List<Source> sources, byte[] recordingWidgetSettings) {
             this.sources = Collections.unmodifiableList(new ArrayList<>(sources));
             archive = null;
+            this.recordingWidgetSettings = recordingWidgetSettings == null ? null : recordingWidgetSettings.clone();
         }
 
         Snapshot(File archive) {
             this.archive = archive;
             sources = Collections.emptyList();
+            recordingWidgetSettings = null;
         }
     }
 

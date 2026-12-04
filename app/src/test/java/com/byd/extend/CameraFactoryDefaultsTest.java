@@ -48,7 +48,7 @@ public final class CameraFactoryDefaultsTest {
         assertEquals(309, SteeringKeyTraining.load(destination).get(0).holdCode);
     }
 
-    @Test public void clusterAutoSwitchesRoundTripAndOlderPresetUsesDefaults() throws Exception {
+    @Test public void clusterAutoSwitchesRoundTripAndOlderPresetPreservesChoices() throws Exception {
         settings.edit().putBoolean(ClusterFullscreenController.PREF_AUTO_ENABLED, false)
                 .putBoolean(ClusterFullscreenController.PREF_REVERSE_AUTO_SWITCH, true).commit();
         CameraSettingsTransfer.GeometryResolver geometry = geometry(1920, 1080, 1920, 720);
@@ -64,9 +64,9 @@ public final class CameraFactoryDefaultsTest {
         older.getJSONObject("settings").remove(ClusterFullscreenController.PREF_REVERSE_AUTO_SWITCH);
         CameraSettingsTransfer.applyCameraPreset(destination,
                 CameraSettingsTransfer.parseCameraPreset(older.toString()));
-        assertTrue(destination.getBoolean(ClusterFullscreenController.PREF_AUTO_ENABLED,
+        assertFalse(destination.getBoolean(ClusterFullscreenController.PREF_AUTO_ENABLED,
                 ClusterFullscreenController.DEFAULT_AUTO_ENABLED));
-        assertFalse(destination.getBoolean(ClusterFullscreenController.PREF_REVERSE_AUTO_SWITCH,
+        assertTrue(destination.getBoolean(ClusterFullscreenController.PREF_REVERSE_AUTO_SWITCH,
                 ClusterFullscreenController.DEFAULT_REVERSE_AUTO_SWITCH));
     }
 
@@ -288,7 +288,7 @@ public final class CameraFactoryDefaultsTest {
         assertEquals(CameraDewarpConfig.PROJECTION_CYLINDRICAL,
                 first.getInt("camera_dewarp_v3_reverse_front_1_projection"));
         assertFalse(first.getBoolean("camera_dewarp_v3_reverse_front_1_enabled"));
-        assertEquals(8, new JSONObject(CameraSettingsTransfer.exportCameraPreset(
+        assertEquals(9, new JSONObject(CameraSettingsTransfer.exportCameraPreset(
                 imported, geometry(1024, 768, 1280, 480))).getInt("version"));
     }
 
