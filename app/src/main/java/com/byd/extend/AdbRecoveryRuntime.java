@@ -586,7 +586,7 @@ public final class AdbRecoveryRuntime implements AutoCloseable {
         internalProof.set(Boolean.TRUE);
         try {
             LocalAdbClient.Result result = LocalAdbClient.executeRecoveryProof(
-                    context, PROOF_COMMAND, operation, noSecretsEventSink());
+                    context, PROOF_COMMAND, operation, true, noSecretsEventSink());
             AdbRecoveryPolicy.Proof proof = AdbRecoveryPolicy.classifyProof(result, PROOF_MARKER);
             log.log("adb_5555_proof", "ok", proof == AdbRecoveryPolicy.Proof.AVAILABLE,
                     "category", proof,

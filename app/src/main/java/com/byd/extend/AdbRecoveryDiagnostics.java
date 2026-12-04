@@ -19,7 +19,8 @@ final class AdbRecoveryDiagnostics {
     private static final List<String> TRANSPORT_FIELDS = Arrays.asList(
             "stage", "operation", "reason", "error", "error_class", "category", "endpoint",
             "token_bytes", "payload_bytes", "public_key_sent", "mode",
-            "automatic_attempt_consumed", "exit_code");
+            "automatic_attempt_consumed", "exit_code", "transport_id", "command_id", "reused",
+            "wait_ms", "connect_ms", "execute_ms", "commands", "transports", "reused_commands");
 
     private AdbRecoveryDiagnostics() { }
 

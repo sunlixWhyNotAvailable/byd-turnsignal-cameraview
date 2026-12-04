@@ -8,6 +8,10 @@ import androidx.core.util.AtomicFile;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 
 import java.io.ByteArrayOutputStream;
+import java.io.Closeable;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -49,6 +53,13 @@ final class LocalAdbClient {
     private static final String PREFS = "local_adb";
     // Old auto_prompt_key preferences are intentionally ignored: sending is not authorization.
     static final AdbAuthorizationSession AUTHORIZATION = new AdbAuthorizationSession();
+    // One reader per transport. Foreground RSA closes sockets without acquiring this lock.
+    private static final AdbCommandGate SHORT_COMMANDS = new AdbCommandGate();
+    private static OpenResult sharedConnection;
+    private static final AtomicLong TRANSPORT_IDS = new AtomicLong();
+    private static final AtomicLong COMMAND_IDS = new AtomicLong();
+    private static long openedTransports, completedCommands, reusedCommands;
+    private static AsyncServiceLog transportLog;
     private static final Object KEY_LOCK = new Object();
     private static final BouncyCastleProvider RSA_KEY_PROVIDER = new BouncyCastleProvider();
     private static final Object AUTHORIZATION_LOCK = new Object();
@@ -180,8 +191,13 @@ final class LocalAdbClient {
         synchronized (ACCESS_STATE_LOCK) {
             authorized = ACCESS_CACHE.isValid(fingerprint, mode);
         }
-        return authorized ? Result.ok("", 0, fingerprint, false)
-                : connectOnly(context, mode, cancellationToken, operationGeneration, eventSink);
+        if (authorized) return Result.ok("", 0, fingerprint, false);
+        if (mode == PromptMode.NEVER) {
+            // Cache expiry need not reconnect; a retained socket alone is not fresh proof.
+            return executeAuthorized(context, "echo BYD_EXTEND_ADB_CHECK", cancellationToken, eventSink)
+                    .withOutput("");
+        }
+        return connectOnly(context, mode, cancellationToken, operationGeneration, eventSink);
     }
 
     static Result executeAuthorized(
@@ -203,73 +219,221 @@ final class LocalAdbClient {
         return executeAuthorized(context, fixedCommand, NO_CANCELLATION, recovery, eventSink);
     }
 
+    static Result executeRecoveryProof(Context context, String fixedCommand,
+            AdbAuthorizationSession.RecoveryOperation recovery, boolean requireNewConnection,
+            BiConsumer<String, Object[]> eventSink) {
+        return executeShort(context, fixedCommand, NO_CANCELLATION, recoveryCancellation(recovery),
+                null, Long.MAX_VALUE, READ_TIMEOUT_MS, requireNewConnection, eventSink);
+    }
+
     private static Result executeAuthorized(Context context, String fixedCommand,
             long cancellationToken, AdbAuthorizationSession.RecoveryOperation recovery,
             BiConsumer<String, Object[]> eventSink) {
-        Context applicationContext = applicationContext(context);
-        long stateVersion = accessStateVersion();
-        long operationGeneration = beginAccessOperation();
-        Result result;
+        return executeShort(context, fixedCommand, cancellationToken, recoveryCancellation(recovery),
+                null, Long.MAX_VALUE, READ_TIMEOUT_MS, false, eventSink);
+    }
+
+    private static Result executeShort(Context context, String command, long cancellationToken,
+            OperationCancellation cancellation, ByteArrayOutputStream textOutput, long maxBytes,
+            int readTimeoutMs, boolean requireNewConnection, BiConsumer<String, Object[]> sink) {
+        Context app = applicationContext(context);
+        long stateVersion = accessStateVersion(), operationGeneration = beginAccessOperation();
+        long started = elapsedRealtime(), acquired = started, connected = started;
+        long commandId = COMMAND_IDS.incrementAndGet(), transportId = 0;
+        boolean reusable = false, reused = false;
         Connection connection = null;
+        String identity = "unavailable";
+        Result result;
+        List<AdbEvent> events = new ArrayList<>();
+        BiConsumer<String, Object[]> deferred = (kind, fields) -> events.add(new AdbEvent(kind, fields));
+        AdbCommandScope scope = new AdbCommandScope(cancellation);
+        AdbCommandGate.Ticket admission = null;
         try {
-            OpenResult open = Connection.open(
-                    applicationContext, PromptMode.NEVER,
-                    cancellationToken, operationGeneration,
-                    eventSink, recoveryCancellation(recovery));
-            if (open.connection == null) {
-                result = Result.authorizationRequired(
-                        open.authorizationError, open.publicKeySent, open.fingerprint);
-            } else {
-                connection = open.connection;
-                if (!isCancellationTokenCurrent(cancellationToken) || connection.authorizationPreempted()) {
-                    result = Result.superseded();
-                } else {
-                    try {
-                        ShellResult shell = connection.shell(fixedCommand);
-                        if (!isCancellationTokenCurrent(cancellationToken) || connection.authorizationPreempted()) {
-                            result = Result.superseded();
-                        } else {
-                            result = shell.exitCode == 0
-                                    ? Result.ok(shell.output, shell.exitCode,
-                                            open.fingerprint, false)
-                                    : Result.failed("shell_exit_" + shell.exitCode,
-                                            shell.output, shell.exitCode, open.fingerprint);
-                        }
-                    } catch (SocketTimeoutException timeout) {
-                        if (recovery != null) AdbRecoveryDiagnostics.failure(eventSink,
-                                "adb_recovery_transport_failed", "classic_proof_read", timeout);
-                        else AdbRecoveryDiagnostics.failure(eventSink,
-                                "local_adb_command_failed", "command_read", timeout);
-                        result = isCancellationTokenCurrent(cancellationToken) && !connection.authorizationPreempted()
-                                ? Result.commandReadTimeout(
-                                        summary(timeout), open.fingerprint)
-                                : Result.superseded();
-                    }
-                }
+            admission = SHORT_COMMANDS.enter(AUTHORIZATION);
+            acquired = elapsedRealtime();
+            connected = acquired;
+            checkCommandAdmission(cancellationToken, scope, admission);
+            // A queued command starts after the preceding command's proof, not before it.
+            operationGeneration = beginAccessOperation();
+            identity = currentFingerprint(app, deferred);
+            invalidateCacheForIdentity(app, identity, operationGeneration);
+            if (sharedConnection != null && (requireNewConnection
+                    || !identity.equals(sharedConnection.fingerprint) || "unavailable".equals(identity)
+                    || sharedConnection.connection.socket.isClosed()
+                    || sharedConnection.connection.authorizationPreempted())) {
+                discardShared(requireNewConnection ? "fresh_port_proof"
+                        : sharedConnection.connection.authorizationPreempted() ? "foreground_authorization"
+                        : !identity.equals(sharedConnection.fingerprint) || "unavailable".equals(identity)
+                            ? "identity_changed" : "local_socket_closed", deferred);
             }
-        } catch (AuthorizationSupersededException superseded) {
-            if (recovery != null) AdbRecoveryDiagnostics.failure(eventSink,
-                    "adb_recovery_transport_cancelled", "classic_proof", superseded);
-            result = Result.superseded();
-        } catch (Throwable error) {
-            if (recovery != null) AdbRecoveryDiagnostics.failure(eventSink,
-                    "adb_recovery_transport_failed", "classic_proof", error);
-            else AdbRecoveryDiagnostics.failure(eventSink,
-                    "local_adb_command_failed", "open_or_execute", error);
-            if (!isCancellationTokenCurrent(cancellationToken)
-                    || connection != null && connection.authorizationPreempted()) {
-                result = Result.superseded();
+            OpenResult open = sharedConnection;
+            if (open == null) {
+                open = Connection.open(app, PromptMode.NEVER, cancellationToken,
+                        operationGeneration, deferred, scope);
+                if (open.connection != null) {
+                    sharedConnection = open;
+                    openedTransports++;
+                    deferred.accept("adb_short_transport_opened", new Object[]{
+                            "transport_id", open.connection.id, "endpoint", endpointForTest()});
+                }
             } else {
+                reused = true;
+                scope.registerActiveConnection(open.connection.socket);
+            }
+            connected = elapsedRealtime();
+            connection = open.connection;
+            if (connection == null) {
+                result = Result.authorizationRequired(open.authorizationError, open.publicKeySent, open.fingerprint);
+            } else {
+                transportId = connection.id;
+                identity = open.fingerprint;
+                operationGeneration = beginAccessOperation();
+                checkCommandAdmission(cancellationToken, scope, admission);
+                if (connection.authorizationPreempted()) throw new AuthorizationSupersededException();
+                connection.setReadTimeout(readTimeoutMs);
+                int exitCode;
+                String output;
+                if (textOutput == null) {
+                    ShellResult shell = connection.shell(command);
+                    exitCode = shell.exitCode;
+                    output = shell.output;
+                } else {
+                    StreamShellResult shell = connection.shellTo(command, textOutput, maxBytes, scope);
+                    exitCode = shell.exitCode;
+                    output = new String(textOutput.toByteArray(), StandardCharsets.UTF_8);
+                }
+                checkCommandAdmission(cancellationToken, scope, admission);
+                if (connection.authorizationPreempted()) throw new AuthorizationSupersededException();
+                reusable = exitCode >= 0;
+                if (reusable) {
+                    recordCommandSuccess(app, identity);
+                    completedCommands++;
+                    if (reused) reusedCommands++;
+                }
+                result = exitCode == 0 ? Result.ok(output, exitCode, identity, false)
+                        : Result.failed("shell_exit_" + exitCode, output, exitCode, identity);
+                if (exitCode != 0) deferred.accept("local_adb_command_failed", new Object[]{
+                        "operation", "short_command", "command_id", commandId,
+                        "transport_id", transportId, "exit_code", exitCode,
+                        "reason", exitCode < 0 ? "exit_marker_missing_or_invalid" : "shell_exit",
+                        "output", AdbRecoveryDiagnostics.safeText(output)});
+            }
+        } catch (Throwable error) {
+            if (error instanceof InterruptedException) Thread.currentThread().interrupt();
+            boolean preempted = error instanceof AuthorizationSupersededException
+                    || !isCancellationTokenCurrent(cancellationToken) || AUTHORIZATION.pending()
+                    || admission != null && admission.cancelled()
+                    || connection != null && connection.authorizationPreempted();
+            boolean cancelled = scope.isCancellationRequested() || error instanceof InterruptedException;
+            AdbRecoveryDiagnostics.failure(deferred,
+                    preempted || cancelled ? "local_adb_command_cancelled" : "local_adb_command_failed",
+                    "short_command", error, "command_id", commandId, "transport_id", transportId,
+                    "reason", preempted ? "foreground_authorization" : cancelled ? "operation_cancelled" : "io_or_protocol");
+            if (preempted) result = Result.superseded().withCause(error);
+            else if (cancelled) result = Result.cancelled().withCause(error);
+            else {
                 result = error instanceof TransportUnavailableException
                         ? Result.transportUnavailable(summary(error))
-                        : Result.failed(summary(error), "", -1, "unavailable");
+                        : error instanceof SocketTimeoutException && connection != null
+                            ? Result.commandReadTimeout(summary(error), identity)
+                            : Result.failed(error instanceof TooLargeException ? "too_large" : summary(error), "", -1, identity);
                 result = result.withCause(error);
+                if (shouldInvalidateAccess(error, false)) recordAccessError(app, identity, operationGeneration);
             }
         } finally {
-            if (connection != null) connection.close();
+            // Retire this cancellation capability before another command can borrow the socket.
+            try {
+                scope.close();
+                if (admission != null) {
+                    if (connection != null) connection.detachOperation();
+                    if (!reusable && connection != null && sharedConnection != null
+                            && sharedConnection.connection == connection) discardShared("command_incomplete", deferred);
+                    else if (reusable && GuardRecovery.isUserShutdownActive(app))
+                        discardShared("explicit_shutdown", deferred);
+                    if (DiagnosticLogPolicy.extended()) deferred.accept("adb_short_command_metrics", new Object[]{
+                            "command_id", commandId, "transport_id", transportId, "reused", reused,
+                            "wait_ms", acquired - started, "connect_ms", connected - acquired,
+                            "execute_ms", elapsedRealtime() - connected, "commands", completedCommands,
+                            "transports", openedTransports, "reused_commands", reusedCommands});
+                }
+            } finally {
+                if (admission != null) admission.close();
+            }
         }
+        if (scope.closeFailure() != null) AdbRecoveryDiagnostics.failure(deferred,
+                "adb_short_cleanup_failed", "cancel_command_socket", scope.closeFailure(),
+                "command_id", commandId, "transport_id", transportId, "secondary", true);
+        if (textOutput != null) result = result.withOutput(new String(textOutput.toByteArray(), StandardCharsets.UTF_8));
+        publishTransportEvents(app, events, sink);
         notifyAccessStateChanged(stateVersion);
         return result;
+    }
+
+    private static void checkCommandAdmission(long generation, AdbCommandScope scope,
+            AdbCommandGate.Ticket admission) throws IOException {
+        if (!isCancellationTokenCurrent(generation) || AUTHORIZATION.pending() || admission.cancelled())
+            throw new AuthorizationSupersededException();
+        if (scope.isCancellationRequested()) throw new OperationCancelledException();
+    }
+
+    // Must own a SHORT_COMMANDS ticket; no callbacks or file I/O while holding it.
+    private static void discardShared(String reason, BiConsumer<String, Object[]> events) {
+        OpenResult old = sharedConnection;
+        sharedConnection = null;
+        if (old == null) return;
+        IOException cleanup = old.connection.close();
+        if (cleanup != null) AdbRecoveryDiagnostics.failure(events, "adb_short_cleanup_failed",
+                "close_transport", cleanup, "transport_id", old.connection.id, "secondary", true);
+        events.accept("adb_short_transport_closed", new Object[]{"transport_id", old.connection.id, "reason", reason});
+    }
+
+    static void closeShortTransport(Context context, String reason) {
+        List<AdbEvent> events = new ArrayList<>();
+        SHORT_COMMANDS.exclusively(() -> discardShared(reason, (kind, fields) -> events.add(new AdbEvent(kind, fields))));
+        publishTransportEvents(applicationContext(context), events, null);
+    }
+
+    static void flushTransportLog(Runnable finished) {
+        AsyncServiceLog log;
+        synchronized (LocalAdbClient.class) { log = transportLog; }
+        if (log == null) finished.run();
+        else log.flush(finished);
+    }
+
+    private static final class AdbEvent {
+        final String kind;
+        final Object[] fields;
+        AdbEvent(String kind, Object[] fields) { this.kind = kind; this.fields = fields; }
+    }
+
+    private static void publishTransportEvents(Context context, List<AdbEvent> events,
+            BiConsumer<String, Object[]> sink) {
+        for (AdbEvent event : events) {
+            if (event.kind.startsWith("adb_short_") || event.kind.startsWith("local_adb_")) {
+                AsyncServiceLog log;
+                synchronized (LocalAdbClient.class) {
+                    if (transportLog == null) {
+                        File base = context.getExternalFilesDir(null);
+                        if (base == null) base = context.getFilesDir();
+                        File directory = new File(base, "captures");
+                        if (!directory.isDirectory() && !directory.mkdirs()) directory = context.getFilesDir();
+                        File file = new File(directory, "helper-service-adb-transport-"
+                                + LogTime.fileStamp(System.currentTimeMillis()) + ".jsonl");
+                        transportLog = new AsyncServiceLog(() -> file, 0L);
+                    }
+                    log = transportLog;
+                }
+                log.appendEvent(new DiagnosticEvent("local_adb", event.kind,
+                        "local_adb_stage".equals(event.kind)
+                                ? AdbRecoveryDiagnostics.transportFields(event.kind, event.fields) : event.fields));
+            }
+            if (sink != null) {
+                try { sink.accept(event.kind, event.fields); }
+                catch (RuntimeException diagnosticError) {
+                    android.util.Log.e("LocalAdbClient", "ADB event observer failed", diagnosticError);
+                }
+            }
+        }
     }
 
     /** Executes a fixed shell command while streaming raw stdout without UTF-8 buffering. */
@@ -368,12 +532,17 @@ final class LocalAdbClient {
             int readTimeoutMs,
             OperationCancellation cancellation,
             BiConsumer<String, Object[]> eventSink) {
+        if (maxBytes < 0) return Result.failed("invalid_stream_limit", "", -1, "unavailable");
+        if (readTimeoutMs <= 0) return Result.failed("invalid_read_timeout", "", -1, "unavailable");
+        return executeShort(context, fixedCommand, NO_CANCELLATION, cancellation,
+                new ByteArrayOutputStream(), maxBytes, readTimeoutMs, false, eventSink);
+    }
+
+    static Result executeDedicatedText(Context context, String command, long maxBytes,
+            int readTimeoutMs, OperationCancellation cancellation, BiConsumer<String, Object[]> eventSink) {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
-        Result result = executeAuthorizedStreaming(
-                context, fixedCommand, output, maxBytes, readTimeoutMs,
-                cancellation, eventSink);
-        String text = new String(output.toByteArray(), StandardCharsets.UTF_8);
-        return result.withOutput(text);
+        return executeAuthorizedStreaming(context, command, output, maxBytes, readTimeoutMs,
+                cancellation, eventSink).withOutput(new String(output.toByteArray(), StandardCharsets.UTF_8));
     }
 
     private static Result connectOnly(
@@ -467,11 +636,11 @@ final class LocalAdbClient {
         if (recovery == null) return null;
         return new OperationCancellation() {
             @Override public boolean isCancellationRequested() { return recovery.cancelled(); }
-            @Override public void registerActiveSocket(Socket socket) {
+            @Override public void registerActiveConnection(Closeable socket) {
                 try { recovery.register(socket); }
                 catch (IOException cancelled) { LocalAdbClient.close(socket); }
             }
-            @Override public void clearActiveSocket(Socket socket) { recovery.unregister(socket); }
+            @Override public void clearActiveConnection(Closeable socket) { recovery.unregister(socket); }
         };
     }
 
@@ -532,9 +701,11 @@ final class LocalAdbClient {
 
     private static final class Connection {
         private final Socket socket;
+        private final long id = TRANSPORT_IDS.incrementAndGet();
+        private int nextStreamId = 1;
         private final InputStream in;
         private final OutputStream out;
-        private final OperationCancellation cancellation;
+        private OperationCancellation cancellation;
         private final AdbAuthorizationSession.RecoveryOperation background;
 
         private Connection(Socket socket, OperationCancellation cancellation,
@@ -567,7 +738,7 @@ final class LocalAdbClient {
             try {
                 socket = new Socket();
                 if (background != null) background.register(socket);
-                if (cancellation != null) cancellation.registerActiveSocket(socket);
+                if (cancellation != null) cancellation.registerActiveConnection(socket);
                 if (mode != PromptMode.NEVER && !trackPending(socket, authGeneration)) {
                     throw new AuthorizationSupersededException();
                 }
@@ -699,162 +870,75 @@ final class LocalAdbClient {
             } catch (Throwable error) {
                 // Preserve the original before cancellation/authorization wrappers replace it.
                 if (mode == PromptMode.NEVER && cancellation != null)
-                    AdbRecoveryDiagnostics.failure(eventSink, "adb_recovery_connection_failed",
+                    AdbRecoveryDiagnostics.failure(eventSink, "local_adb_connection_failed",
                             "connect_or_authenticate", error);
                 boolean preempted = background != null && background.cancelled();
                 if (background != null) background.close();
                 clearPending(socket);
-                if (cancellation != null && socket != null) cancellation.clearActiveSocket(socket);
+                if (cancellation != null && socket != null) cancellation.clearActiveConnection(socket);
                 LocalAdbClient.close(socket);
                 if (preempted) {
                     emitStage(eventSink, "background_cancelled", "reason", "foreground_authorization");
-                    throw new AuthorizationSupersededException();
+                    throw new AuthorizationSupersededException(error);
                 }
                 if ("unavailable".equals(fingerprint)) {
                     invalidateCacheForIdentity(context, fingerprint, operationGeneration);
                 }
                 if (cancellation != null && cancellation.isCancellationRequested()) {
-                    throw new OperationCancelledException();
+                    throw new OperationCancelledException(error);
                 }
                 if (error instanceof AuthorizationSupersededException
                         || !isCancellationTokenCurrent(authGeneration)) {
                     emitStage(eventSink, "socket_cancelled", "fingerprint", fingerprint);
-                    throw new AuthorizationSupersededException();
+                    throw new AuthorizationSupersededException(error);
                 }
                 recordAccessError(context, fingerprint, operationGeneration);
                 if (mode != PromptMode.NEVER) {
                     throw new HandshakeFailureException(new Result(false, false, publicKeySent,
                             false, false, "", -1, summary(error), fingerprint,
-                            error instanceof TransportUnavailableException, publicKeyWriteStarted));
+                            error instanceof TransportUnavailableException, publicKeyWriteStarted).withCause(error));
                 }
                 throw error;
             }
         }
 
         ShellResult shell(String command) throws IOException {
-            int localId = 1;
-            int remoteId = 0;
-            String marker = "__BYD_EXTEND_EXIT_" + Long.toHexString(System.nanoTime()) + "__:";
-            AdbPacket.write(out, AdbPacket.A_OPEN, localId, 0,
-                    nul("shell:" + command + "\necho " + marker + "$?"));
             ByteArrayOutputStream output = new ByteArrayOutputStream();
-            while (true) {
-                AdbPacket packet = AdbPacket.read(in);
-                if (packet.arg1 != localId) throw new IOException("Unexpected ADB stream id");
-                if (packet.command == AdbPacket.A_OKAY) {
-                    if (remoteId != 0 && remoteId != packet.arg0) {
-                        throw new IOException("ADB remote id changed");
-                    }
-                    remoteId = packet.arg0;
-                } else if (packet.command == AdbPacket.A_WRTE) {
-                    if (remoteId == 0) remoteId = packet.arg0;
-                    if (remoteId != packet.arg0) throw new IOException("ADB WRTE remote id changed");
-                    output.write(packet.payload, 0, packet.payload.length);
-                    AdbPacket.write(out, AdbPacket.A_OKAY, localId, remoteId, null);
-                } else if (packet.command == AdbPacket.A_CLSE) {
-                    if (remoteId == 0) remoteId = packet.arg0;
-                    AdbPacket.write(out, AdbPacket.A_CLSE, localId, remoteId, null);
-                    return ShellResult.parse(output.toString("UTF-8"), marker);
-                } else {
-                    throw new IOException("Unexpected ADB shell packet");
-                }
-            }
+            StreamShellResult result = shellTo(command, output, Long.MAX_VALUE, cancellation);
+            return new ShellResult(new String(output.toByteArray(), StandardCharsets.UTF_8).trim(), result.exitCode);
         }
 
-        StreamShellResult shellTo(
-                String command,
-                OutputStream output,
-                long maxBytes,
-                OperationCancellation operationCancellation)
-                throws IOException {
-            int localId = 1;
-            int remoteId = 0;
-            String marker = "__BYD_EXTEND_STREAM_EXIT_"
-                    + Long.toHexString(System.nanoTime()) + "__:";
-            byte[] markerBytes = marker.getBytes(StandardCharsets.US_ASCII);
-            int tailLimit = markerBytes.length + 24;
-            ByteArrayOutputStream pending = new ByteArrayOutputStream(tailLimit + 4096);
-            long written = 0L;
-            AdbPacket.write(out, AdbPacket.A_OPEN, localId, 0,
+        StreamShellResult shellTo(String command, OutputStream output, long maxBytes,
+                OperationCancellation operationCancellation) throws IOException {
+            if (nextStreamId <= 0) throw new IOException("ADB stream IDs exhausted");
+            int localId = nextStreamId++;
+            String marker = "__BYD_EXTEND_EXIT_" + Long.toHexString(System.nanoTime()) + "__:";
+            AdbShellStream stream = new AdbShellStream(localId, marker, output, maxBytes);
+            if (background != null) background.write(() -> AdbPacket.write(out, AdbPacket.A_OPEN,
+                    localId, 0, nul("shell:" + command + "\necho " + marker + "$?")));
+            else AdbPacket.write(out, AdbPacket.A_OPEN, localId, 0,
                     nul("shell:" + command + "\necho " + marker + "$?"));
-            while (true) {
-                if (operationCancellation != null
-                        && operationCancellation.isCancellationRequested()) {
+            while (!stream.finished()) {
+                if (operationCancellation != null && operationCancellation.isCancellationRequested())
                     throw new OperationCancelledException();
-                }
-                AdbPacket packet = AdbPacket.read(in);
-                if (packet.arg1 != localId) throw new IOException("Unexpected ADB stream id");
-                if (packet.command == AdbPacket.A_OKAY) {
-                    if (remoteId != 0 && remoteId != packet.arg0) {
-                        throw new IOException("ADB remote id changed");
-                    }
-                    remoteId = packet.arg0;
-                } else if (packet.command == AdbPacket.A_WRTE) {
-                    if (remoteId == 0) remoteId = packet.arg0;
-                    if (remoteId != packet.arg0) throw new IOException("ADB WRTE remote id changed");
-                    pending.write(packet.payload, 0, packet.payload.length);
-                    if (pending.size() > tailLimit) {
-                        byte[] bytes = pending.toByteArray();
-                        int flush = bytes.length - tailLimit;
-                        if (written > maxBytes - flush) throw new TooLargeException();
-                        writeOutput(output, bytes, 0, flush);
-                        written += flush;
-                        pending.reset();
-                        pending.write(bytes, flush, bytes.length - flush);
-                    }
-                    AdbPacket.write(out, AdbPacket.A_OKAY, localId, remoteId, null);
-                } else if (packet.command == AdbPacket.A_CLSE) {
-                    if (remoteId == 0) remoteId = packet.arg0;
-                    AdbPacket.write(out, AdbPacket.A_CLSE, localId, remoteId, null);
-                    return finishStream(
-                            output, maxBytes, written, pending.toByteArray(), markerBytes);
-                } else {
-                    throw new IOException("Unexpected ADB shell packet");
-                }
+                AdbPacket response = stream.accept(AdbPacket.read(in));
+                if (response != null) AdbPacket.write(out, response.command, response.arg0, response.arg1, response.payload);
             }
+            return new StreamShellResult(stream.exitCode(), stream.bytesWritten());
         }
 
-        private static StreamShellResult finishStream(
-                OutputStream output,
-                long maxBytes,
-                long written,
-                byte[] tail,
-                byte[] markerBytes) throws IOException {
-            int markerIndex = lastIndexOf(tail, markerBytes);
-            int dataLength = markerIndex >= 0 ? markerIndex : tail.length;
-            if (written > maxBytes - dataLength) throw new TooLargeException();
-            if (dataLength > 0) writeOutput(output, tail, 0, dataLength);
-            written += dataLength;
-            int exitCode = -1;
-            if (markerIndex >= 0) {
-                int start = markerIndex + markerBytes.length;
-                int end = start;
-                while (end < tail.length && tail[end] >= '0' && tail[end] <= '9') end++;
-                try {
-                    exitCode = Integer.parseInt(new String(
-                            tail, start, end - start, StandardCharsets.US_ASCII));
-                } catch (NumberFormatException ignored) {
-                    exitCode = -1;
-                }
-            }
-            return new StreamShellResult(exitCode, written);
+        void detachOperation() {
+            if (cancellation != null) cancellation.clearActiveConnection(socket);
+            cancellation = null;
         }
 
-        private static int lastIndexOf(byte[] value, byte[] needle) {
-            outer: for (int i = value.length - needle.length; i >= 0; i--) {
-                for (int j = 0; j < needle.length; j++) {
-                    if (value[i + j] != needle[j]) continue outer;
-                }
-                return i;
-            }
-            return -1;
-        }
-
-        void close() {
+        IOException close() {
             clearPending(socket);
-            if (cancellation != null) cancellation.clearActiveSocket(socket);
-            LocalAdbClient.close(socket);
-            if (background != null) background.close();
+            detachOperation();
+            IOException failure = null;
+            try { socket.close(); } catch (IOException error) { failure = error; }
+            finally { if (background != null) background.close(); }
+            return failure;
         }
 
         boolean authorizationPreempted() {
@@ -1021,19 +1105,6 @@ final class LocalAdbClient {
             this.exitCode = exitCode;
         }
 
-        static ShellResult parse(String raw, String marker) {
-            int index = raw.lastIndexOf(marker);
-            if (index < 0) return new ShellResult(raw.trim(), -1);
-            int start = index + marker.length();
-            int end = start;
-            while (end < raw.length() && Character.isDigit(raw.charAt(end))) end++;
-            try {
-                return new ShellResult(raw.substring(0, index).trim(),
-                        Integer.parseInt(raw.substring(start, end)));
-            } catch (NumberFormatException error) {
-                return new ShellResult(raw.substring(0, index).trim(), -1);
-            }
-        }
     }
 
     private static final class StreamShellResult {
@@ -1058,12 +1129,13 @@ final class LocalAdbClient {
 
     static final class OperationCancelledException extends IOException {
         OperationCancelledException() { super("operation_cancelled"); }
+        OperationCancelledException(Throwable cause) { super("operation_cancelled", cause); }
     }
 
     interface OperationCancellation {
         boolean isCancellationRequested();
-        void registerActiveSocket(Socket socket);
-        void clearActiveSocket(Socket socket);
+        void registerActiveConnection(Closeable socket);
+        void clearActiveConnection(Closeable socket);
     }
 
     static KeyPair loadOrCreateKeys(Context context) throws Exception {
@@ -1210,11 +1282,24 @@ final class LocalAdbClient {
 
     private static void recordAccessSuccess(Context context, String fingerprint) {
         synchronized (ACCESS_STATE_LOCK) {
-            // CNXN is fresh proof even when this connection started before a failed probe.
+            // CNXN or a complete command is fresh proof, including on a retained transport.
             long proofGeneration = ++nextAccessOperationGeneration;
             ACCESS_CACHE.markSuccess(fingerprint);
             persistAccessStateLocked(context,
                     new AccessState(AccessState.Status.OK, fingerprint), proofGeneration, true);
+        }
+    }
+
+    private static void recordCommandSuccess(Context context, String fingerprint) {
+        synchronized (ACCESS_STATE_LOCK) {
+            long proofGeneration = ++nextAccessOperationGeneration;
+            ACCESS_CACHE.markSuccess(fingerprint);
+            AccessState proven = new AccessState(AccessState.Status.OK, fingerprint);
+            if (proven.equals(currentAccessState)) {
+                latestAccessUpdateGeneration = proofGeneration;
+                return;
+            }
+            persistAccessStateLocked(context, proven, proofGeneration, true);
         }
     }
 
@@ -1232,7 +1317,18 @@ final class LocalAdbClient {
             long operationGeneration, boolean authorized) {
         if (operationGeneration < latestAccessUpdateGeneration) return;
         latestAccessUpdateGeneration = operationGeneration;
-        SharedPreferences.Editor editor = prefs(context).edit();
+        SharedPreferences preferences = prefs(context);
+        AccessState persisted = decodeAccessState(preferences.getString(ACCESS_STATUS_KEY, ""),
+                preferences.getString(ACCESS_STATUS_FINGERPRINT_KEY, ""));
+        boolean unchanged = persisted.equals(state)
+                && (!authorized || state.fingerprint.equals(preferences.getString(AUTHORIZED_KEY, "")));
+        // Handshake/error notifications retain their old semantics; mere command reuse does not
+        // re-run permission provisioning. recordCommandSuccess handles that case in memory.
+        accessStateVersion++;
+        currentAccessState = state;
+        // Successful reuse refreshes the in-memory proof, not the preference XML on every command.
+        if (unchanged) return;
+        SharedPreferences.Editor editor = preferences.edit();
         if (state.status == AccessState.Status.UNKNOWN) {
             editor.remove(ACCESS_STATUS_KEY).remove(ACCESS_STATUS_FINGERPRINT_KEY);
         } else {
@@ -1241,8 +1337,6 @@ final class LocalAdbClient {
         }
         if (authorized) editor.putString(AUTHORIZED_KEY, state.fingerprint);
         editor.apply();
-        currentAccessState = state;
-        accessStateVersion++;
     }
 
     private static AccessState decodeAccessState(String status, String fingerprint) {
@@ -1332,20 +1426,11 @@ final class LocalAdbClient {
         }
     }
 
-    private static void close(Socket socket) {
+    private static void close(Closeable socket) {
         if (socket == null) return;
         try {
             socket.close();
         } catch (IOException ignored) {
-        }
-    }
-
-    private static void writeOutput(
-            OutputStream output, byte[] bytes, int offset, int length) throws OutputSinkException {
-        try {
-            output.write(bytes, offset, length);
-        } catch (IOException error) {
-            throw new OutputSinkException(error);
         }
     }
 
@@ -1367,6 +1452,9 @@ final class LocalAdbClient {
     static final class AuthorizationSupersededException extends IOException {
         AuthorizationSupersededException() {
             super("ADB authorization superseded");
+        }
+        AuthorizationSupersededException(Throwable cause) {
+            super("ADB authorization superseded", cause);
         }
     }
 

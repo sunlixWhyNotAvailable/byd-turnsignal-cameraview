@@ -165,7 +165,7 @@ final class DiagnosticLogExporter {
     static File export(Context context, Snapshot snapshot,
             CompatibilityBundleExporter.ExportControl control) throws IOException {
         return export(context.getCacheDir(), snapshot, deviceIdentity(),
-                command -> fromAdbResult(LocalAdbClient.executeAuthorizedText(
+                command -> fromAdbResult(LocalAdbClient.executeDedicatedText(
                         context, command, 16L * 1024 * 1024, 5_000, control, (kind, fields) -> {})),
                 (command, output) -> fromAdbResult(
                         LocalAdbClient.executeAuthorizedStreaming(

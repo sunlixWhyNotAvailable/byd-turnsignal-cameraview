@@ -117,7 +117,7 @@ final class CompatibilityBundleExporter {
                 throw canceled;
             }
             return export(context.getCacheDir(), preferences, identity,
-                    (command, limit) -> fromAdbResult(LocalAdbClient.executeAuthorizedText(
+                    (command, limit) -> fromAdbResult(LocalAdbClient.executeDedicatedText(
                             context, command, limit, LocalAdbClient.EXPORT_READ_TIMEOUT_MS,
                             operation, (kind, fields) -> {})),
                     (command, output, limit) -> {
@@ -1173,7 +1173,7 @@ final class CompatibilityBundleExporter {
 
     static final class ExportControl implements LocalAdbClient.OperationCancellation {
         private final AtomicBoolean cancellationRequested = new AtomicBoolean();
-        private final AtomicReference<Socket> activeSocket = new AtomicReference<>();
+        private final AtomicReference<java.io.Closeable> activeSocket = new AtomicReference<>();
         private final ProgressListener progressListener;
         private final java.util.function.BooleanSupplier externalCancellation;
 
@@ -1190,7 +1190,7 @@ final class CompatibilityBundleExporter {
 
         void cancel() {
             cancellationRequested.set(true);
-            Socket socket = activeSocket.getAndSet(null);
+            java.io.Closeable socket = activeSocket.getAndSet(null);
             if (socket != null) {
                 try { socket.close(); } catch (IOException ignored) { }
             }
@@ -1200,7 +1200,7 @@ final class CompatibilityBundleExporter {
             return cancellationRequested.get() || externalCancellation.getAsBoolean();
         }
 
-        @Override public void registerActiveSocket(Socket socket) {
+        @Override public void registerActiveConnection(java.io.Closeable socket) {
             if (socket == null) return;
             activeSocket.set(socket);
             if (cancellationRequested.get() && activeSocket.compareAndSet(socket, null)) {
@@ -1208,7 +1208,7 @@ final class CompatibilityBundleExporter {
             }
         }
 
-        @Override public void clearActiveSocket(Socket socket) {
+        @Override public void clearActiveConnection(java.io.Closeable socket) {
             if (socket != null) activeSocket.compareAndSet(socket, null);
         }
     }

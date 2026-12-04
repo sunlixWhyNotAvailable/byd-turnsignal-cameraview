@@ -135,6 +135,40 @@ public class AdbRecoveryDiagnosticsTest {
         assertTrue(policy.suppressed());
     }
 
+    @Test public void reuseMetricsRequireExtendedLogsAndKeepCorrelationThroughTransportFilter() throws Exception {
+        File file = new File(temporary.newFolder(), "helper-service-adb-transport-test.jsonl");
+        boolean previous = DiagnosticLogPolicy.extended();
+        AsyncServiceLog log = new AsyncServiceLog(() -> file, 0);
+        try {
+            DiagnosticLogPolicy.configure(false);
+            log.appendRaw(record("adb_short_transport_opened", "transport_id", 17).toString());
+            log.appendRaw(record("adb_short_command_metrics", "command_id", 1).toString());
+            CountDownLatch first = new CountDownLatch(1);
+            log.flush(first::countDown);
+            assertTrue(first.await(5, TimeUnit.SECONDS));
+            String ordinary = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+            assertTrue(ordinary.contains("adb_short_transport_opened"));
+            assertFalse(ordinary.contains("adb_short_command_metrics"));
+            DiagnosticLogPolicy.configure(true);
+            JSONObject metric = record("adb_short_command_metrics", AdbRecoveryDiagnostics.transportFields(
+                    "adb_short_command_metrics", new Object[]{"transport_id", 17, "command_id", 2,
+                            "reused", true, "wait_ms", 3, "payload", "must-not-leak"}));
+            log.appendRaw(metric.toString());
+            CountDownLatch second = new CountDownLatch(1);
+            log.flush(second::countDown);
+            assertTrue(second.await(5, TimeUnit.SECONDS));
+            String extended = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+            assertTrue(extended.contains("adb_short_command_metrics"));
+            assertEquals(17, metric.getInt("transport_id"));
+            assertEquals(2, metric.getInt("command_id"));
+            assertTrue(metric.getBoolean("reused"));
+            assertFalse(extended.contains("must-not-leak"));
+        } finally {
+            log.close();
+            DiagnosticLogPolicy.configure(previous);
+        }
+    }
+
     private static IOException missingFile(File directory, String name) throws IOException {
         try { Files.readAllBytes(new File(directory, name).toPath()); }
         catch (IOException actual) { return actual; }

@@ -59,7 +59,7 @@ final class SentryExportEvidence {
                 "(" + command + ") 2>" + quote(errors), output, limit,
                 LocalAdbClient.EXPORT_READ_TIMEOUT_MS, control, (kind, fields) -> {});
         // Legacy ADB merges stderr with binary stdout. Retain it separately, then remove our own file.
-        LocalAdbClient.Result diagnostic = LocalAdbClient.executeAuthorizedText(context,
+        LocalAdbClient.Result diagnostic = LocalAdbClient.executeDedicatedText(context,
                 "if [ -e " + quote(errors) + " ]; then cat " + quote(errors)
                         + "; rc=$?; rm -f " + quote(errors) + "; exit $rc; fi",
                 64 * 1024, 5_000, null, (kind, fields) -> {});

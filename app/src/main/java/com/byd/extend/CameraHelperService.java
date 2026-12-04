@@ -935,9 +935,11 @@ public final class CameraHelperService extends Service {
 
     /** Export must not start camera/vehicle runtimes just to flush existing app journals. */
     static void flushExistingLogs(Runnable finished) {
-        CameraHelperService current = logShareInstance;
-        if (current == null || current.serviceLog == null) { finished.run(); return; }
-        current.serviceLog.flush(finished);
+        LocalAdbClient.flushTransportLog(() -> {
+            CameraHelperService current = logShareInstance;
+            if (current == null || current.serviceLog == null) { finished.run(); return; }
+            current.serviceLog.flush(finished);
+        });
     }
 
     private void initializeControllers() {
@@ -1087,6 +1089,7 @@ public final class CameraHelperService extends Service {
             com.byd.extend.remote.CameraViewingController.get(this).explicitShutdown(() -> {
                 Runnable finishShutdown = () -> {
                     stopRuntime(true, "explicit_shutdown", action, command.startId);
+                    LocalAdbClient.closeShortTransport(this, "explicit_shutdown");
                     stopServiceFromRuntime(command.startId, "explicit_shutdown", action);
                 };
                 if (!postRuntime(finishShutdown)) {
@@ -1097,9 +1100,9 @@ public final class CameraHelperService extends Service {
         }
         if (ACTION_FLUSH_LOGS.equals(action)) {
             ResultReceiver receiver = command.flushReceiver;
-            Runnable flush = () -> serviceLog.flush(() -> {
+            Runnable flush = () -> LocalAdbClient.flushTransportLog(() -> serviceLog.flush(() -> {
                 if (receiver != null) receiver.send(0, Bundle.EMPTY);
-            });
+            }));
             if (cameraRuntime != null) cameraRuntime.flushDiagnostics(() -> { if (!postRuntime(flush)) flush.run(); });
             else flush.run();
         }
