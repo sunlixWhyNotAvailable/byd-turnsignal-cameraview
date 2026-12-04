@@ -50,7 +50,16 @@ class RecordingWidgetGeometryTest {
             assertTrue(layout.anchorX + settings.size < layout.menuX + layout.menuWidth)
             assertTrue(layout.anchorY > layout.menuY)
             assertTrue(layout.anchorY + settings.size < layout.menuY + layout.menuHeight)
-            assertTrue(layout.rowHeight >= 48f)
+            val rows = (listOf(layout.currentY to layout.currentHeight) +
+                (0..1).map { layout.alternativeY(it) to layout.rowHeight }).sortedBy { it.first }
+            val centers = rows.map { (top, height) -> top + height / 2 }
+            assertEquals("size=$size border=$border x=$x y=$y",
+                centers[1] - centers[0], centers[2] - centers[1], .0001f)
+            assertTrue(layout.rowHeight >= 23f)
+            if (size <= 48) assertTrue(layout.rowHeight >= 48f)
+            rows.zipWithNext().forEach { (first, second) ->
+                assertTrue(first.first + first.second <= second.first + .0001f)
+            }
             assertEquals(110f, layout.labelWidth, .0001f)
             assertTrue(layout.menuWidth < 240f || size == 160)
             assertTrue(layout.labelX >= layout.menuX + layout.contentInset)

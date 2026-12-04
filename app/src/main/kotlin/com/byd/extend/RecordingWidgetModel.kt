@@ -72,8 +72,9 @@ internal data class MotionRecordingWidgetLayout(val anchorX: Float, val anchorY:
     val menuX: Float, val menuY: Float, val menuWidth: Float, val menuHeight: Float,
     val labelsFirst: Boolean, val upward: Boolean,
     val currentY: Float, val currentHeight: Float, val rowHeight: Float, val contentInset: Float) {
-    fun alternativeY(index: Int) = if (upward) currentY - (2 - index) * rowHeight
-        else currentY + currentHeight + index * rowHeight
+    private val rowStep get() = maxOf(rowHeight, (currentHeight + rowHeight) / 2)
+    fun alternativeY(index: Int) = currentY + currentHeight / 2 - rowHeight / 2 +
+        if (upward) -(2 - index) * rowStep else (index + 1) * rowStep
 }
 
 internal fun motionRecordingAlternatives(current: RecordingWidgetMode) = RecordingWidgetMode.entries.filter { it != current }
@@ -107,11 +108,17 @@ internal fun motionRecordingWidgetLayout(settings: MotionRecordingWidgetSettings
     val currentY = y + (size - currentHeight) / 2
     val below = (height - currentY - currentHeight - verticalInset).coerceAtLeast(0f)
     val above = (currentY - verticalInset).coerceAtLeast(0f)
-    val upward = below < rowHeight * 2 && above > below
+    val rowStep = maxOf(rowHeight, (currentHeight + rowHeight) / 2)
+    val requiredSpace = rowStep * 2 + (rowHeight - currentHeight) / 2
+    val upward = below < requiredSpace && above > below
     val available = if (upward) above else below
-    val actualRowHeight = minOf(rowHeight, available / 2)
-    val firstY = if (upward) currentY - actualRowHeight * 2 else currentY
-    val lastY = if (upward) currentY + currentHeight else currentY + currentHeight + actualRowHeight * 2
+    // Fit equally spaced row centres without moving the anchor or overlapping its row.
+    val actualRowHeight = minOf(rowHeight, (available + currentHeight / 2) / 2.5f,
+        (available - currentHeight / 2) / 1.5f).coerceAtLeast(0f)
+    val actualStep = maxOf(actualRowHeight, (currentHeight + actualRowHeight) / 2)
+    val extent = actualStep * 2 + (actualRowHeight - currentHeight) / 2
+    val firstY = if (upward) currentY - extent else currentY
+    val lastY = if (upward) currentY + currentHeight else currentY + currentHeight + extent
     val panelY = (firstY - verticalInset).coerceAtLeast(0f)
     val panelBottom = (lastY + verticalInset).coerceAtMost(height)
     val gap = 8f
