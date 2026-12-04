@@ -16,21 +16,40 @@ class RecordingWidgetGeometryTest {
         assertNull(settings.color(RecordingWidgetMode.Off))
         assertEquals(settings.alwaysColor, settings.color(RecordingWidgetMode.Always))
         assertEquals(settings.onceColor, settings.color(RecordingWidgetMode.Once))
-        assertEquals(0, MotionRecordingWidgetSettings.read(mapOf("record_widget_x" to .6f)).borderWidth)
+        assertEquals(3, MotionRecordingWidgetSettings.read(mapOf("record_widget_x" to .6f)).borderWidth)
+    }
+
+    @Test fun ownerAppearanceDefaultsDoNotReplaceSavedValuesOrInitialPosition() {
+        val defaults = MotionRecordingWidgetSettings.read(emptyMap<String, Any>())
+        assertEquals(32, defaults.size)
+        assertEquals(40, defaults.transparency)
+        assertEquals(3, defaults.borderWidth)
+        assertEquals(0xFFFFFFFF.toInt(), defaults.borderColor)
+        assertEquals(.025f, defaults.x, .00001f)
+        assertEquals(.12f, defaults.y, .00001f)
+        val saved = MotionRecordingWidgetSettings(size = 76, transparency = 7, borderWidth = 0,
+            borderColor = 0xFF010203.toInt(), x = .4f, y = .7f)
+        assertEquals(saved, MotionRecordingWidgetSettings.read(saved.encode()))
     }
 
     @Test fun expansionKeepsCircleInPlaceAndMenuInsideEveryEdge() {
-        for (size in listOf(24, 48, 160)) for (border in listOf(0, 16))
+        for (size in listOf(24, 32, 48, 160)) for (border in listOf(0, 3, 16))
         for (x in listOf(0f, .5f, 1f)) for (y in listOf(0f, .5f, 1f)) {
             val settings = MotionRecordingWidgetSettings(size = size, borderWidth = border, x = x, y = y)
             val layout = motionRecordingWidgetLayout(settings, 960f, 480f, 110f, 23f)
-            assertEquals(x * (960 - settings.size), layout.anchorX, .0001f)
-            assertEquals(y * (480 - settings.size), layout.anchorY, .0001f)
+            if (x == .5f) assertEquals(x * (960 - settings.size), layout.anchorX, .0001f)
+            if (y == .5f) assertEquals(y * (480 - settings.size), layout.anchorY, .0001f)
             assertTrue(layout.menuX >= 0 && layout.menuX + layout.menuWidth <= 960)
             assertTrue(layout.menuY >= 0 && layout.menuY + layout.menuHeight <= 480)
             assertTrue(layout.currentY <= layout.anchorY)
             assertTrue(layout.currentY + layout.currentHeight >= layout.anchorY + settings.size)
-            assertTrue(layout.currentHeight >= 48f)
+            assertTrue(layout.currentHeight >= settings.size)
+            assertTrue(layout.currentHeight >= 23f)
+            assertEquals(layout.anchorY + settings.size / 2, layout.currentY + layout.currentHeight / 2, .0001f)
+            assertTrue(layout.anchorX > layout.menuX)
+            assertTrue(layout.anchorX + settings.size < layout.menuX + layout.menuWidth)
+            assertTrue(layout.anchorY > layout.menuY)
+            assertTrue(layout.anchorY + settings.size < layout.menuY + layout.menuHeight)
             assertTrue(layout.rowHeight >= 48f)
             assertEquals(110f, layout.labelWidth, .0001f)
             assertTrue(layout.menuWidth < 240f || size == 160)
@@ -53,6 +72,21 @@ class RecordingWidgetGeometryTest {
             }
             assertEquals(layout.menuX, previous.left, .0001f)
             assertEquals(layout.menuX + layout.menuWidth, previous.right, .0001f)
+        }
+    }
+
+    @Test fun compactOwnerMenuKeepsSmallOuterVerticalMarginsAtEveryCorner() {
+        for (x in listOf(0f, 1f)) for (y in listOf(0f, 1f)) {
+            val settings = MotionRecordingWidgetSettings(x = x, y = y)
+            val layout = motionRecordingWidgetLayout(settings, 1280f, 604f, 100f, 20f)
+            assertTrue(layout.menuHeight < 150f)
+            val first = minOf(layout.currentY, layout.alternativeY(0))
+            val last = maxOf(layout.currentY + layout.currentHeight,
+                layout.alternativeY(1) + layout.rowHeight)
+            assertTrue(first - layout.menuY in 3f..6f)
+            assertTrue(layout.menuY + layout.menuHeight - last in 3f..6f)
+            assertTrue(layout.anchorX - layout.menuX >= 11f)
+            assertTrue(layout.menuX + layout.menuWidth - layout.anchorX - settings.size >= 11f)
         }
     }
 

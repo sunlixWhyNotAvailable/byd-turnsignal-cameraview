@@ -16,13 +16,13 @@ internal enum class RecordingWidgetMode(val stored: Int, val title: Int) {
 internal data class MotionRecordingWidgetSettings(
     val enabled: Boolean = false,
     val hidden: Boolean = false,
-    val size: Int = 48,
-    val transparency: Int = 0,
+    val size: Int = 32,
+    val transparency: Int = 40,
     val background: Int = 0xFF253548.toInt(),
     val alwaysColor: Int = 0xFFED4141.toInt(),
     val onceColor: Int = 0xFFF2B544.toInt(),
-    val borderWidth: Int = 0,
-    val borderColor: Int = 0xFF40536A.toInt(),
+    val borderWidth: Int = 3,
+    val borderColor: Int = 0xFFFFFFFF.toInt(),
     val x: Float = .025f,
     val y: Float = .12f,
 ) {
@@ -95,21 +95,25 @@ internal fun motionRecordingWidgetLayout(settings: MotionRecordingWidgetSettings
     width: Float, height: Float, textWidth: Float = 0f, textHeight: Float = 0f): MotionRecordingWidgetLayout {
     val safe = settings.normalized()
     val size = minOf(safe.size.toFloat(), width, height).coerceAtLeast(1f)
-    val x = safe.x * (width - size).coerceAtLeast(0f)
-    val y = safe.y * (height - size).coerceAtLeast(0f)
+    val border = minOf(safe.borderWidth.toFloat(), size * .375f)
+    val inset = minOf(8f + border, (width - size).coerceAtLeast(0f) / 2)
+    val currentHeight = maxOf(size, textHeight + 8f).coerceAtMost(height)
+    val verticalInset = minOf(2f + border, (height - currentHeight).coerceAtLeast(0f) / 2)
+    val verticalMargin = verticalInset + (currentHeight - size) / 2
+    val x = (safe.x * (width - size)).coerceIn(inset, width - size - inset)
+    val y = (safe.y * (height - size)).coerceIn(verticalMargin, height - size - verticalMargin)
     val labelsFirst = x + size / 2 > width / 2
-    val inset = 8f + minOf(safe.borderWidth.toFloat(), size * .375f)
-    val rowHeight = maxOf(48f, textHeight + 16f)
-    val currentHeight = maxOf(size, rowHeight).coerceAtMost(height)
-    val currentY = (y + (size - currentHeight) / 2).coerceIn(0f, (height - currentHeight).coerceAtLeast(0f))
-    val below = (height - currentY - currentHeight).coerceAtLeast(0f)
-    val upward = below < rowHeight * 2 + inset && currentY > below
-    val available = if (upward) currentY else below
-    val actualRowHeight = minOf(rowHeight, (available - minOf(inset, available / 3)) / 2).coerceAtLeast(0f)
+    val rowHeight = maxOf(48f, textHeight + 8f)
+    val currentY = y + (size - currentHeight) / 2
+    val below = (height - currentY - currentHeight - verticalInset).coerceAtLeast(0f)
+    val above = (currentY - verticalInset).coerceAtLeast(0f)
+    val upward = below < rowHeight * 2 && above > below
+    val available = if (upward) above else below
+    val actualRowHeight = minOf(rowHeight, available / 2)
     val firstY = if (upward) currentY - actualRowHeight * 2 else currentY
     val lastY = if (upward) currentY + currentHeight else currentY + currentHeight + actualRowHeight * 2
-    val panelY = (firstY - inset).coerceAtLeast(0f)
-    val panelBottom = (lastY + inset).coerceAtMost(height)
+    val panelY = (firstY - verticalInset).coerceAtLeast(0f)
+    val panelBottom = (lastY + verticalInset).coerceAtMost(height)
     val gap = 8f
     val labelStart = if (labelsFirst) (x - gap - textWidth).coerceAtLeast(inset) else x + size + gap
     val labelEnd = if (labelsFirst) x - gap else (labelStart + textWidth).coerceAtMost(width - inset)

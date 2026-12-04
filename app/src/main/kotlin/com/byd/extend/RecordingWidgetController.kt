@@ -134,7 +134,9 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
             setOnClickListener { toggleMenu() }
             setOnLongClickListener { closeMenu(immediate = true); hide(); true }
         }
-        menuContent = RecordingWidgetMenuView(windowContext) { next -> closeMenu(); select(next) }
+        menuContent = RecordingWidgetMenuView(windowContext, closed = {
+            if (menuAttached) { remove(menuContent, "menu_close"); menuAttached = false }
+        }) { next -> closeMenu(); select(next) }
         installTouch()
         displayManager.registerDisplayListener(displayListener, main)
     }
@@ -177,7 +179,7 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
         }
         try {
             bounds()
-            val layout = motionRecordingWidgetLayout(widget, screenWidth, screenHeight)
+            val layout = widgetLayout()
             anchor.bind(widget, mode)
             anchor.contentDescription = strings().getString(R.string.motion_record_widget) + ": " + strings().getString(mode.title)
             anchorParams.width = dp(minOf(widget.size.toFloat(), screenWidth, screenHeight))
@@ -200,6 +202,7 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     cancelGesture()
+                    menuContent.touchStarted()
                     gestureActive = true
                     downX = event.rawX; downY = event.rawY; previousX = downX; previousY = downY
                     main.postDelayed(hold, 1000)
@@ -211,7 +214,10 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
                     }
                     if (dragging && !held) {
                         val density = resources.displayMetrics.density
-                        val widget = widgetSettings
+                        val layout = widgetLayout()
+                        val widget = widgetSettings.copy(
+                            x = if (screenWidth > layout.anchorSize) layout.anchorX / (screenWidth - layout.anchorSize) else 0f,
+                            y = if (screenHeight > layout.anchorSize) layout.anchorY / (screenHeight - layout.anchorSize) else 0f)
                         move(widget.drag((event.rawX - previousX) / density,
                             (event.rawY - previousY) / density, screenWidth - widget.size, screenHeight - widget.size))
                         previousX = event.rawX; previousY = event.rawY
@@ -226,7 +232,7 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
                     }
                     cancelGesture()
                 }
-                MotionEvent.ACTION_CANCEL -> { if (dragging) savePosition(); cancelGesture() }
+                MotionEvent.ACTION_CANCEL -> { if (dragging) savePosition(); cancelGesture(); menuContent.touchFinished() }
             }
             true
         }
@@ -235,6 +241,11 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
     private fun cancelGesture() { main.removeCallbacks(hold); dragging = false; held = false; gestureActive = false }
 
     private fun toggleMenu() { if (menuContent.expanded) closeMenu() else openMenu() }
+
+    private fun widgetLayout(): MotionRecordingWidgetLayout {
+        val titles = RecordingWidgetMode.entries.map { strings().getString(it.title) }
+        return menuContent.measureGeometry(widgetSettings, titles, screenWidth, screenHeight)
+    }
 
     private fun updateMenu() {
         val titles = RecordingWidgetMode.entries.map { strings().getString(it.title) }
@@ -259,9 +270,7 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
     }
 
     private fun closeMenu(immediate: Boolean = false) {
-        menuContent.collapse(immediate) {
-            if (menuAttached) { remove(menuContent, "menu_close"); menuAttached = false }
-        }
+        menuContent.collapse(immediate)
     }
 
     private fun remove(view: View, operation: String) {

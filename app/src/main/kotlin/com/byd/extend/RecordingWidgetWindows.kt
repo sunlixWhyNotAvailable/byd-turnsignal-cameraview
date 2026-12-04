@@ -25,6 +25,14 @@ internal class RecordingWidgetWindows(private val context: CameraRuntimeContext,
         var hostAttached = false
         try {
             host.attach(view, layout.width, layout.height, layout.x + insetX, layout.y + insetY, "BYD Extend recording widget", true, true)
+            if (view is RecordingWidgetMenuView && host is WindowlessOverlayHost) {
+                host.watchOutsideTouches { error ->
+                    failedAttachments[view] = error
+                    events.accept("recording_widget_error", arrayOf("operation", "outside_input",
+                        "error", com.byd.extend.remote.CameraViewingDiagnostics.describe(error)))
+                    view.collapse(true)
+                }
+            }
             hostAttached = true
             host.setVisible(true, layout.alpha)
         } catch (failure: Exception) {

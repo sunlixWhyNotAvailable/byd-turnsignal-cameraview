@@ -13,7 +13,7 @@ final class TurnSignalShellProtocol {
             "com.byd.extend.ITurnSignalShellCallback";
     static final String LOCK_PATH = "/data/local/tmp/bydextend_helper.lock";
     static final String LOG_PATH = "/data/local/tmp/bydextend_helper.log";
-    static final int VERSION = 64;
+    static final int VERSION = 65;
     static final int CAMERA_INIT_TERMINAL = -1001;
     static final int MOTION_BIND_REJECTED = -1002;
     static final int MOTION_BIND_REJECTED_TERMINAL = -1003;

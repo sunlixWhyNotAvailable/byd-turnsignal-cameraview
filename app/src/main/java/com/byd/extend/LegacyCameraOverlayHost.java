@@ -74,6 +74,8 @@ final class LegacyCameraOverlayHost extends CameraOverlayHost {
                             | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                     PixelFormat.TRANSLUCENT);
             acceptsTouches = touchable;
+            if (value instanceof RecordingWidgetMenuView)
+                layout.flags |= WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
             layout.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
             layout.packageName = context.getPackageName();
             layout.gravity = Gravity.TOP | Gravity.LEFT;

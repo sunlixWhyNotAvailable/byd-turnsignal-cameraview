@@ -48,7 +48,7 @@ class RecordingWidgetSettingsUiTest {
                 settle()
                 assertTrue(field.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("80")))
                 settle()
-                assertEquals(48, RecordingWidgetStore.read(settings).size)
+                assertEquals(32, RecordingWidgetStore.read(settings).size)
                 when (step) {
                     0 -> click(strings.resource(R.string.motion_close))
                     1 -> (ShadowDialog.getShownDialogs().last { it.isShowing } as ComponentDialog)
@@ -56,7 +56,7 @@ class RecordingWidgetSettingsUiTest {
                     else -> click(strings.resource(R.string.calls_save))
                 }
                 settle()
-                assertEquals(if (step == 2) 80 else 48, RecordingWidgetStore.read(settings).size)
+                assertEquals(if (step == 2) 80 else 32, RecordingWidgetStore.read(settings).size)
                 assertEquals(.73f, RecordingWidgetStore.read(settings).x, .0001f)
                 assertEquals(.46f, RecordingWidgetStore.read(settings).y, .0001f)
                 assertTrue(RecordingWidgetStore.read(settings).hidden)

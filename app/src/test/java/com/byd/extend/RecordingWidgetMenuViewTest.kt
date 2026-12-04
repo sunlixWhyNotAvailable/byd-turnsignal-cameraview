@@ -31,6 +31,114 @@ import org.robolectric.shadows.ShadowChoreographer
 @Config(sdk = [33], application = Application::class, qualifiers = "w960dp-h600dp-land-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class RecordingWidgetMenuViewTest {
+    @Test fun inactivityClosesAfterFiveSecondsAndOnlyInteractionResetsTheDeadline() {
+        ShadowChoreographer.setPaused(true)
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        var closes = 0
+        val menu = RecordingWidgetMenuView(activity, closed = { closes++ }) {}
+        val settings = MotionRecordingWidgetSettings()
+        val titles = RecordingWidgetMode.entries.map { activity.getString(it.title) }
+        try {
+            activity.setContentView(menu)
+            val layout = menu.bind(settings, RecordingWidgetMode.Once, titles, 960f, 480f)
+            measure(menu, layout.menuWidth.roundToInt(), layout.menuHeight.roundToInt())
+            menu.expand(); idle(4_900)
+            repeat(3) { menu.bind(settings, RecordingWidgetMode.Once, titles, 960f, 480f); menu.expand() }
+            assertTrue(menu.expanded)
+            idle(99); assertTrue(menu.expanded)
+            idle(1); assertFalse(menu.expanded)
+            idle(250); assertEquals("progress=${menu.progress}", 1, closes)
+            assertEquals(0f, menu.progress, .0001f)
+
+            menu.expand(); idle(4_900)
+            val x = layout.menuWidth / 2
+            val y = 2f
+            val time = SystemClock.uptimeMillis()
+            val down = MotionEvent.obtain(time, time, MotionEvent.ACTION_DOWN, x, y, 0)
+            try { menu.dispatchTouchEvent(down) } finally { down.recycle() }
+            idle(300); assertTrue(menu.expanded)
+            val up = MotionEvent.obtain(time, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y, 0)
+            try { menu.dispatchTouchEvent(up) } finally { up.recycle() }
+            idle(4_999); assertTrue(menu.expanded)
+            idle(1); assertFalse(menu.expanded)
+            idle(250); assertEquals("progress=${menu.progress}", 2, closes)
+
+            menu.expand(); idle(100)
+            menu.collapse(true) { closes++ }
+            idle(6_000); assertEquals(3, closes)
+            menu.expand(); idle(100)
+            activity.setContentView(FrameLayout(activity))
+            idle(6_000); assertEquals(3, closes)
+        } finally { controller.pause().stop().destroy(); ShadowChoreographer.setPaused(false) }
+    }
+
+    @Test fun ownerAppearanceRendersWithoutTouchingTheFrameAtAllFourCorners() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        try {
+            for (right in listOf(false, true)) for (bottom in listOf(false, true)) {
+                val settings = MotionRecordingWidgetSettings(x = if (right) 1f else 0f,
+                    y = if (bottom) 1f else 0f)
+                val menu = RecordingWidgetMenuView(activity) {}
+                val titles = RecordingWidgetMode.entries.map { activity.getString(it.title) }
+                val layout = menu.bind(settings, RecordingWidgetMode.Once, titles, 960f, 480f)
+                val same = menu.bind(settings, RecordingWidgetMode.Once, titles, 960f, 480f)
+                assertEquals(layout.anchorX, same.anchorX, .0001f)
+                assertEquals(layout.anchorY, same.anchorY, .0001f)
+                val stage = FrameLayout(activity)
+                activity.setContentView(stage)
+                stage.addView(menu, FrameLayout.LayoutParams(layout.menuWidth.roundToInt(), layout.menuHeight.roundToInt()))
+                val anchor = RecordingModeCircle(activity).apply { bind(settings, RecordingWidgetMode.Once) }
+                val x = (layout.anchorX - layout.menuX).roundToInt()
+                val y = (layout.anchorY - layout.menuY).roundToInt()
+                stage.addView(anchor, FrameLayout.LayoutParams(32, 32).apply { leftMargin = x; topMargin = y })
+                menu.expand(); idle(240)
+                measure(stage, layout.menuWidth.roundToInt(), layout.menuHeight.roundToInt())
+                val bitmap = Bitmap.createBitmap(stage.width, stage.height, Bitmap.Config.ARGB_8888)
+                stage.draw(Canvas(bitmap))
+                assertEquals(Color.WHITE, bitmap.getPixel(x + 16, y + 1))
+                assertEquals(settings.onceColor, bitmap.getPixel(x + 16, y + 16))
+                assertTrue(x > 3 && y > 3 && x + 32 < stage.width - 3 && y + 32 < stage.height - 3)
+                for (i in 0 until menu.childCount) {
+                    val text = (menu.getChildAt(i) as FrameLayout).getChildAt(0) as TextView
+                    assertEquals(0, text.layout.getEllipsisCount(0))
+                    assertTrue(text.height >= text.paint.fontMetricsInt.bottom - text.paint.fontMetricsInt.top)
+                }
+                val output = File("build/reports/recording-widget/owner-${if (right) "right" else "left"}-${if (bottom) "bottom" else "top"}.png")
+                output.parentFile!!.mkdirs()
+                output.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                bitmap.recycle(); menu.collapse(true) {}
+            }
+        } finally { controller.pause().stop().destroy() }
+    }
+
+    @Test fun outsideTapClosesWithoutSelectingModeOrConsumingTheOriginalGesture() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        var selected: RecordingWidgetMode? = null
+        var closes = 0
+        val menu = RecordingWidgetMenuView(activity, closed = { closes++ }) { selected = it }
+        try {
+            activity.setContentView(menu)
+            val layout = menu.bind(MotionRecordingWidgetSettings(), RecordingWidgetMode.Once,
+                RecordingWidgetMode.entries.map { activity.getString(it.title) }, 960f, 480f)
+            measure(menu, layout.menuWidth.roundToInt(), layout.menuHeight.roundToInt())
+            menu.expand(); idle(250)
+            val time = SystemClock.uptimeMillis()
+            val event = MotionEvent.obtain(time, time, MotionEvent.ACTION_OUTSIDE, 0f, 0f, 0)
+            try { assertFalse(menu.dispatchTouchEvent(event)) } finally { event.recycle() }
+            assertFalse(menu.expanded); idle(250)
+            assertNull(selected); assertEquals(1, closes)
+            menu.expand(); idle(250)
+            // A transparent rounded corner belongs to neither mode's tap target.
+            val corner = MotionEvent.obtain(time, time, MotionEvent.ACTION_DOWN, 0f, 0f, 0)
+            try { assertFalse(menu.dispatchTouchEvent(corner)) } finally { corner.recycle() }
+            assertFalse(menu.expanded); idle(250)
+            assertNull(selected); assertEquals(2, closes)
+        } finally { controller.pause().stop().destroy() }
+    }
+
     @Test fun localizedTextFitsAndTappingCurrentOrAlternativeReturnsItsActualMode() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         val activity = controller.get()

@@ -178,6 +178,11 @@ final class WindowlessOverlayHost extends CameraOverlayHost {
         height = nextHeight;
     }
 
+    void watchOutsideTouches(java.util.function.Consumer<Exception> failure) throws Exception {
+        requireAttached();
+        RecordingWidgetOutsideInput.install(context, host, attachedView, display.getDisplayId(), failure);
+    }
+
     void setPosition(int x, int y) throws Exception {
         requireAttached();
         try (SurfaceControl.Transaction transaction = new SurfaceControl.Transaction()) {

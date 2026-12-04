@@ -11,8 +11,11 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.os.Handler
+import android.os.Looper
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
@@ -23,10 +26,15 @@ import kotlin.math.roundToInt
 
 /** The expanded content is measured once and retained beneath the stationary anchor window. */
 internal class RecordingWidgetMenuView(context: Context,
+    private val closed: () -> Unit = {},
     private val select: (RecordingWidgetMode) -> Unit) : FrameLayout(context) {
     private data class Content(val settings: MotionRecordingWidgetSettings, val mode: RecordingWidgetMode,
-        val titles: List<String>, val layout: MotionRecordingWidgetLayout, val scaledDensity: Float)
+        val titles: List<String>, val layout: MotionRecordingWidgetLayout, val scaledDensity: Float,
+        val screenWidth: Float, val screenHeight: Float)
+    private data class TextMeasurement(val titles: List<String>, val density: Float, val scaledDensity: Float,
+        val width: Float, val height: Float)
     private var content: Content? = null
+    private var measuredText: TextMeasurement? = null
     private val textMeasure = TextView(context).apply {
         textSize = 16f
         layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
@@ -35,6 +43,8 @@ internal class RecordingWidgetMenuView(context: Context,
     private val outline = Path()
     private val anchorHole = Path()
     private var animation: ValueAnimator? = null
+    private val timer = Handler(Looper.getMainLooper())
+    private val autoCollapse = Runnable { if (expanded) collapse(false) }
     var progress = 0f
         private set
     var expanded = false
@@ -45,24 +55,40 @@ internal class RecordingWidgetMenuView(context: Context,
 
     init { setWillNotDraw(false); isSoundEffectsEnabled = false; isHapticFeedbackEnabled = false }
 
+    fun measureGeometry(settings: MotionRecordingWidgetSettings, titles: List<String>,
+        screenWidth: Float, screenHeight: Float): MotionRecordingWidgetLayout {
+        var measured = measuredText
+        if (measured == null || measured.titles != titles || measured.density != density ||
+            measured.scaledDensity != resources.displayMetrics.scaledDensity) {
+            textMeasure.textSize = 16f
+            textMeasure.setSingleLine(true)
+            var measuredWidth = 0
+            var measuredHeight = 0
+            // Fallback fonts can make the regular label wider than its bold counterpart.
+            for (style in listOf(Typeface.NORMAL, Typeface.BOLD)) for (title in titles) {
+                textMeasure.setTypeface(Typeface.DEFAULT, style)
+                textMeasure.text = title
+                textMeasure.measure(MeasureSpec.UNSPECIFIED, MeasureSpec.UNSPECIFIED)
+                measuredWidth = maxOf(measuredWidth, textMeasure.measuredWidth)
+                measuredHeight = maxOf(measuredHeight, textMeasure.measuredHeight)
+            }
+            measured = TextMeasurement(titles.toList(), density, resources.displayMetrics.scaledDensity,
+                ceil(measuredWidth / density), ceil(measuredHeight / density))
+            measuredText = measured
+        }
+        return motionRecordingWidgetLayout(settings, screenWidth, screenHeight, measured.width, measured.height)
+    }
+
     fun bind(settings: MotionRecordingWidgetSettings, mode: RecordingWidgetMode, titles: List<String>,
         screenWidth: Float, screenHeight: Float): MotionRecordingWidgetLayout {
-        textMeasure.textSize = 16f
-        textMeasure.setSingleLine(true)
-        var measuredWidth = 0
-        var measuredHeight = 0
-        // Fallback fonts can make the regular label wider than its bold counterpart.
-        for (style in listOf(Typeface.NORMAL, Typeface.BOLD)) for (title in titles) {
-            textMeasure.setTypeface(Typeface.DEFAULT, style)
-            textMeasure.text = title
-            textMeasure.measure(MeasureSpec.UNSPECIFIED, MeasureSpec.UNSPECIFIED)
-            measuredWidth = maxOf(measuredWidth, textMeasure.measuredWidth)
-            measuredHeight = maxOf(measuredHeight, textMeasure.measuredHeight)
+        content?.let {
+            if (it.settings == settings && it.mode == mode && it.titles == titles &&
+                it.scaledDensity == resources.displayMetrics.scaledDensity &&
+                it.screenWidth == screenWidth && it.screenHeight == screenHeight) return it.layout
         }
-        val textWidth = ceil(measuredWidth / density)
-        val textHeight = ceil(measuredHeight / density)
-        val layout = motionRecordingWidgetLayout(settings, screenWidth, screenHeight, textWidth, textHeight)
-        val next = Content(settings, mode, titles.toList(), layout, resources.displayMetrics.scaledDensity)
+        val layout = measureGeometry(settings, titles, screenWidth, screenHeight)
+        val next = Content(settings, mode, titles.toList(), layout, resources.displayMetrics.scaledDensity,
+            screenWidth, screenHeight)
         if (next == content) return layout
         content = next
         removeAllViews()
@@ -112,14 +138,58 @@ internal class RecordingWidgetMenuView(context: Context,
         expanded = true
         for (i in 0 until childCount) getChildAt(i).isEnabled = true
         animateTo(1f)
+        scheduleCollapse()
     }
 
-    fun collapse(immediate: Boolean, finished: () -> Unit) {
+    fun collapse(immediate: Boolean, finished: () -> Unit = closed) {
+        timer.removeCallbacks(autoCollapse)
         expanded = false
         for (i in 0 until childCount) getChildAt(i).isEnabled = false
         if (immediate) {
             animation?.cancel(); animation = null; updateFlow(0f); finished()
         } else animateTo(0f, finished)
+    }
+
+    private fun scheduleCollapse() {
+        timer.removeCallbacks(autoCollapse)
+        if (expanded) timer.postDelayed(autoCollapse, 5_000)
+    }
+
+    fun outsideTouch() { if (expanded) collapse(false) }
+    fun touchStarted() { timer.removeCallbacks(autoCollapse) }
+    fun touchFinished() { scheduleCollapse() }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+            outsideTouch()
+            return false
+        }
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            if (!containsVisiblePoint(event.x / density, event.y / density)) {
+                outsideTouch()
+                return false
+            }
+            touchStarted()
+        }
+        val handled = super.dispatchTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL)
+            scheduleCollapse()
+        return handled
+    }
+
+    private fun containsVisiblePoint(x: Float, y: Float): Boolean {
+        val layout = geometry ?: return false
+        val shape = motionRecordingFlowBounds(layout, progress)
+        val absoluteX = x + layout.menuX
+        val absoluteY = y + layout.menuY
+        if (absoluteX < shape.left || absoluteX > shape.right || absoluteY < shape.top || absoluteY > shape.bottom)
+            return false
+        val radius = minOf(shape.radius, (shape.right - shape.left) / 2, (shape.bottom - shape.top) / 2)
+        val centerX = absoluteX.coerceIn(shape.left + radius, shape.right - radius)
+        val centerY = absoluteY.coerceIn(shape.top + radius, shape.bottom - radius)
+        val dx = absoluteX - centerX
+        val dy = absoluteY - centerY
+        return dx * dx + dy * dy <= radius * radius
     }
 
     private fun animateTo(target: Float, finished: (() -> Unit)? = null) {
@@ -181,6 +251,7 @@ internal class RecordingWidgetMenuView(context: Context,
     }
 
     override fun onDetachedFromWindow() {
+        timer.removeCallbacks(autoCollapse)
         animation?.cancel(); animation = null; expanded = false; updateFlow(0f)
         super.onDetachedFromWindow()
     }
