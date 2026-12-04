@@ -55,10 +55,7 @@ final class RecordingWidgetOutsideInput implements ViewTreeObserver.OnGlobalLayo
         try {
             SurfaceControl surface = (SurfaceControl) field(viewRoot, "mSurfaceControl");
             if (surface == null || !surface.isValid()) return;
-            Object channel = field(viewRoot, "mInputChannel");
-            if (channel == null) throw new IllegalStateException("Recording menu input channel missing");
-            IBinder token = (IBinder) channel.getClass().getMethod("getToken").invoke(channel);
-            if (token == null) throw new IllegalStateException("Recording menu input token missing");
+            IBinder token = inputToken(viewRoot);
             if (handle == null || !token.equals(channelToken)) {
                 handle = createHandle(field(viewRoot, "mWindow"), token, displayId);
                 channelToken = token;
@@ -73,6 +70,13 @@ final class RecordingWidgetOutsideInput implements ViewTreeObserver.OnGlobalLayo
             view.getViewTreeObserver().removeOnGlobalLayoutListener(this);
             failure.accept(new IllegalStateException("Cannot configure recording menu outside input", error));
         }
+    }
+
+    static IBinder inputToken(Object viewRoot) throws Exception {
+        // Newer ViewRootImpl keeps the channel in its receiver, not in mInputChannel.
+        IBinder token = (IBinder) viewRoot.getClass().getMethod("getInputToken").invoke(viewRoot);
+        if (token == null) throw new IllegalStateException("Recording menu input token missing");
+        return token;
     }
 
     static Object createHandle(Object window, IBinder token, int displayId) throws Exception {

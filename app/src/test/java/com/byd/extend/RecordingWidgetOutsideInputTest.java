@@ -19,6 +19,21 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {30, 31, 32, 33}, application = Application.class)
 public class RecordingWidgetOutsideInputTest {
+    @Test public void frameworkRootWithoutNativeChannelReportsMissingToken() throws Exception {
+        var controller = Robolectric.buildActivity(Activity.class).setup();
+        try {
+            View decor = controller.get().getWindow().getDecorView();
+            var getRoot = View.class.getDeclaredMethod("getViewRootImpl");
+            getRoot.setAccessible(true);
+            Object root = getRoot.invoke(decor);
+            // Robolectric does not attach a native input channel; do not fabricate one.
+            assertNull(root.getClass().getMethod("getInputToken").invoke(root));
+            IllegalStateException error = assertThrows(IllegalStateException.class,
+                    () -> RecordingWidgetOutsideInput.inputToken(root));
+            assertEquals("Recording menu input token missing", error.getMessage());
+        } finally { controller.pause().stop().destroy(); }
+    }
+
     @Test public void handleRetainsRealWindowAndCurrentOwnerWithOutsideAndCroppedInput() throws Exception {
         var controller = Robolectric.buildActivity(Activity.class).setup();
         try {
