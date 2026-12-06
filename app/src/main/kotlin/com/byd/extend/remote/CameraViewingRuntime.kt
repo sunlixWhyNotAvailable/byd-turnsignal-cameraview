@@ -73,6 +73,7 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
     private var shutdownRequested = false
     private var shutdownStopFailed = false
     @Volatile private var latest = "{}"
+    private var snapshotRevision = 0L
     @Volatile private var listener: Consumer<JSONObject>? = null
     private var chargeObservation: AutoCloseable? = null
     private var networkRegistered = false
@@ -230,7 +231,7 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
     }
 
     fun setListener(value: Consumer<JSONObject>?) { listener = value; value?.accept(snapshot()) }
-    fun snapshot(): JSONObject = JSONObject(latest).put("apn3Status", apn3.status())
+    fun snapshot(): JSONObject = JSONObject(latest)
 
     fun request(operation: String, payload: JSONObject): JSONObject = try { owner.submit<JSONObject> {
         check(!closed)
@@ -1186,7 +1187,8 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
             mirrorApplyState == "applied" && sourceMirror == mirrorCabin -> "applied"
             else -> "pending"
         }
-        val snapshot = JSONObject().put("apn3Status", apn3.status()).put("enabled", enabled).put("interiorCameras", interiorCameras)
+        val snapshot = JSONObject().put("snapshotRevision", ++snapshotRevision)
+            .put("apn3Status", apn3.status()).put("enabled", enabled).put("interiorCameras", interiorCameras)
             .put("mirrorCabin", mirrorCabin).put("mirrorApplyState", reportedMirrorState)
             .put("qualityApplyError", viewer?.run?.encoder?.qualityErrorRef?.let { "quality_apply_failed" })
             .put("profiles", entries)

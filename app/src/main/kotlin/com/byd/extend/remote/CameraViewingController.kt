@@ -68,6 +68,7 @@ class CameraViewingController private constructor(private val context: Context) 
     private var qualityApplyError: String? = null
     private val main = Handler(Looper.getMainLooper())
     private var apn3Status = "pending"
+    private var apn3StatusRevision = -1L
     private val mutable = MutableStateFlow(CameraViewingState(readConfig()))
     val state: StateFlow<CameraViewingState> = mutable.asStateFlow()
     private var client: CameraViewingShellClient? = null
@@ -288,6 +289,7 @@ class CameraViewingController private constructor(private val context: Context) 
         }
         try {
             connected.ensureConnected()
+            apn3StatusRevision = -1L
             connected.setListener(observer)
             val profiles = JSONArray()
             for (method in METHODS) {
@@ -344,7 +346,12 @@ class CameraViewingController private constructor(private val context: Context) 
     }
 
     private fun accept(snapshot: JSONObject) {
-        apn3Status = snapshot.optString("apn3Status", "pending")
+        val revision = snapshot.optLong("snapshotRevision", -1L)
+        // Command replies can overtake queued callbacks from the same helper.
+        if (snapshot.has("apn3Status") && revision >= 0 && revision >= apn3StatusRevision) {
+            apn3Status = snapshot.getString("apn3Status")
+            apn3StatusRevision = revision
+        }
         qualityApplyError = snapshot.nullable("qualityApplyError")
         if (snapshot.has("mirrorApplyState")) {
             mirrorApplyError = if (snapshot.optString("mirrorApplyState") == "error")
