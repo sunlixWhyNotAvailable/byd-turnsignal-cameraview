@@ -32,6 +32,8 @@ public final class LogShareRuntime {
     private final Map<String, JSONObject> ui = new HashMap<>();
     private final Set<String> fetching = new HashSet<>();
     private final Set<String> handoffs = new HashSet<>();
+    private final Set<String> saves = new HashSet<>();
+    private final Runnable retryCleanup = () -> jobs.execute(this::cleanupReleased);
     private boolean loading = true;
     private volatile boolean dialogOpen;
     private volatile boolean saveOnly;
@@ -61,7 +63,7 @@ public final class LogShareRuntime {
     }
     public void open(boolean saveOnly) {
         this.saveOnly = saveOnly; dialogOpen = true;
-        jobs.execute(() -> { refresh(true); observeActiveJobs(); }); changed();
+        jobs.execute(() -> { cleanupReleased(); refresh(true); observeActiveJobs(); }); changed();
     }
     public void closeDialog() { dialogOpen = false; changed(); }
     public void observe(Runnable listener) { observers.add(listener); }
@@ -198,6 +200,89 @@ public final class LogShareRuntime {
         try { return archive(id).isFile(); } catch (IOException ignored) { return false; }
     }
 
+    public synchronized boolean canRetrySave(String id) {
+        JSONObject state = states.get(id);
+        try { return state != null && !saves.contains(id)
+                && LogShareFiles.canRetrySave(state, archive(id), System.currentTimeMillis()); }
+        catch (IOException error) { android.util.Log.e("BydExtendLogShare", "Cannot inspect save retry " + id, error); return false; }
+    }
+
+    public void retrySave(String id) {
+        jobs.execute(() -> {
+            try {
+                synchronized (this) {
+                    if (!canRetrySave(id)) return;
+                    File dir = LogShareFiles.directory(root, id);
+                    JSONObject state = LogShareFiles.read(dir).put("phase", "ready");
+                    writeUi(id, "handled", false); writeUi(id, "hidden", false);
+                    writeState(dir, state);
+                }
+                scheduleRetryCleanup();
+            } catch (Exception error) { saveFailed(id, error, false); }
+        });
+    }
+
+    public void savePickerUnavailable(String id, Throwable error) { saveFailed(id, error, true); }
+
+    public void saveFailed(String id, Throwable error, boolean missingPicker) {
+        setUi(id, "local_action", true);
+        jobs.execute(() -> {
+            try {
+                File dir = LogShareFiles.directory(root, id);
+                JSONObject state = LogShareFiles.read(dir);
+                LogShareFiles.retainSaveFailure(state, missingPicker, System.currentTimeMillis());
+                // Release old staging before publishing a new action the user can confirm.
+                try { release(id); } catch (Exception cleanup) { error.addSuppressed(cleanup); }
+                state.put("ended_at", SystemClock.elapsedRealtime())
+                        .put("detail", LogShareFiles.diagnostic(dir, missingPicker ? "save_picker" : "save", error));
+                synchronized (this) { saves.remove(id); writeState(dir, state); }
+            } catch (Exception secondary) {
+                synchronized (this) { saves.remove(id); }
+                error.addSuppressed(secondary); android.util.Log.e("BydExtendLogShare", "Cannot retain archive save " + id, error);
+            } finally {
+                changed(); scheduleRetryCleanup();
+            }
+        });
+    }
+
+    private synchronized JSONObject beginSave(String id) throws Exception {
+        if (saves.contains(id)) return null;
+        File dir = LogShareFiles.directory(root, id);
+        JSONObject state = LogShareFiles.read(dir);
+        LogShareFiles.beginSave(state, archive(id), System.currentTimeMillis());
+        writeUi(id, "local_action", true);
+        writeState(dir, state); saves.add(id);
+        return state;
+    }
+
+    public void saveToDownloads(String id) {
+        final JSONObject state;
+        try {
+            state = beginSave(id);
+            if (state == null) return;
+            ContextCompat.startForegroundService(context, new Intent(context, LogShareService.class));
+        } catch (Exception error) { saveFailed(id, error, false); return; }
+        jobs.execute(() -> {
+            try {
+                File dir = LogShareFiles.directory(root, id);
+                String location = DownloadsArchiveWriter.write(context, archive(id),
+                        new CompatibilityBundleExporter.ExportControl(null, () -> new File(dir, "cancel").exists()),
+                        (kind, target) -> {
+                            if ("legacy_reservation".equals(kind)) state.put("save_output_reserved", target);
+                            else state.put("save_output_kind", kind).put("save_output", target);
+                            writeState(dir, state);
+                        });
+                state.remove("save_output_kind"); state.remove("save_output");
+                state.remove("save_output_reserved");
+                state.put("path", location); writeState(dir, state);
+                finish(id, "saved", null);
+            } catch (Exception error) {
+                if (error instanceof CompatibilityBundleExporter.CancellationException) finish(id, "cancelled", error);
+                else saveFailed(id, error, false);
+            }
+        });
+    }
+
     public void cancel(String id) {
         jobs.execute(() -> {
             Job job = find(id);
@@ -218,9 +303,10 @@ public final class LogShareRuntime {
     public void hide(String id) { setUi(id, "hidden", true); }
     public void handled(String id) { setUi(id, "local_action", true); setUi(id, "handled", true); }
     public void resumeUi(String pendingDocumentId) {
+        cleanupReleased();
         for (Job job : snapshots()) {
-            if (!job.id.equals(pendingDocumentId) && (job.phase.equals("ready") || job.phase.equals("oversized")))
-                setUi(job.id, "handled", false);
+            if (job.id.equals(pendingDocumentId) || job.retryExpiresAt > 0) continue;
+            if (job.phase.equals("ready") || job.phase.equals("oversized")) setUi(job.id, "handled", false);
         }
     }
     public void anotherApp(String id) { setUi(id, "share_requested", true); changed(); }
@@ -237,33 +323,43 @@ public final class LogShareRuntime {
                 if (!phase.equals("shared")) archive(id).delete();
                 release(id);
             } catch (Exception e) { failure(id, "finish", e); }
+            finally { synchronized (this) { saves.remove(id); } scheduleRetryCleanup(); }
         });
     }
 
     public void save(String id, Uri destination) {
         if (destination == null) { finish(id, "cancelled", null); return; }
         try {
-            File dir = LogShareFiles.directory(root, id);
-            setUi(id, "local_action", true);
-            JSONObject state = LogShareFiles.read(dir).put("phase", "copying");
-            writeState(dir, state);
+            if (beginSave(id) == null) return;
             ContextCompat.startForegroundService(context, new Intent(context, LogShareService.class));
         }
-        catch (Exception error) { failure(id, "save_service", error); return; }
+        catch (Exception error) {
+            deleteFailedDocument(destination, error); saveFailed(id, error, false); return;
+        }
         jobs.execute(() -> {
+            boolean copied = false;
             try {
                 File dir = LogShareFiles.directory(root, id);
                 try (OutputStream out = context.getContentResolver().openOutputStream(destination, "w")) {
                     ArchiveDocumentWriter.copy(archive(id), out,
                             new CompatibilityBundleExporter.ExportControl(null, () -> new File(dir, "cancel").exists()));
                 }
-                finish(id, "saved", null);
+                copied = true;
+                JSONObject state = LogShareFiles.read(dir).put("path", destination.toString());
+                writeState(dir, state); finish(id, "saved", null);
             } catch (Exception error) {
-                try { android.provider.DocumentsContract.deleteDocument(context.getContentResolver(), destination); }
-                catch (Exception secondary) { error.addSuppressed(secondary); }
-                finish(id, error instanceof CompatibilityBundleExporter.CancellationException ? "cancelled" : "failed", error);
+                if (!copied) deleteFailedDocument(destination, error);
+                if (error instanceof CompatibilityBundleExporter.CancellationException) finish(id, "cancelled", error);
+                else saveFailed(id, error, false);
             }
         });
+    }
+
+    private void deleteFailedDocument(Uri destination, Throwable error) {
+        try {
+            if (!android.provider.DocumentsContract.deleteDocument(context.getContentResolver(), destination))
+                throw new IOException("Document provider did not remove the unfinished ZIP: " + destination);
+        } catch (Exception secondary) { error.addSuppressed(secondary); }
     }
 
     private void release(String id) throws Exception {
@@ -327,14 +423,23 @@ public final class LogShareRuntime {
                 JSONObject extra = flags.isFile() ? new JSONObject(new String(Files.readAllBytes(flags.toPath()), StandardCharsets.UTF_8)) : new JSONObject();
                 if ((!appBootCount().isEmpty() && !appBootCount().equals(state.optString("app_boot")))
                         || SystemClock.elapsedRealtime() < state.optLong("started_at")) state.remove("upload_at");
+                if (state.optString("phase").equals("ready") && LogShareFiles.holdsSaveRetry(state)) {
+                    state.put("phase", "save_failed"); LogShareFiles.write(dir, state);
+                }
                 if (LogShareFiles.active(state.optString("phase"))
                         && (!extra.optBoolean("remote") || extra.optBoolean("local_action"))) {
-                    state.put("phase", state.optString("phase").equals("uploading") ? "unconfirmed" : "failed")
+                    if ("save".equals(state.optString("destination")) && extra.optBoolean("local_action")
+                            && archiveFile(dir, state).isFile()) {
+                        IOException interrupted = new IOException("Archive save interrupted; no automatic retry");
+                        cleanupPendingSave(dir, state, interrupted);
+                        LogShareFiles.retainSaveFailure(state, false, System.currentTimeMillis());
+                        state.put("detail", LogShareFiles.diagnostic(dir, "save_interrupted", interrupted));
+                    } else state.put("phase", state.optString("phase").equals("uploading") ? "unconfirmed" : "failed")
                             .put("detail", "Application worker interrupted; no automatic resend");
                     LogShareFiles.write(dir, state);
                 }
                 synchronized (this) { states.put(dir.getName(), state); ui.put(dir.getName(), extra); }
-                if (!LogShareFiles.needsArchive(state.optString("phase"))
+                if (!LogShareFiles.holdsSaveRetry(state) && !LogShareFiles.needsArchive(state.optString("phase"))
                         && System.currentTimeMillis() - state.optLong("shared_at", state.optLong("created_at")) >= LogShareFiles.RETENTION_MS) {
                     File archive = archive(dir.getName()); if (archive.isFile()) archive.delete();
                     LogShareFiles.cleanupArchive(dir);
@@ -342,6 +447,7 @@ public final class LogShareRuntime {
             } catch (Exception error) { LogShareFiles.diagnostic(dir, "restore", error); }
         }
         synchronized (this) { loading = false; }
+        cleanupReleased();
         refresh(true);
         observeActiveJobs();
     }
@@ -355,21 +461,58 @@ public final class LogShareRuntime {
 
     private void cleanupReleased() {
         for (Job job : snapshots()) {
-            if (LogShareFiles.needsArchive(job.phase)) continue;
             try {
-                File dir = LogShareFiles.directory(root, job.id);
-                JSONObject state = LogShareFiles.read(dir);
-                if (System.currentTimeMillis() - state.optLong("shared_at", job.createdAt) < LogShareFiles.RETENTION_MS) continue;
-                File archive = archive(job.id);
-                if (archive.isFile() && !archive.delete()) throw new IOException("Cannot remove expired shared archive");
-                LogShareFiles.cleanupArchive(dir);
+                synchronized (this) {
+                    File dir = LogShareFiles.directory(root, job.id);
+                    JSONObject state = LogShareFiles.read(dir);
+                    if (saves.contains(job.id) || LogShareFiles.active(state.optString("phase"))) continue;
+                    if (LogShareFiles.holdsSaveRetry(state)) {
+                        if (System.currentTimeMillis() < state.optLong("save_retry_expires_at")) continue;
+                        cleanupPendingSave(dir, state, null);
+                        try { LogShareFiles.expireSaveRetry(dir, state, archiveFile(dir, state), System.currentTimeMillis()); }
+                        finally { states.put(job.id, state); changed(); }
+                        continue;
+                    }
+                    if (LogShareFiles.needsArchive(state.optString("phase"))) continue;
+                    if (System.currentTimeMillis() - state.optLong("shared_at", job.createdAt) < LogShareFiles.RETENTION_MS) continue;
+                    File archive = archive(job.id);
+                    if (archive.isFile() && !archive.delete()) throw new IOException("Cannot remove expired shared archive");
+                    LogShareFiles.cleanupArchive(dir);
+                }
             } catch (Exception error) { android.util.Log.e("BydExtendLogShare", "Archive retirement " + job.id, error); }
         }
+        scheduleRetryCleanup();
+    }
+
+    private static File archiveFile(File directory, JSONObject state) {
+        return new File(directory, DiagnosticLogExporter.archiveName(state.optLong("created_at")));
+    }
+
+    private void cleanupPendingSave(File dir, JSONObject state, Throwable primary) {
+        try {
+            DownloadsArchiveWriter.cleanupPending(context, "legacy_reservation", state.optString("save_output_reserved"));
+            state.remove("save_output_reserved");
+            DownloadsArchiveWriter.cleanupPending(context, state.optString("save_output_kind"), state.optString("save_output"));
+            state.remove("save_output_kind"); state.remove("save_output");
+        } catch (Exception cleanup) {
+            if (primary != null) primary.addSuppressed(cleanup);
+            else LogShareFiles.diagnostic(dir, "save_output_cleanup", cleanup);
+        }
+    }
+
+    private synchronized void scheduleRetryCleanup() {
+        main.removeCallbacks(retryCleanup);
+        long next = Long.MAX_VALUE;
+        for (JSONObject state : states.values()) {
+            if (LogShareFiles.holdsSaveRetry(state) && !saves.contains(state.optString("id")))
+                next = Math.min(next, state.optLong("save_retry_expires_at"));
+        }
+        if (next != Long.MAX_VALUE) main.postDelayed(retryCleanup, Math.max(1, next - System.currentTimeMillis()));
     }
 
     public static final class Job {
         public final String id, title, comment, phase, detail, eventId, destination, path;
-        public final long createdAt, startedAt, endedAt, bytes, total;
+        public final long createdAt, startedAt, endedAt, bytes, total, retryExpiresAt;
         public final boolean active, preparing, hidden, handled, remote, systemLogs, shareRequested;
         Job(JSONObject state, JSONObject ui) {
             if (ui == null) ui = new JSONObject();
@@ -378,6 +521,7 @@ public final class LogShareRuntime {
             destination = state.optString("destination"); path = state.optString("path");
             createdAt = state.optLong("created_at"); startedAt = state.optLong("started_at"); endedAt = state.optLong("ended_at");
             bytes = state.optLong("bytes"); total = state.optLong("total", -1);
+            retryExpiresAt = state.optLong("save_retry_expires_at");
             active = LogShareFiles.active(phase); preparing = LogShareFiles.preparing(phase);
             hidden = ui.optBoolean("hidden"); handled = ui.optBoolean("handled"); remote = ui.optBoolean("remote");
             systemLogs = state.optBoolean("system_logs"); shareRequested = ui.optBoolean("share_requested");

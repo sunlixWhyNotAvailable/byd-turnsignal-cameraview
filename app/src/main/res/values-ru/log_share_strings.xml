@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="log_share_save_as">Сохранить как…</string>
+    <string name="log_share_download_prompt">Системное окно сохранения недоступно. Сохранить архив в папку Download?</string>
+    <string name="log_share_download">Сохранить в Download</string>
+    <string name="log_share_retry_save">Повторить сохранение</string>
+    <string name="log_share_save_failed">Не удалось сохранить архив</string>
+    <string name="log_share_save_expired">Срок хранения архива для повторной попытки истёк. Создайте новый экспорт.</string>
     <string name="log_share_title">Поделиться диагностическими журналами</string>
     <string name="log_share_selection">Все сохранённые журналы</string>
     <string name="log_share_archive_hint">Сохранённые журналы будут собраны в один ZIP-архив.</string>

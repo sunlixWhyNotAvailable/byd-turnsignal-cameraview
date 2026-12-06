@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="log_share_save_as">Зберегти як…</string>
+    <string name="log_share_download_prompt">Системне вікно збереження недоступне. Зберегти архів у папку Download?</string>
+    <string name="log_share_download">Зберегти в Download</string>
+    <string name="log_share_retry_save">Повторити збереження</string>
+    <string name="log_share_save_failed">Не вдалося зберегти архів</string>
+    <string name="log_share_save_expired">Строк збереження архіву для повторної спроби минув. Створіть новий експорт.</string>
     <string name="log_share_title">Поділитись діагностичними журналами</string>
     <string name="log_share_selection">Усі збережені журнали</string>
     <string name="log_share_archive_hint">Збережені журнали буде зібрано в один ZIP-архів.</string>

@@ -4,6 +4,7 @@ import org.json.JSONObject;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.UUID;
 
 /** Each manual operation owns its files until its consumer releases them. */
@@ -36,7 +37,8 @@ final class LogShareFiles {
             out.write(state.toString().getBytes(StandardCharsets.UTF_8));
             out.getFD().sync();
         }
-        if (!part.renameTo(new File(dir, "state.json"))) throw new IOException("Cannot commit log operation state");
+        Files.move(part.toPath(), new File(dir, "state.json").toPath(),
+                StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
     }
 
     static boolean preparing(String phase) {
@@ -45,6 +47,47 @@ final class LogShareFiles {
     static boolean active(String phase) { return preparing(phase) || phase.equals("uploading"); }
     static boolean needsArchive(String phase) {
         return active(phase) || phase.equals("oversized") || phase.equals("ready");
+    }
+
+    static boolean holdsSaveRetry(JSONObject state) {
+        String phase = state.optString("phase");
+        return state.optLong("save_retry_expires_at") > 0
+                && (phase.equals("save_failed") || phase.equals("save_fallback") || phase.equals("ready"));
+    }
+
+    static boolean canRetrySave(JSONObject state, File archive, long now) {
+        return "save".equals(state.optString("destination")) && holdsSaveRetry(state)
+                && now < state.optLong("save_retry_expires_at") && archive.isFile();
+    }
+
+    static void retainSaveFailure(JSONObject state, boolean missingPicker, long now) throws IOException {
+        try {
+            if (state.optLong("save_retry_expires_at") == 0)
+                state.put("save_retry_expires_at", Math.addExact(now, RETENTION_MS));
+            state.put("phase", missingPicker ? "save_fallback" : "save_failed");
+        } catch (org.json.JSONException error) { throw new IOException("Cannot retain save retry", error); }
+    }
+
+    static void beginSave(JSONObject state, File archive, long now) throws IOException {
+        if (!"save".equals(state.optString("destination")) || !archive.isFile())
+            throw new IOException("Prepared save archive is unavailable");
+        if (state.optLong("save_retry_expires_at") > 0 && now >= state.optLong("save_retry_expires_at"))
+            throw new IOException("Prepared save archive retry has expired");
+        String phase = state.optString("phase");
+        if (!phase.equals("ready") && !phase.equals("save_failed") && !phase.equals("save_fallback"))
+            throw new IOException("Save is not awaiting a user action: " + phase);
+        try { state.put("phase", "copying").put("path", "").put("detail", ""); }
+        catch (org.json.JSONException error) { throw new IOException("Cannot begin archive save", error); }
+    }
+
+    static boolean expireSaveRetry(File dir, JSONObject state, File archive, long now) throws IOException {
+        if (!holdsSaveRetry(state) || now < state.optLong("save_retry_expires_at")) return false;
+        try { state.put("phase", "save_expired"); }
+        catch (org.json.JSONException error) { throw new IOException("Cannot expire save retry", error); }
+        write(dir, state);
+        if (archive.exists() && !archive.delete()) throw new IOException("Cannot remove expired save archive");
+        cleanupArchive(dir);
+        return true;
     }
 
     static synchronized void cancelPreparation(File dir) throws IOException {

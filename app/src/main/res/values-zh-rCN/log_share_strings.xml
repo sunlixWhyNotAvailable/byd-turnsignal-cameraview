@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="log_share_save_as">另存为…</string>
+    <string name="log_share_download_prompt">系统保存对话框不可用。是否将压缩包保存到 Download 文件夹？</string>
+    <string name="log_share_download">保存到 Download</string>
+    <string name="log_share_retry_save">重试保存</string>
+    <string name="log_share_save_failed">无法保存压缩包</string>
+    <string name="log_share_save_expired">压缩包的重试保留期限已过。请重新导出。</string>
     <string name="log_share_title">分享诊断日志</string>
     <string name="log_share_selection">所有已保存的日志</string>
     <string name="log_share_archive_hint">已保存的日志将打包为一个 ZIP 文件。</string>

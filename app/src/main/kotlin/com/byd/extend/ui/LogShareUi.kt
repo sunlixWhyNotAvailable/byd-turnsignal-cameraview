@@ -2,6 +2,10 @@ package com.byd.extend.ui
 
 import android.content.ClipData
 import android.content.Intent
+import android.content.ActivityNotFoundException
+import android.content.pm.PackageManager
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -34,6 +38,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.content.FileProvider
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.findViewTreeLifecycleOwner
@@ -66,21 +71,30 @@ internal fun LogShareUi(colors: UiPalette, strings: UiStrings) {
     var comment by rememberSaveable { mutableStateOf("") }
     var detailsId by rememberSaveable { mutableStateOf<String?>(null) }
     var saveId by rememberSaveable { mutableStateOf<String?>(null) }
+    var downloadPermissionId by rememberSaveable { mutableStateOf<String?>(null) }
     var sessionReady by remember { mutableStateOf(false) }
     val loaded = remember(revision) { runtime.isLoaded }
-    LaunchedEffect(runtime, loaded) {
-        if (loaded) {
+    LaunchedEffect(runtime, loaded, resumed) {
+        if (loaded && resumed) {
             withContext(Dispatchers.IO) { runtime.resumeUi(saveId) }
             sessionReady = true
         }
     }
-    val modalVisible = open || detailsId != null || jobs.any { it.phase == "oversized" && !it.shareRequested }
+    val fallback = jobs.firstOrNull { it.phase == "save_fallback" && !it.hidden && it.id != downloadPermissionId }
+    val modalVisible = open || detailsId != null || fallback != null || jobs.any { it.phase == "oversized" && !it.shareRequested }
     DisposableEffect(modalVisible) {
         runtime.setModalVisible(modalVisible)
         onDispose { runtime.setModalVisible(false) }
     }
     val document = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         saveId?.let { runtime.save(it, uri) }; saveId = null
+    }
+    val downloadPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        downloadPermissionId?.let { id ->
+            if (granted) runtime.saveToDownloads(id)
+            else runtime.saveFailed(id, SecurityException("WRITE_EXTERNAL_STORAGE denied for Download save"), false)
+        }
+        downloadPermissionId = null
     }
     LaunchedEffect(jobs.any { it.active } || runtime.cooldownSeconds() > 0) {
         while (runtime.snapshots().any { it.active } || runtime.cooldownSeconds() > 0) {
@@ -90,8 +104,8 @@ internal fun LogShareUi(colors: UiPalette, strings: UiStrings) {
     val cooldown = now.let { runtime.cooldownSeconds() }
     val ready = jobs.firstOrNull { sessionReady && it.id != saveId && !it.handled && runtime.archiveReady(it.id) &&
         (it.phase == "ready" || (it.phase == "oversized" && it.shareRequested)) }
-    LaunchedEffect(ready?.id, resumed) {
-        if (ready != null && resumed) {
+    LaunchedEffect(ready?.id, resumed, fallback?.id) {
+        if (ready != null && resumed && fallback == null) {
             try {
                 val archive = runtime.archive(ready.id)
                 runtime.handled(ready.id)
@@ -105,7 +119,13 @@ internal fun LogShareUi(colors: UiPalette, strings: UiStrings) {
                     context.startActivity(Intent.createChooser(intent, strings.resource(R.string.log_share_title)))
                     runtime.finish(ready.id, "shared", null)
                 }
-            } catch (error: Exception) { runtime.finish(ready.id, "failed", error) }
+            } catch (error: Exception) {
+                if (ready.destination == "save") {
+                    saveId = null
+                    if (error is ActivityNotFoundException) runtime.savePickerUnavailable(ready.id, error)
+                    else runtime.saveFailed(ready.id, error, false)
+                } else runtime.finish(ready.id, "failed", error)
+            }
         }
     }
     fun titleFallback() = strings.resource(R.string.log_share_title) + " — " +
@@ -126,18 +146,44 @@ internal fun LogShareUi(colors: UiPalette, strings: UiStrings) {
                     Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (job.active) CircularProgressIndicator(Modifier.size(26.dp), color = colors.accent)
                         Column(Modifier.weight(1f)) {
-                            Text(strings.resource(phaseLabel(job.phase)), color = if (job.phase == "success") colors.green else colors.text,
+                            Text(strings.resource(phaseLabel(job.phase, job.destination)), color = if (job.phase == "success") colors.green else colors.text,
                                 fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(summary(job), color = colors.muted, fontSize = 12.sp, maxLines = 2)
+                            Text(if (job.phase == "saved" && job.path.isNotEmpty()) job.path else summary(job),
+                                color = colors.muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                        if (job.phase == "save_failed" && runtime.canRetrySave(job.id))
+                            ActionButton(strings.resource(R.string.log_share_retry_save), colors, Modifier.weight(1f)) { runtime.retrySave(job.id) }
                         ActionButton(strings.resource(R.string.log_share_details), colors, Modifier.width(105.dp)) { detailsId = job.id }
                         if (job.preparing) ActionButton(strings.resource(R.string.log_share_stop), colors, Modifier.width(105.dp)) { runtime.cancel(job.id) }
                         else if (job.phase != "oversized") ActionButton(strings.resource(R.string.update_dialog_close), colors, Modifier.width(105.dp)) { runtime.hide(job.id) }
                     }
                 }
             } }
+        }
+    }
+    if (fallback != null && resumed && !open && detailsId == null && jobs.none { it.phase == "oversized" && !it.shareRequested }) {
+        val job = fallback
+        ShareModal(560.dp, colors, { runtime.finish(job.id, "cancelled", null) }) {
+            Heading(strings.resource(R.string.log_share_save_as), colors)
+            Text(strings.resource(R.string.log_share_download_prompt), color = colors.text, fontSize = 16.sp)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                ActionButton(strings.resource(R.string.log_share_download), colors, Modifier.weight(1f), primary = true,
+                    enabled = runtime.canRetrySave(job.id)) {
+                    if (Build.VERSION.SDK_INT <= 28 && ContextCompat.checkSelfPermission(context,
+                            Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                        downloadPermissionId = job.id
+                        try { downloadPermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE) }
+                        catch (error: Exception) {
+                            runtime.saveFailed(job.id, error, false); downloadPermissionId = null
+                        }
+                    } else runtime.saveToDownloads(job.id)
+                }
+                ActionButton(strings.resource(R.string.runtime_cancel), colors, Modifier.width(140.dp)) {
+                    runtime.finish(job.id, "cancelled", null)
+                }
+            }
         }
     }
     if (open && !commentOpen) ShareModal(if (runtime.isSaveOnly) 560.dp else 880.dp, colors, runtime::closeDialog) {
@@ -195,7 +241,7 @@ internal fun LogShareUi(colors: UiPalette, strings: UiStrings) {
     jobs.firstOrNull { it.id == detailsId }?.let { job ->
         ShareModal(560.dp, colors, { detailsId = null }) {
             Heading(strings.resource(R.string.log_share_title), colors)
-            Text(strings.resource(phaseLabel(job.phase)), color = colors.text, fontSize = 16.sp)
+            Text(strings.resource(phaseLabel(job.phase, job.destination)), color = colors.text, fontSize = 16.sp)
             Text(job.title, color = colors.text, fontSize = 15.sp)
             if (job.comment.isNotEmpty()) Text(job.comment, color = colors.text, fontSize = 15.sp)
             Text(summary(job), color = colors.muted, fontSize = 14.sp)
@@ -211,7 +257,7 @@ internal fun LogShareUi(colors: UiPalette, strings: UiStrings) {
     }
 }
 
-private fun phaseLabel(phase: String) = when (phase) {
+private fun phaseLabel(phase: String, destination: String) = when (phase) {
     "waiting" -> R.string.log_share_waiting
     "copying" -> R.string.log_share_copying
     "archiving" -> R.string.log_share_archiving
@@ -222,8 +268,11 @@ private fun phaseLabel(phase: String) = when (phase) {
     "shared" -> R.string.log_share_shared
     "saved" -> R.string.log_share_saved
     "ready" -> R.string.log_share_ready
+    "save_fallback" -> R.string.log_share_ready
+    "save_failed" -> R.string.log_share_save_failed
+    "save_expired" -> R.string.log_share_save_expired
     "unconfirmed" -> R.string.log_share_unconfirmed
-    else -> R.string.log_share_failed
+    else -> if (destination == "save") R.string.log_share_save_failed else R.string.log_share_failed
 }
 
 @Composable

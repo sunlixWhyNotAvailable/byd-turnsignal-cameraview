@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="log_share_save_as">Save as…</string>
+    <string name="log_share_download_prompt">The system save dialog is unavailable. Save the archive in the Download folder?</string>
+    <string name="log_share_download">Save to Download</string>
+    <string name="log_share_retry_save">Retry saving</string>
+    <string name="log_share_save_failed">Could not save archive</string>
+    <string name="log_share_save_expired">The archive retry period has expired. Create a new export.</string>
     <string name="log_share_title">Share diagnostic logs</string>
     <string name="log_share_selection">All saved logs</string>
     <string name="log_share_archive_hint">The saved logs will be collected into one ZIP archive.</string>

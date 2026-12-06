@@ -175,4 +175,81 @@ public class LogShareArchiveTest {
                     new ByteArrayInputStream(invalid.getBytes(StandardCharsets.US_ASCII))));
         }
     }
+
+    @Test public void downloadCopyPreservesZipAndDoesNotOverwriteAnExistingName() throws Exception {
+        File archive = export(temporary.newFolder("download-source"), DiagnosticLogExporter.snapshot(), null);
+        byte[] original = Files.readAllBytes(archive.toPath());
+        File downloads = temporary.newFolder("downloads");
+        File first = DownloadsArchiveWriter.writeLegacy(downloads, archive, null, (kind, path) -> {
+            assertTrue(new File(path).isFile());
+            if (kind.equals("legacy")) assertTrue(path.endsWith(".zip.part"));
+            else { assertEquals("legacy_reservation", kind); assertEquals(0, new File(path).length()); }
+        });
+        File second = DownloadsArchiveWriter.writeLegacy(downloads, archive, null, (kind, path) -> {});
+        assertEquals(archive.getName(), first.getName());
+        assertNotEquals(first, second);
+        assertTrue(second.getName().endsWith(" (1).zip"));
+        assertArrayEquals(original, Files.readAllBytes(first.toPath()));
+        assertArrayEquals(original, Files.readAllBytes(second.toPath()));
+        assertArrayEquals(original, Files.readAllBytes(archive.toPath()));
+        assertEquals(2, downloads.listFiles().length);
+    }
+
+    @Test public void realSaveErrorRetainsTheZipAndTheFirstRetryDeadlineAcrossReopen() throws Exception {
+        File dir = LogShareFiles.directory(temporary.newFolder("save-retry"), LogShareFiles.newId());
+        File archive = export(dir, DiagnosticLogExporter.snapshot(), null);
+        byte[] original = Files.readAllBytes(archive.toPath());
+        File blocker = temporary.newFile("not-a-directory");
+        assertThrows(IOException.class, () -> DownloadsArchiveWriter.writeLegacy(
+                new File(blocker, "Download"), archive, null, (kind, path) -> {}));
+        JSONObject state = new JSONObject().put("destination", "save").put("created_at", 1);
+        LogShareFiles.retainSaveFailure(state, false, 1_000);
+        LogShareFiles.write(dir, state);
+        JSONObject reopened = LogShareFiles.read(dir);
+        assertTrue(LogShareFiles.canRetrySave(reopened, archive, 1_001));
+        assertEquals(601_000, reopened.getLong("save_retry_expires_at"));
+        LogShareFiles.retainSaveFailure(reopened, false, 2_000);
+        assertEquals(601_000, reopened.getLong("save_retry_expires_at"));
+        LogShareFiles.beginSave(reopened, archive, 2_001);
+        assertFalse(LogShareFiles.expireSaveRetry(dir, reopened, archive, 700_000));
+        File saved = DownloadsArchiveWriter.writeLegacy(temporary.newFolder("retry-download"), archive, null, (kind, path) -> {});
+        assertArrayEquals(original, Files.readAllBytes(saved.toPath()));
+        assertArrayEquals(original, Files.readAllBytes(archive.toPath()));
+    }
+
+    @Test public void expiredSaveRetryRemovesOnlyTheTemporaryArchive() throws Exception {
+        File dir = LogShareFiles.directory(temporary.newFolder("expiry"), LogShareFiles.newId());
+        File archive = export(dir, DiagnosticLogExporter.snapshot(), null);
+        File saved = DownloadsArchiveWriter.writeLegacy(temporary.newFolder("public-download"), archive, null, (kind, path) -> {});
+        byte[] original = Files.readAllBytes(saved.toPath());
+        JSONObject state = new JSONObject().put("destination", "save");
+        LogShareFiles.retainSaveFailure(state, false, 1_000);
+        LogShareFiles.write(dir, state);
+        JSONObject reopened = LogShareFiles.read(dir);
+        assertFalse(LogShareFiles.expireSaveRetry(dir, reopened, archive, 600_999));
+        assertTrue(LogShareFiles.expireSaveRetry(dir, reopened, archive, 601_000));
+        assertEquals("save_expired", LogShareFiles.read(dir).getString("phase"));
+        assertFalse(archive.exists());
+        assertFalse(LogShareFiles.canRetrySave(reopened, archive, 601_000));
+        assertArrayEquals(original, Files.readAllBytes(saved.toPath()));
+    }
+
+    @Test public void failedStreamOpeningRemovesItsPartialDownload() throws Exception {
+        File downloads = temporary.newFolder("incomplete-download");
+        assertThrows(FileNotFoundException.class, () -> DownloadsArchiveWriter.writeLegacy(downloads,
+                new File(temporary.getRoot(), "absent.zip"), null, (kind, path) -> {}));
+        assertEquals(0, downloads.listFiles().length);
+    }
+
+    @Test public void cancellationBeforePublishingRemovesPartialAndReservedName() throws Exception {
+        File archive = export(temporary.newFolder("cancel-download-source"), DiagnosticLogExporter.snapshot(), null);
+        File downloads = temporary.newFolder("cancel-download");
+        CompatibilityBundleExporter.ExportControl control = new CompatibilityBundleExporter.ExportControl();
+        assertThrows(CompatibilityBundleExporter.CancellationException.class, () ->
+                DownloadsArchiveWriter.writeLegacy(downloads, archive, control, (kind, path) -> {
+                    if (kind.equals("legacy_reservation")) control.cancel();
+                }));
+        assertTrue(archive.isFile());
+        assertEquals(0, downloads.listFiles().length);
+    }
 }
