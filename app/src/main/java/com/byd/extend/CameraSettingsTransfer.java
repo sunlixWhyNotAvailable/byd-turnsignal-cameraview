@@ -266,6 +266,13 @@ public final class CameraSettingsTransfer {
                     : RearviewMirrorSettings.activeFront(preferences);
             RearviewMirrorSettings.writeSourceState(editor, integrated, showFront);
         }
+        if (settings.containsKey(MotionConfig.CELLULAR_MODE_PREF)) {
+            int mode = (Integer) settings.get(MotionConfig.CELLULAR_MODE_PREF);
+            if (mode < 0 || mode > 2) throw new IllegalArgumentException("Invalid cellular mode");
+            editor.putBoolean(MotionConfig.CELLULAR_PREF, mode == 1);
+        } else if (settings.containsKey(MotionConfig.CELLULAR_PREF)) {
+            editor.putInt(MotionConfig.CELLULAR_MODE_PREF, Boolean.TRUE.equals(settings.get(MotionConfig.CELLULAR_PREF)) ? 1 : 0);
+        } else editor.putInt(MotionConfig.CELLULAR_MODE_PREF, MotionConfig.cellularMode(preferences));
         if (placements != null) placements.write(editor);
         if (preserveCabinMirror) editor.putBoolean(cabinMirrorKey, cabinMirror);
         if (!editor.commit()) throw new IllegalStateException("camera preset commit failed");
@@ -347,6 +354,13 @@ public final class CameraSettingsTransfer {
             editor.putLong(MotionConfig.CELLULAR_GENERATION_PREF,
                     preferences.getLong(MotionConfig.CELLULAR_GENERATION_PREF, 0) + 1);
         }
+        if (copy.containsKey(MotionConfig.CELLULAR_MODE_PREF)) {
+            int mode = (Integer) copy.get(MotionConfig.CELLULAR_MODE_PREF);
+            if (mode < 0 || mode > 2) throw new IllegalArgumentException("Invalid cellular mode");
+            editor.putBoolean(MotionConfig.CELLULAR_PREF, mode == 1);
+        } else if (copy.containsKey(MotionConfig.CELLULAR_PREF)) {
+            editor.putInt(MotionConfig.CELLULAR_MODE_PREF, Boolean.TRUE.equals(copy.get(MotionConfig.CELLULAR_PREF)) ? 1 : 0);
+        } else editor.putInt(MotionConfig.CELLULAR_MODE_PREF, MotionConfig.cellularMode(preferences));
         if (placements != null) placements.write(editor);
         if (!editor.commit()) throw new IllegalStateException("legacy settings commit failed");
     }
@@ -365,6 +379,7 @@ public final class CameraSettingsTransfer {
             SharedPreferences.Editor editor, SharedPreferences preferences,
             Map<String, Object> imported) {
         for (String key : new String[]{
+                MotionConfig.WARNING_WITH_RECORDING,
                 BlindSpotOverlayController.PREF_REAR_SUPPRESS_WHILE_PANORAMA,
                 BlindSpotOverlayController.PREF_FRONT_SUPPRESS_WHILE_PANORAMA,
                 BlindSpotOverlayController.PREF_REAR_HOLD_AFTER_SHORT_TURN,
@@ -546,6 +561,9 @@ public final class CameraSettingsTransfer {
     private static Map<String, Object> effectiveCameraSettings(
             SharedPreferences p, GeometryResolver geometry) {
         LinkedHashMap<String, Object> out = new LinkedHashMap<>(DistanceWidgetStore.exportValues(p));
+        out.put(MotionConfig.CELLULAR_MODE_PREF, MotionConfig.cellularMode(p));
+        out.put(MotionConfig.CELLULAR_SCREEN_OFF_PREF, p.getBoolean(MotionConfig.CELLULAR_SCREEN_OFF_PREF, true));
+        out.put(MotionConfig.WARNING_WITH_RECORDING, p.getBoolean(MotionConfig.WARNING_WITH_RECORDING, true));
         out.putAll(RecordingWidgetStore.exportValues(p));
         out.put(RemoteCameraView.MIRROR_CABIN_PREFERENCE_KEY,
                 p.getBoolean(RemoteCameraView.MIRROR_CABIN_PREFERENCE_KEY, false));
@@ -1127,6 +1145,7 @@ public final class CameraSettingsTransfer {
         if (isBooleanKey(key)) { if (!(value instanceof Boolean)) throw new IllegalArgumentException("boolean required: " + key); return; }
         if (isIntegerKey(key)) {
             int number = intValue(value, key);
+            if (key.equals(MotionConfig.CELLULAR_MODE_PREF)) requireRange(number, 0, 2, key);
             if (key.equals(ReverseGearSwitching.KEY)) ReverseGearSwitching.validate(number);
             if (key.endsWith("_strength_percent")) requireRange(number, 1, 100, key);
             if ((key.endsWith("_scale") || key.endsWith("_scale_percent"))
@@ -1395,6 +1414,9 @@ public final class CameraSettingsTransfer {
 
     private static Set<String> cameraPresetKeys() {
         LinkedHashSet<String> keys = new LinkedHashSet<>(DistanceWidgetStore.transferKeys());
+        keys.add(MotionConfig.CELLULAR_MODE_PREF);
+        keys.add(MotionConfig.CELLULAR_SCREEN_OFF_PREF);
+        keys.add(MotionConfig.WARNING_WITH_RECORDING);
         keys.addAll(RecordingWidgetStore.transferKeys());
         keys.add(SteeringKeyTraining.KEY);
         keys.add(ReverseGearSwitching.KEY);
@@ -1506,6 +1528,8 @@ public final class CameraSettingsTransfer {
     }
 
     private static boolean isOptionalCameraPresetKey(String key, int version) {
+        if (key.equals(MotionConfig.CELLULAR_MODE_PREF) || key.equals(MotionConfig.CELLULAR_SCREEN_OFF_PREF)
+                || key.equals(MotionConfig.WARNING_WITH_RECORDING)) return true;
         if (RecordingWidgetStore.transferKeys().contains(key)) return true;
         if (SteeringKeyTraining.KEY.equals(key)) return true;
         if (DistanceWidgetStore.transferKeys().contains(key)) return true;
@@ -1682,7 +1706,8 @@ public final class CameraSettingsTransfer {
     }
 
     private static boolean isBooleanKey(String key) {
-        return key.equals(ReverseGearSwitching.LEGACY_KEY)
+        return key.equals(MotionConfig.WARNING_WITH_RECORDING) || key.equals(MotionConfig.CELLULAR_SCREEN_OFF_PREF)
+                || key.equals(ReverseGearSwitching.LEGACY_KEY)
                 || key.endsWith("_enabled") || key.endsWith("_turn_required") || key.endsWith("_bsd_only")
                 || key.endsWith("_mirror") || key.endsWith("_visible") || key.endsWith("_integrated")
                 || key.endsWith("_add_central") || key.endsWith("_correction")
@@ -1866,7 +1891,7 @@ public final class CameraSettingsTransfer {
     }
 
     private static boolean legacyIntegerKey(String key) {
-        return isIntegerKey(key) || key.endsWith("_distance_cm") || key.endsWith("_minutes")
+        return key.equals(MotionConfig.CELLULAR_MODE_PREF) || isIntegerKey(key) || key.endsWith("_distance_cm") || key.endsWith("_minutes")
                 || key.endsWith("_version") || key.startsWith("reverse_camera_z_")
                 || key.endsWith("_position") || key.equals(BlindSpotOverlayController.PREF_SCALE)
                 || key.equals("correction_delay_ms") || key.equals("max_speed_kph");
@@ -1892,6 +1917,7 @@ public final class CameraSettingsTransfer {
         if (DistanceWidgetStore.transferKeys().contains(key)) return true;
         if (key == null || key.isEmpty()) return false;
         if (key.equals(MotionConfig.CELLULAR_GENERATION_PREF)) return false;
+        if (key.equals(MotionConfig.CELLULAR_MODE_PREF)) return true;
         // Removed from the app, but retained in settings files upgraded from older versions.
         if (key.equals("reverse_camera_parking_guidelines")) return false;
         // These flags only record one-time migration/initialization state.

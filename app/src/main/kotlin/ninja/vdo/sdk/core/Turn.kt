@@ -41,7 +41,7 @@ object Turn {
     @JvmStatic
     @JvmOverloads
     fun fetch(url: String = Protocol.DEFAULT_TURN_URL, client: OkHttpClient? = null, timeoutMs: Long = 5000): List<TurnServer> {
-        val http = client ?: OkHttpClient.Builder()
+        val http = client ?: OkHttpClient.Builder().dns(com.byd.extend.Apn3Network.DNS)
             .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .build()

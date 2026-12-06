@@ -1003,12 +1003,28 @@ class VdoNinja @JvmOverloads constructor(
             TurnMode.CUSTOM -> out.addAll(options.turnServers)
             TurnMode.AUTO -> out.addAll(Turn.select(Turn.fetch(options.turnUrl), forceTcp = options.forceTcp))
         }
-        return out.map { s ->
+        if (!com.byd.extend.Apn3Network.usingApn3()) return out.map { s ->
             PeerConnection.IceServer.builder(s.urls).apply {
                 if (s.username != null) setUsername(s.username)
                 if (s.credential != null) setPassword(s.credential)
             }.createIceServer()
         }
+        return out.flatMap { s -> s.urls.map { url ->
+            var hostname: String? = null
+            val urls = if (!com.byd.extend.Apn3Network.usingApn3()) listOf(url) else {
+                    val match = Regex("^(stuns?|turns?):([^:/?]+)(.*)$").matchEntire(url)
+                        ?: throw java.io.IOException("Unsupported APN3 ICE URL")
+                    hostname = match.groupValues[2]
+                    com.byd.extend.Apn3Network.resolve(match.groupValues[2]).map {
+                        match.groupValues[1] + ":" + it.hostAddress + match.groupValues[3]
+                    }
+            }
+            PeerConnection.IceServer.builder(urls).apply {
+                hostname?.let { setHostname(it) }
+                if (s.username != null) setUsername(s.username)
+                if (s.credential != null) setPassword(s.credential)
+            }.createIceServer()
+        } }
     }
 
     private fun createConnection(uuid: String, type: String, sessionId: String? = null): VdoConnection {
@@ -1802,7 +1818,7 @@ class VdoNinja @JvmOverloads constructor(
                     }
                 }, fail), answer)
             }, fail), MediaConstraints())
-        }, fail), RtcSessionDescription(RtcSessionDescription.Type.OFFER, desc.sdp))
+        }, fail), RtcSessionDescription(RtcSessionDescription.Type.OFFER, com.byd.extend.Apn3Network.prepareSdp(desc.sdp)))
     }
 
     private fun handleAnswer(c: VdoConnection, desc: SessionDescription) {
@@ -1815,7 +1831,7 @@ class VdoNinja @JvmOverloads constructor(
             completePublisherAuthentication(c)
         }, { error ->
             failPublisherConnection(c, "set_remote_description", IllegalStateException(error))
-        }), RtcSessionDescription(RtcSessionDescription.Type.ANSWER, desc.sdp))
+        }), RtcSessionDescription(RtcSessionDescription.Type.ANSWER, com.byd.extend.Apn3Network.prepareSdp(desc.sdp)))
     }
 
     private fun handleRemoteCandidates(msg: JSONObject, single: Boolean = false, via: VdoConnection? = null) {
@@ -1839,6 +1855,7 @@ class VdoNinja @JvmOverloads constructor(
     private fun addCandidates(c: VdoConnection, cands: List<IceCandidate>) {
         for (ic in cands) {
             try {
+                com.byd.extend.Apn3Network.prepareCandidate(ic.candidate)
                 val accepted = c.pc.addIceCandidate(
                     org.webrtc.IceCandidate(ic.sdpMid ?: "0", ic.sdpMLineIndex ?: 0, ic.candidate),
                 )

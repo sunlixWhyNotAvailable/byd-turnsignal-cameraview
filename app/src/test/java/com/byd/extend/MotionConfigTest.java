@@ -5,6 +5,21 @@ import org.json.JSONObject;
 import static org.junit.Assert.*;
 
 public class MotionConfigTest {
+    @Test public void warningGateRetainsMasterAndFollowsOnceCompletion() throws Exception {
+        MotionConfig gated = MotionConfig.parse("{\"warning\":true}");
+        assertTrue(gated.warningSelected);
+        assertTrue(gated.warningWithRecording);
+        assertFalse(gated.warningEnabled);
+        assertTrue(MotionConfig.parse(gated.toJson()).warningSelected);
+        MotionConfig independent = MotionConfig.parse("{\"warning\":true,\"warningWithRecording\":false}");
+        assertTrue(independent.warningEnabled);
+        MotionConfig once = MotionConfig.parse("{\"warning\":true,\"recordingMode\":1}");
+        assertTrue(once.warningEnabled);
+        assertTrue(once.completedRecording().warningSelected);
+        assertFalse(once.completedRecording().warningEnabled);
+        assertFalse(MotionConfig.parse("{\"warning\":false,\"recordingMode\":2}").warningEnabled);
+    }
+
     @Test public void closingDetectorRetainsViewingStorageAndSavedIntent() throws Exception {
         MotionConfig desired = MotionConfig.parse("{\"warning\":true,\"enabled\":true,"
                 + "\"remoteViewingEnabled\":true,\"restoreCellular\":true,\"oemCleanup\":true,"

@@ -8,6 +8,7 @@ import "C"
 
 import (
 	"context"
+ "com.byd.extend/camera-tunnel/egress"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -139,6 +140,7 @@ func prepareRuntimeDirectory(path string) (string, error) {
 
 //export camera_tunnel_network_changed
 func camera_tunnel_network_changed() {
+    egress.Reset()
 	networkEventGeneration.Add(1)
 	if networkWorkerRunning.CompareAndSwap(false, true) {
 		go processNetworkChanges()

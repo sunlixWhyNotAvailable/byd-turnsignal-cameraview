@@ -51,6 +51,7 @@ class CameraTunnelProvider(
     private val executor: ExecutorService = providerExecutor(kind)
     private val lifecycleLock = Any()
     private var closeRequested = false
+    private val closeCompletion = java.util.concurrent.CompletableFuture<CameraTunnelResult>()
     private var eventListener: ((CameraTunnelResult) -> Unit)? = null
     private var lastStatusState: String? = null
     private var lastServeState: String? = null
@@ -171,7 +172,14 @@ class CameraTunnelProvider(
 
     override fun close() = close { }
 
+    fun closeAndAwait() {
+        close { }
+        val result = closeCompletion.get(30, java.util.concurrent.TimeUnit.SECONDS)
+        check(!isNativeDiagnosticFailure(result)) { result.errorDetail ?: "native close failed: ${result.errorCode}" }
+    }
+
     fun close(callback: (CameraTunnelResult) -> Unit) {
+        closeCompletion.thenAccept { runCatching { callback(it) } }
         synchronized(lifecycleLock) {
             if (closeRequested) return
             closeRequested = true
@@ -207,7 +215,7 @@ class CameraTunnelProvider(
                         unavailableResult()
                     }
                     logNativeResult("close", result)
-                    runCatching { callback(result) }
+                    closeCompletion.complete(result)
                 }
                 true
             } catch (_: RejectedExecutionException) {
@@ -215,7 +223,7 @@ class CameraTunnelProvider(
             }
         }
         if (!queued) {
-            runCatching { callback(unavailableResult()) }
+            closeCompletion.complete(unavailableResult())
         }
     }
 

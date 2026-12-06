@@ -126,12 +126,13 @@ internal fun FormScope.MotionIntegrationScreen(
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     var library by remember { mutableStateOf(store.read()) }
-    var enabled by rememberSaveable { mutableStateOf(config.warningEnabled) }
+    var enabled by rememberSaveable { mutableStateOf(config.warningSelected) }
     var anyModeEnabled by remember(context) { mutableStateOf(config.anyEnabled()) }
     var detectorAvailable by remember(context) {
         mutableStateOf(com.byd.extend.MotionOemSupport.isAvailable(context))
     }
     var lock by rememberSaveable { mutableIntStateOf(config.lockCondition) }
+    var onlyWithRecording by rememberSaveable { mutableStateOf(config.warningWithRecording) }
     var recordingSensitivity by remember(context) { mutableIntStateOf(config.recordingSensitivity) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(store, lifecycle, context) {
@@ -139,13 +140,14 @@ internal fun FormScope.MotionIntegrationScreen(
         val reloadSettings = {
             detectorAvailable = com.byd.extend.MotionOemSupport.isAvailable(context)
             val latest = MotionConfig.readEffective(context)
-            enabled = latest.warningEnabled
+            enabled = latest.warningSelected
             anyModeEnabled = latest.anyEnabled()
             lock = MotionConfig.normalizeLockMode(latest.lockCondition)
             recordingSensitivity = latest.recordingSensitivity
+            onlyWithRecording = latest.warningWithRecording
         }
         val preferenceListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == "enabled" || key == "lock" || key == CameraChargeSettings.KEY_REMOTE_VIEWING_ENABLED
+            if (key == MotionConfig.WARNING_WITH_RECORDING || key == "enabled" || key == "lock" || key == CameraChargeSettings.KEY_REMOTE_VIEWING_ENABLED
                 || key == MotionConfig.KEY_RECORDING_SENSITIVITY)
                 main.post { reloadSettings() }
         }
@@ -237,8 +239,8 @@ internal fun FormScope.MotionIntegrationScreen(
         Spacer(Modifier.height(12.dp))
     }
     row("camera-tabs") {
-        val tabOrder = listOf(2, 0, 1)
-        Segmented(listOf(R.string.cameras_viewing, R.string.cameras_tablet, R.string.cameras_recording)
+        val tabOrder = listOf(1, 0, 2)
+        Segmented(listOf(R.string.cameras_recording, R.string.cameras_tablet, R.string.cameras_viewing)
             .map { strings.motionText(it) }, tabOrder.indexOf(tab), colors, Modifier.fillMaxWidth()) {
             focus.clearFocus()
             tab = tabOrder[it]
@@ -288,10 +290,10 @@ internal fun FormScope.MotionIntegrationScreen(
             val toggle: (Boolean) -> Unit = {
                         try {
                             MotionRuntime.setModeEnabled(context, CameraModeSettings.MODE_TABLET, it)
-                            enabled = MotionConfig.readEffective(context).warningEnabled
+                            enabled = MotionConfig.readEffective(context).warningSelected
                         } catch (failure: Exception) {
                             android.util.Log.e("MotionIntegration", "tablet_mode_update_failed", failure)
-                            enabled = MotionConfig.readEffective(context).warningEnabled
+                            enabled = MotionConfig.readEffective(context).warningSelected
                             Toast.makeText(context, strings.motionText(R.string.motion_save_error), Toast.LENGTH_LONG).show()
                         }
             }
@@ -304,6 +306,17 @@ internal fun FormScope.MotionIntegrationScreen(
                         .map { strings.motionText(it) }, if (activationMode == 1) 0 else 1, { selected ->
                         lock = if (selected == 0) 1 else 0; store.preferences.edit().putInt("lock", lock).apply()
                         MotionRuntime.settingsChanged(context)
+                    }, colors, enabled = enabled)
+                    SwitchLine(strings.motionText(R.string.motion_only_with_recording), "", onlyWithRecording, {
+                        try {
+                            check(context.getSharedPreferences("settings", Context.MODE_PRIVATE).edit()
+                                .putBoolean(MotionConfig.WARNING_WITH_RECORDING, it).commit())
+                            onlyWithRecording = it
+                            MotionRuntime.settingsChanged(context)
+                        } catch (failure: Exception) {
+                            CameraViewingDiagnostics.failure("tablet_recording_gate_update", "shared", failure)
+                            Toast.makeText(context, strings.motionText(R.string.motion_save_error), Toast.LENGTH_LONG).show()
+                        }
                     }, colors, enabled = enabled)
             }
             Spacer(Modifier.height(12.dp))

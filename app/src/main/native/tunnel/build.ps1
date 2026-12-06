@@ -181,6 +181,7 @@ try {
     & $goPath mod edit "-modfile=$buildModFile" "-replace=tailscale.com=$replacementPath"
     if ($LASTEXITCODE -ne 0) { throw "Could not create the pinned Tailscale source patch modfile." }
 
+    & (Join-Path $PSScriptRoot "patch-egress.ps1") -ModuleCache $modCache -PatchedTailscale $patchedTsnetModule -PatchRoot $patchRoot -ModFile $buildModFile -Go $goPath
     $ndkHost = if ($windowsHost) { "windows-x86_64" } else { "linux-x86_64" }
     $toolchainBin = Join-Path $ndkPath "toolchains/llvm/prebuilt/$ndkHost/bin"
     $abiTargets = @{

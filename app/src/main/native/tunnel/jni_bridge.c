@@ -14,7 +14,7 @@ extern void camera_tunnel_cancel(char *provider, char *instance_id);
 
 static JavaVM *g_vm;
 static jclass g_bridge;
-static jmethodID g_event, g_diagnostic, g_store_failure;
+static jmethodID g_event, g_diagnostic, g_store_failure, g_apn3_route, g_apn3_state;
 static jobject g_secret_store;
 static jmethodID g_get_secret;
 static jmethodID g_put_secret;
@@ -59,6 +59,30 @@ static void report_store_exception(JNIEnv *env, const char *operation) {
     }
     (*env)->DeleteLocalRef(env, failure);
 }
+
+static char *apn3_callback(const char *address) {
+    int attached = 0;
+    JNIEnv *env = get_env(&attached);
+    if (env == NULL || g_bridge == NULL) return strdup("APN3 JNI bridge unavailable");
+    jstring input = address == NULL ? NULL : new_string(env, address);
+    jstring result = address == NULL
+        ? (*env)->CallStaticObjectMethod(env, g_bridge, g_apn3_state)
+        : (*env)->CallStaticObjectMethod(env, g_bridge, g_apn3_route, input);
+    char *copy = NULL;
+    if ((*env)->ExceptionCheck(env)) {
+        report_store_exception(env, "apn3_callback");
+        copy = strdup("APN3 callback failed; original exception retained in ordinary diagnostics");
+    } else if (result != NULL) {
+        const char *text = (*env)->GetStringUTFChars(env, result, NULL);
+        if (text != NULL) { copy = strdup(text); (*env)->ReleaseStringUTFChars(env, result, text); }
+    }
+    if (result != NULL) (*env)->DeleteLocalRef(env, result);
+    if (input != NULL) (*env)->DeleteLocalRef(env, input);
+    release_env(attached);
+    return copy;
+}
+char *camera_apn3_route(const char *address) { return apn3_callback(address); }
+char *camera_apn3_state(void) { return apn3_callback(NULL); }
 
 void camera_tunnel_event(const char *instance, const char *result) {
     int attached = 0;
@@ -283,6 +307,8 @@ Java_com_byd_extend_remote_tunnel_NativeTunnelBridge_nativeInitialize(
     if (g_bridge == NULL) {
         g_bridge = (*env)->NewGlobalRef(env, clazz);
         g_event = (*env)->GetStaticMethodID(env, clazz, "onNativeEvent", "(Ljava/lang/String;Ljava/lang/String;)V");
+    g_apn3_route = (*env)->GetStaticMethodID(env, g_bridge, "apn3Route", "(Ljava/lang/String;)Ljava/lang/String;");
+    g_apn3_state = (*env)->GetStaticMethodID(env, g_bridge, "apn3State", "()Ljava/lang/String;");
         g_diagnostic = (*env)->GetStaticMethodID(env, clazz, "onNativeDiagnostic", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
         g_store_failure = (*env)->GetStaticMethodID(env, clazz, "onStoreFailure", "(Ljava/lang/String;Ljava/lang/Throwable;)V");
         if ((*env)->ExceptionCheck(env)) return JNI_FALSE;

@@ -212,7 +212,7 @@ public final class CameraModeSettings extends ContentProvider {
         Bundle result = new Bundle();
         result.putBoolean("available", true);
         result.putBoolean("motionAvailable", MotionOemSupport.isAvailable(context));
-        result.putBoolean("tabletEnabled", config.warningEnabled);
+        result.putBoolean("tabletEnabled", config.warningSelected);
         result.putBoolean("recordingEnabled", config.recordingEnabled);
         result.putInt(SETTING_RECORDING_MODE, config.recordingMode);
         result.putBoolean(SETTING_MIRROR_CABIN, context.getSharedPreferences("settings", Context.MODE_PRIVATE)

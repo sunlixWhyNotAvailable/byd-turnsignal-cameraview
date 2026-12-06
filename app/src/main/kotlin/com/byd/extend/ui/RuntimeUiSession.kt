@@ -108,7 +108,7 @@ class RuntimeUiSession {
 
     class Session internal constructor(initial: RuntimeUiSelections) {
         private var selected = initial
-        private var motionCameraTab = 0
+        private var motionCameraTab = 1
         private val mainViewports = LinkedHashMap<String, RuntimeViewport>()
         private val sidebarViewports = LinkedHashMap<String, RuntimeViewport>()
 

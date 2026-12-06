@@ -179,4 +179,10 @@
     <string name="cameras_error_timeout">"The provider did not finish connecting within the time limit. Retry or check the network."</string>
     <string name="cameras_viewing_battery_notice">"This feature does not keep cameras running or consume power for them when no viewer is connected.\nViewing consumes power only while connected and stops after disconnection."</string>
     <string name="motion_tablet_warnings">"Tablet warnings"</string>
+    <string name="cameras_cellular_off">"Off"</string>
+    <string name="cameras_cellular_hint">"APN2: restores connectivity by waking the tablet.\nAPN3: routes internet traffic without waking the tablet. Support depends on the vehicle firmware; other apps that reroute traffic may conflict."</string>
+    <string name="cameras_apn3_check_ok">"The APN3 service is available."</string>
+    <string name="cameras_apn3_check_error">"The APN3 service is unavailable."</string>
+    <string name="cameras_apn3_check_pending">"Checking APN3 service availability..."</string>
+    <string name="motion_only_with_recording">Enable only while Video recording is active</string>
 </resources>

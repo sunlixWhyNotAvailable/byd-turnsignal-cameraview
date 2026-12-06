@@ -622,6 +622,7 @@ final class CompatibilityBundleExporter {
         Map<String, Object> all = new java.util.LinkedHashMap<>(preferences.getAll());
         all.putAll(DistanceWidgetStore.exportValues(preferences));
         List<String> keys = new ArrayList<>(all.keySet());
+        if (!keys.contains(MotionConfig.CELLULAR_MODE_PREF)) keys.add(MotionConfig.CELLULAR_MODE_PREF);
         if (!keys.contains(MotionConfig.CELLULAR_PREF)) keys.add(MotionConfig.CELLULAR_PREF);
         if (!keys.contains(MotionConfig.CELLULAR_SCREEN_OFF_PREF)) keys.add(MotionConfig.CELLULAR_SCREEN_OFF_PREF);
         if (!keys.contains(RemoteCameraView.PREFERENCE_KEY)) {
@@ -639,6 +640,7 @@ final class CompatibilityBundleExporter {
             String lower = key == null ? "" : key.toLowerCase(Locale.US);
             if (!isSafePreferenceKey(lower)) continue;
             Object value = all.get(key);
+            if (MotionConfig.CELLULAR_MODE_PREF.equals(key)) value = MotionConfig.cellularMode(preferences);
             if (MotionConfig.CELLULAR_SCREEN_OFF_PREF.equals(key)) {
                 if (value == null) value = true;
                 if (!(value instanceof Boolean))

@@ -179,4 +179,10 @@
     <string name="cameras_error_timeout">"Сервіс не завершив підключення за відведений час. Повторіть або перевірте мережу."</string>
     <string name="cameras_viewing_battery_notice">"Ця функція не тримає камери постійно ввімкненими й не витрачає заряд на їхню роботу без переглядача.\nСпоживання починається при підключенні переглядача й припиняється після його відключення."</string>
     <string name="motion_tablet_warnings">"Попередження на планшеті"</string>
+    <string name="cameras_cellular_off">"Вимкнено"</string>
+    <string name="cameras_cellular_hint">"APN2: відновлення через увімкнення планшета.\nAPN3: перенаправлення інтернет-трафіку без увімкнення планшета. Залежить від прошивки авто; можливі конфлікти з іншими застосунками, що перенаправляють трафік."</string>
+    <string name="cameras_apn3_check_ok">"Служба APN3 доступна."</string>
+    <string name="cameras_apn3_check_error">"Служба APN3 недоступна."</string>
+    <string name="cameras_apn3_check_pending">"Перевірка доступності служби APN3..."</string>
+    <string name="motion_only_with_recording">Включати тільки при активації «Запису відео»</string>
 </resources>

@@ -24,6 +24,8 @@ public final class NativeTunnelBridge {
         CameraViewingDiagnostics.failure("native_store_" + operation, "private_store", failure);
     }
 
+    public static String apn3Route(String address) { return com.byd.extend.Apn3Network.prepareNative(address); }
+    public static String apn3State() { return com.byd.extend.Apn3Network.nativeState(); }
     private NativeTunnelBridge() {}
 
     public static synchronized void loadFromPath(String path) {

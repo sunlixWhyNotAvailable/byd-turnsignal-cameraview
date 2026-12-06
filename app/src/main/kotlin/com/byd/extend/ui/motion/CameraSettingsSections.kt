@@ -334,20 +334,29 @@ internal fun FormScope.CameraViewingScreen(
                 { controller.setCabinMirrored(it) }, colors, enabled = state.config.enabled)
         }
         row("restore-cellular") {
-            SwitchLine(strings.motionText(R.string.cameras_restore_cellular), "", state.config.restoreCellular,
-                { controller.setRestoreCellular(it) }, colors)
-            val status = if (state.config.restoreCellular) state.config.cellularStatus else "disabled"
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(strings.motionText(R.string.cameras_restore_cellular), modifier = Modifier.weight(1f), color = colors.text)
+                Segmented(listOf(strings.motionText(R.string.cameras_cellular_off), "APN2", "APN3"),
+                    state.config.cellularMode, colors, Modifier.weight(1f)) { controller.setCellularMode(it) }
+            }
+            Text(strings.motionText(R.string.cameras_cellular_hint), fontSize = 13.sp, color = colors.muted)
+            val status = if (state.config.cellularMode == 2) state.config.apn3Status
+                else if (state.config.restoreCellular) state.config.cellularStatus else "disabled"
             val text = when (status) {
                 "disabled" -> R.string.ui_gap_017
                 "found" -> R.string.cameras_cellular_found
                 "failed" -> R.string.cameras_cellular_failed
                 else -> R.string.cameras_cellular_pending
             }
-            Text(strings.motionText(text), fontSize = 13.sp,
+            Text(strings.motionText(if (state.config.cellularMode == 2) when (status) {
+                "found" -> R.string.cameras_apn3_check_ok
+                "failed" -> R.string.cameras_apn3_check_error
+                else -> R.string.cameras_apn3_check_pending
+            } else text), fontSize = 13.sp,
                 color = when (status) {
                     "found" -> Color(0xFF65C889)
                     "failed" -> Color(0xFFFF6B6B)
-                    else -> colors.muted
+                    else -> if (state.config.cellularMode == 2) Color(0xFFFFC35A) else colors.muted
                 })
         }
         row("cellular-screen-off") {

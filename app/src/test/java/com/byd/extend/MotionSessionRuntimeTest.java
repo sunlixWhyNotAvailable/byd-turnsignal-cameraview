@@ -35,7 +35,7 @@ public class MotionSessionRuntimeTest {
         MotionSessionRuntime runtime = new MotionSessionRuntime();
         String id = "abcdef0123456789abcdef0123456789";
         runtime.configure(id, MotionConfig.parse(
-                "{\"remoteViewingEnabled\":true,\"warning\":true,\"enabled\":true,\"lock\":1}"));
+                "{\"remoteViewingEnabled\":true,\"warningWithRecording\":false,\"warning\":true,\"enabled\":true,\"lock\":1}"));
         runtime.telemetry("epoch", "power", 0, true, 1_000);
         runtime.telemetry("epoch", "lock", 2, true, 1_000);
         assertEquals(MotionSessionRuntime.Change.ARMED, runtime.advance(3_500));
@@ -52,7 +52,7 @@ public class MotionSessionRuntimeTest {
 
         assertEquals(MotionSessionRuntime.Change.ARMING,
                 runtime.updateInPlaceConfig(MotionConfig.parse(
-                        "{\"remoteViewingEnabled\":true,\"warning\":true,\"lock\":1}"), 4_100));
+                        "{\"remoteViewingEnabled\":true,\"warningWithRecording\":false,\"warning\":true,\"lock\":1}"), 4_100));
         assertEquals(id, runtime.sessionId());
         assertEquals(2_500L, runtime.remainingArmDelayMs(4_100));
         assertEquals(MotionSessionRuntime.Change.ARMED, runtime.advance(6_600));
@@ -247,7 +247,7 @@ public class MotionSessionRuntimeTest {
     @Test public void modeOneRequiresFreshLockAndSourceEpochInvalidatesOldBaseline() throws Exception {
         MotionSessionRuntime runtime = new MotionSessionRuntime();
         runtime.configure("abcdef0123456789abcdef0123456789",
-                MotionConfig.parse("{\"warning\":true,\"lock\":2}"));
+                MotionConfig.parse("{\"warningWithRecording\":false,\"warning\":true,\"lock\":2}"));
         assertEquals(MotionSessionRuntime.Change.NONE,
                 runtime.telemetry("epoch-a", "power", 0, true, 100));
         assertFalse(runtime.armed());
@@ -287,7 +287,7 @@ public class MotionSessionRuntimeTest {
     @Test public void warningRetryStaysBlockedAcrossReconnectUntilVehiclePreconditionChanges() throws Exception {
         MotionSessionRuntime runtime = new MotionSessionRuntime();
         runtime.configure("0123456789abcdef0123456789abcdef",
-                MotionConfig.parse("{\"warning\":true,\"lock\":0}"));
+                MotionConfig.parse("{\"warningWithRecording\":false,\"warning\":true,\"lock\":0}"));
         runtime.telemetry("epoch-a", "power", 0, true, 0);
         runtime.blockWarningRetry();
 

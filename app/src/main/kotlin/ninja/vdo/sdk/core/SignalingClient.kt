@@ -28,7 +28,7 @@ class SignalingClient(
     private val reconnectDelayMs: Long = 1000,
     private val clientId: String? = null,
     private val log: ((String) -> Unit)? = null,
-    private val http: OkHttpClient = OkHttpClient.Builder().pingInterval(25, TimeUnit.SECONDS).build(),
+    private val http: OkHttpClient = OkHttpClient.Builder().dns(com.byd.extend.Apn3Network.DNS).pingInterval(25, TimeUnit.SECONDS).build(),
     val scheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "vdoninja-timer").apply { isDaemon = true }
     },

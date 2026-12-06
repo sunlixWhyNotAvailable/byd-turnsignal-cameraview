@@ -24,7 +24,7 @@ import java.util.concurrent.Executors
 data class CameraViewingConfig(val enabled: Boolean = false, val transport: String = "vdo",
     val tailscalePublic: Boolean = false, val streamId: String = "", val interiorCameras: Int = 0,
     val mirrorCabin: Boolean = false, val restoreCellular: Boolean = false,
-    val cellularStatus: String = "pending", val screenOffAfterCellular: Boolean = true,
+    val cellularMode: Int = 0, val apn3Status: String = "pending", val cellularStatus: String = "pending", val screenOffAfterCellular: Boolean = true,
     val viewingQuality: Int = 0, val initialView: Int = 0)
 data class CameraViewingState(val config: CameraViewingConfig, val phase: String = "idle",
     val viewerUrl: String? = null, val authorizationUrl: String? = null, val error: String? = null,
@@ -43,9 +43,13 @@ class CameraViewingController private constructor(private val context: Context) 
         execute("cellular_status") { refresh() }
     }
     private val displayObserver = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == com.byd.extend.MotionConfig.CELLULAR_PREF || key == com.byd.extend.MotionConfig.CELLULAR_GENERATION_PREF
+        if (key == com.byd.extend.MotionConfig.CELLULAR_MODE_PREF || key == com.byd.extend.MotionConfig.CELLULAR_PREF || key == com.byd.extend.MotionConfig.CELLULAR_GENERATION_PREF
             || key == com.byd.extend.MotionConfig.CELLULAR_SCREEN_OFF_PREF)
-            execute("cellular_setting") { refresh() }
+            execute("cellular_setting") {
+                MotionRuntime.settingsChanged(context)
+                accept(ensureClient().request("configure", presentationPayload().put("enabled", CameraChargeSettings.isRemoteViewingEnabled(context))))
+                refresh()
+            }
         if (key == AppLanguage.KEY || key == "ui_dark_theme" || key == RemoteCameraView.PREFERENCE_KEY
             || key == RemoteCameraView.MIRROR_CABIN_PREFERENCE_KEY
             || key == ViewerQuality.PREFERENCE_KEY || key == RemoteCameraView.INITIAL_VIEW_PREFERENCE_KEY) execute("viewer_presentation") {
@@ -63,6 +67,7 @@ class CameraViewingController private constructor(private val context: Context) 
     private var mirrorApplyError: String? = null
     private var qualityApplyError: String? = null
     private val main = Handler(Looper.getMainLooper())
+    private var apn3Status = "pending"
     private val mutable = MutableStateFlow(CameraViewingState(readConfig()))
     val state: StateFlow<CameraViewingState> = mutable.asStateFlow()
     private var client: CameraViewingShellClient? = null
@@ -82,6 +87,8 @@ class CameraViewingController private constructor(private val context: Context) 
         .put("interiorCameras", interiorCameras()).put("mirrorCabin", cabinMirrored())
         .put("viewingQuality", displaySettings.getInt(ViewerQuality.PREFERENCE_KEY, 0))
         .put("initialView", displaySettings.getInt(RemoteCameraView.INITIAL_VIEW_PREFERENCE_KEY, 0))
+        .put("cellularMode", com.byd.extend.MotionConfig.cellularMode(displaySettings))
+        .put("cellularGeneration", displaySettings.getLong(com.byd.extend.MotionConfig.CELLULAR_GENERATION_PREF, 0))
         .put("extendedLogs", extendedLogsEnabled())
 
     private fun extendedLogsEnabled() = displaySettings.getBoolean(DiagnosticLogPolicy.PREF_ENABLED, false)
@@ -103,14 +110,14 @@ class CameraViewingController private constructor(private val context: Context) 
         refresh()
     }
 
-    fun setRestoreCellular(value: Boolean) = execute("restore_cellular") {
-        val old = displaySettings.getBoolean(com.byd.extend.MotionConfig.CELLULAR_PREF, false)
+    fun setCellularMode(value: Int) = execute("cellular_mode") {
+        require(value in 0..2)
+        val old = com.byd.extend.MotionConfig.cellularMode(displaySettings)
         val generation = displaySettings.getLong(com.byd.extend.MotionConfig.CELLULAR_GENERATION_PREF, 0)
-        if (value && !old) cellularDiagnostics.edit().putString("status", "pending").apply()
-        check(displaySettings.edit().putBoolean(com.byd.extend.MotionConfig.CELLULAR_PREF, value)
+        check(displaySettings.edit().putInt(com.byd.extend.MotionConfig.CELLULAR_MODE_PREF, value)
+            .putBoolean(com.byd.extend.MotionConfig.CELLULAR_PREF, value == 1)
             .putLong(com.byd.extend.MotionConfig.CELLULAR_GENERATION_PREF,
-                if (value && !old) generation + 1 else generation).commit()) { "cellular_setting_commit_failed" }
-        MotionRuntime.settingsChanged(context)
+                if (value != old && value != 0) generation + 1 else generation).commit())
         refresh()
     }
 
@@ -123,7 +130,7 @@ class CameraViewingController private constructor(private val context: Context) 
     }
 
     fun setScreenOffAfterCellular(value: Boolean) = execute("cellular_screen_off") {
-        if (!displaySettings.getBoolean(com.byd.extend.MotionConfig.CELLULAR_PREF, false)) return@execute
+        if (com.byd.extend.MotionConfig.cellularMode(displaySettings) != 1) return@execute
         check(displaySettings.edit().putBoolean(com.byd.extend.MotionConfig.CELLULAR_SCREEN_OFF_PREF, value).commit()) {
             "cellular_screen_off_commit_failed"
         }
@@ -137,7 +144,8 @@ class CameraViewingController private constructor(private val context: Context) 
     private fun publicMode() = preferences.getBoolean("draft_tailscale_public", preferences.getBoolean("tailscale_public", false))
     private fun readConfig() = selected().let { CameraViewingConfig(
         CameraChargeSettings.isRemoteViewingEnabled(context), it, publicMode(), draftName(it), interiorCameras(),
-        cabinMirrored(), displaySettings.getBoolean(com.byd.extend.MotionConfig.CELLULAR_PREF, false),
+        cabinMirrored(), com.byd.extend.MotionConfig.cellularMode(displaySettings) == 1,
+        com.byd.extend.MotionConfig.cellularMode(displaySettings), apn3Status,
         cellularDiagnostics.getString("status", "pending") ?: "pending",
         displaySettings.getBoolean(com.byd.extend.MotionConfig.CELLULAR_SCREEN_OFF_PREF, true),
         displaySettings.getInt(ViewerQuality.PREFERENCE_KEY, 0),
@@ -336,6 +344,7 @@ class CameraViewingController private constructor(private val context: Context) 
     }
 
     private fun accept(snapshot: JSONObject) {
+        apn3Status = snapshot.optString("apn3Status", "pending")
         qualityApplyError = snapshot.nullable("qualityApplyError")
         if (snapshot.has("mirrorApplyState")) {
             mirrorApplyError = if (snapshot.optString("mirrorApplyState") == "error")

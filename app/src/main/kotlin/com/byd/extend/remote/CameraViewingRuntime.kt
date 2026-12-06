@@ -82,6 +82,33 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
     private var networkProperties: android.net.LinkProperties? = null
     @Volatile private var chargeSnapshot = ViewerBatteryStatus(null, 0L)
     private val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    private val egressReconnect = linkedSetOf<String>()
+    private val apn3 = com.byd.extend.Apn3Network(context, directory) { _, changed ->
+        serialized {
+            if (changed) {
+                networkEpoch++
+                profiles.values.forEach { p ->
+                    val resume = p.run != null || p.retryOnNetwork
+                    stop(p, awaitNetworkClose = true)
+                    if (resume && enabled && p.authorized && !p.pendingRevoke) {
+                        p.retryOnNetwork = true
+                        egressReconnect.add(p.method)
+                    }
+                }
+                CameraTunnelProvider.notifyNetworkChanged()
+            }
+            if (!changed && egressReconnect.isNotEmpty()) {
+                val resume = egressReconnect.toList()
+                egressReconnect.clear()
+                resume.mapNotNull { profiles[it] }.forEach { p ->
+                    if (enabled && p.authorized && !p.pendingRevoke)
+                        try { connect(p, false) } catch (failure: Exception) { failed(p, failure) }
+                }
+            }
+            publish()
+        }
+    }
+    private fun apn3Ready() = com.byd.extend.Apn3Network.usingApn3()
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             CameraTunnelProvider.notifyNetworkChanged()
@@ -137,7 +164,7 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
             val skip = when {
                 !enabled -> "disabled"
                 !p.authorized || p.pendingRevoke -> "authorization_or_revoke"
-                !validated -> "network_not_validated"
+                !validated && !apn3Ready() -> "network_not_validated"
                 p.lastNetworkRetry == key -> "already_attempted"
                 else -> null
             }
@@ -203,7 +230,7 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
     }
 
     fun setListener(value: Consumer<JSONObject>?) { listener = value; value?.accept(snapshot()) }
-    fun snapshot(): JSONObject = JSONObject(latest)
+    fun snapshot(): JSONObject = JSONObject(latest).put("apn3Status", apn3.status())
 
     fun request(operation: String, payload: JSONObject): JSONObject = try { owner.submit<JSONObject> {
         check(!closed)
@@ -243,6 +270,7 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
             "cancel" -> profile(payload).let { p ->
                 require(!p.pendingRevoke) { "revocation_pending" }
                 stop(p); p.error = null
+                if (profiles.values.none { it.run != null }) apn3.setViewingEnabled(false)
             }
             "reconfigured" -> {
                 observeCharge()
@@ -322,6 +350,7 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
     }
 
     private fun presentation(payload: JSONObject) {
+        if (payload.has("cellularMode")) apn3.configure(payload.getInt("cellularMode"), payload.optLong("cellularGeneration"))
         val nextInterior = payload.optInt("interiorCameras", interiorCameras)
         RemoteCameraView.validateMask(nextInterior)
         val channelsChanged = nextInterior != interiorCameras
@@ -374,6 +403,7 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
 
     private fun configure(value: Boolean) {
         enabled = value
+        apn3.setViewingEnabled(value)
         for (p in profiles.values) {
             try {
                 if (!enabled) stop(p)
@@ -396,6 +426,7 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
 
     private fun connect(p: Profile, interactive: Boolean) {
         require(enabled) { "viewing_disabled" }
+        apn3.setViewingEnabled(true)
         validate(p.method, p.config)
         stop(p)
         val run = Run(++p.generation).also { p.run = it; it.interactive = interactive }
@@ -1077,7 +1108,7 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
         run.video = false
         failure?.let { throw it }
     }
-    private fun stop(p: Profile) {
+    private fun stop(p: Profile, awaitNetworkClose: Boolean = false) {
         p.retryOnNetwork = false
         val run = p.run
         p.generation++
@@ -1097,7 +1128,10 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
             }
             cleanup { run.publisher?.stopAccess() }
             cleanup { run.server?.close(); run.server = null }
-            cleanup { run.provider?.close(); run.provider = null }
+            cleanup {
+                if (awaitNetworkClose) run.provider?.closeAndAwait() else run.provider?.close()
+                run.provider = null
+            }
             if (active?.run === run || sourceRun === run) cleanup { closeVideo() }
             // Retain ownership on failed detach; admitting another camera owner would hide a leak.
             if (sourceRun !== run) {
@@ -1152,7 +1186,7 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
             mirrorApplyState == "applied" && sourceMirror == mirrorCabin -> "applied"
             else -> "pending"
         }
-        val snapshot = JSONObject().put("enabled", enabled).put("interiorCameras", interiorCameras)
+        val snapshot = JSONObject().put("apn3Status", apn3.status()).put("enabled", enabled).put("interiorCameras", interiorCameras)
             .put("mirrorCabin", mirrorCabin).put("mirrorApplyState", reportedMirrorState)
             .put("qualityApplyError", viewer?.run?.encoder?.qualityErrorRef?.let { "quality_apply_failed" })
             .put("profiles", entries)
@@ -1267,6 +1301,7 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
                 cleanup("close charge observation") { chargeObservation?.close(); chargeObservation = null }
                 cleanup("close archive") { if (archiveDelegate.isInitialized()) archive.close() }
                 cleanup("close mode settings") { modeSettings.close() }
+                cleanup("close APN3 egress") { apn3.close() }
                 cleanup("unregister network callback") {
                     if (networkRegistered) connectivity.unregisterNetworkCallback(networkCallback)
                     networkRegistered = false

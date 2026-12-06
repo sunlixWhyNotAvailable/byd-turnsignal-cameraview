@@ -22,6 +22,24 @@ import java.util.Map;
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest = Config.NONE, sdk = 33)
 public final class RemoteCameraViewSettingsTransferTest {
+    @Test public void cellularModesMigrateAndNewCameraOptionsRoundTrip() throws Exception {
+        settings.edit().putBoolean(MotionConfig.CELLULAR_PREF, true).commit();
+        assertEquals(1, MotionConfig.cellularMode(settings));
+        settings.edit().putInt(MotionConfig.CELLULAR_MODE_PREF, 2)
+                .putBoolean(MotionConfig.WARNING_WITH_RECORDING, false)
+                .putBoolean(MotionConfig.CELLULAR_SCREEN_OFF_PREF, false).commit();
+        String encoded = CameraSettingsTransfer.exportCameraPreset(settings);
+        Map<String, Object> decoded = CameraSettingsTransfer.parseCameraPreset(encoded);
+        settings.edit().clear().commit();
+        CameraSettingsTransfer.applyCameraPreset(settings, decoded);
+        assertEquals(2, MotionConfig.cellularMode(settings));
+        assertFalse(settings.getBoolean(MotionConfig.WARNING_WITH_RECORDING, true));
+        assertFalse(settings.getBoolean(MotionConfig.CELLULAR_SCREEN_OFF_PREF, true));
+        CameraSettingsTransfer.applyLegacySettings(settings, CameraSettingsTransfer.parseLegacySettings("<map/>"));
+        assertEquals(2, MotionConfig.cellularMode(settings));
+        assertFalse(settings.getBoolean(MotionConfig.WARNING_WITH_RECORDING, true));
+    }
+
     @Test public void oldCameraAndLegacyPresetsPreserveBothClusterChoices() throws Exception {
         settings.edit().putBoolean(ClusterFullscreenController.PREF_AUTO_ENABLED, false)
                 .putBoolean(ClusterFullscreenController.PREF_REVERSE_AUTO_SWITCH, true).commit();

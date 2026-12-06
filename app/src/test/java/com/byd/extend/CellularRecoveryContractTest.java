@@ -15,6 +15,26 @@ import static org.junit.Assert.*;
 
 /** Real configuration/files/archive paths and pure ownership decisions; no fake OEM replies. */
 public class CellularRecoveryContractTest {
+    @Test public void apn3CapabilityCacheReusesOnlyMatchingTerminalEvidence() throws Exception {
+        JSONObject saved = new JSONObject().put("identity", "firmware-framework-checker").put("request", 4);
+        assertFalse(Apn3Network.reusable(saved.put("status", "pending"), "firmware-framework-checker", 4));
+        assertTrue(Apn3Network.reusable(saved.put("status", "found"), "firmware-framework-checker", 5));
+        assertFalse(Apn3Network.reusable(saved, "new-firmware", 4));
+        assertTrue(Apn3Network.reusable(saved.put("status", "failed"), "firmware-framework-checker", 4));
+        assertFalse(Apn3Network.reusable(saved, "firmware-framework-checker", 5));
+    }
+
+    @Test public void apn3RouteParserDoesNotClaimForeignOrAmbiguousEntries() throws Exception {
+        assertEquals("absent", Apn3Packets.routeOwnership("", "104.16.124.96", "rmnet_data1"));
+        assertEquals("owned", Apn3Packets.routeOwnership("104.16.124.96 dev rmnet_data1 proto static scope link",
+                "104.16.124.96", "rmnet_data1"));
+        assertEquals("superseded", Apn3Packets.routeOwnership("104.16.124.96 dev wlan0 proto static",
+                "104.16.124.96", "rmnet_data1"));
+        assertThrows(java.io.IOException.class, () -> Apn3Packets.routeOwnership(
+                "104.16.124.96 dev rmnet_data1 proto static\n104.16.124.96 dev wlan0 proto static",
+                "104.16.124.96", "rmnet_data1"));
+    }
+
     @Rule public TemporaryFolder temporary = new TemporaryFolder();
 
     @Test public void apnCheckSeparatesAnInvalidatedChildFromARealStartError() {
@@ -179,14 +199,14 @@ public class CellularRecoveryContractTest {
         runtime.telemetry("epoch", "lock", 2, true, 1_000);
         assertEquals(MotionSessionRuntime.Change.ARMED, runtime.advance(3_500));
         long revision = runtime.recordingRevision();
-        JSONObject update = new JSONObject(initial.toJson()).put("restoreCellular", true).put("cellularGeneration", 1);
+        JSONObject update = new JSONObject(initial.toJson()).put("cellularMode", 1).put("restoreCellular", true).put("cellularGeneration", 1);
         MotionConfig enabled = MotionConfig.parse(update.toString());
         assertTrue(enabled.onlyCellularOrChannelChangesDifferFrom(initial));
         assertEquals(MotionSessionRuntime.Change.NONE, runtime.updateInPlaceConfig(enabled, 4_000));
         assertTrue(runtime.armed());
         assertEquals(id, runtime.sessionId());
         assertEquals(revision, runtime.recordingRevision());
-        update.put("restoreCellular", false);
+        update.put("cellularMode", 0).put("restoreCellular", false);
         assertEquals(MotionSessionRuntime.Change.NONE,
                 runtime.updateInPlaceConfig(MotionConfig.parse(update.toString()), 4_100));
         assertTrue(runtime.armed());
