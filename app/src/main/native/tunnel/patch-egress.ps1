@@ -38,7 +38,7 @@ $netcheck = Join-Path $PatchedTailscale 'net/netcheck/netcheck.go'
 Replace-Required $netcheck '"net"' ('"net"' + "`n`t" + $import)
 Replace-Required $netcheck 'net.DefaultResolver.LookupIPAddr' 'egress.LookupIPAddr'
 Replace-Required $netcheck 'Forward:     net.DefaultResolver,' 'Forward:     egress.Resolver(),'
-foreach ($module in @('github.com/openziti/transport/v2@v2.0.194', 'github.com/openziti/edge-api@v0.26.48')) {
+foreach ($module in @('github.com/openziti/transport/v2@v2.0.194', 'github.com/openziti/edge-api@v0.26.48', 'github.com/openziti/sdk-golang@v1.2.8')) {
     $source = Join-Path $ModuleCache $module
     $destination = Join-Path $PatchRoot ($module.Split('/')[-1].Split('@')[0])
     New-Item -ItemType Directory -Force -Path $destination | Out-Null
@@ -48,10 +48,15 @@ foreach ($module in @('github.com/openziti/transport/v2@v2.0.194', 'github.com/o
         $file = Join-Path $destination 'dialer.go'
         Replace-Required $file '"net"' ('"net"' + "`n`t" + $import)
         Replace-Required $file 'Timeout: timeout,' 'Timeout: timeout, Control: egress.Control, Resolver: egress.Resolver(),'
-    } else {
+    } elseif ($module.Contains('edge-api')) {
         $file = Join-Path $destination 'rest_util/util.go'
         Replace-Required $file '"net/http"' ('"net/http"' + "`n`t" + $import)
         Replace-Required $file 'httpClientTransport := &http.Transport{' 'httpClientTransport := &http.Transport{ DialContext: egress.DialContext,'
+    } else {
+        # Controller authentication uses this SDK factory, not edge-api/rest_util.
+        $file = Join-Path $destination 'edge-apis/component.go'
+        Replace-Required $file '"net/http"' ('"net/http"' + "`n`t" + $import)
+        Replace-Required $file 'httpTransport := &http.Transport{' 'httpTransport := &http.Transport{ DialContext: egress.DialContext,'
     }
     & $Go mod edit "-modfile=$ModFile" "-replace=$($module.Split('@')[0])=$($destination.Replace('\','/'))"
     if ($LASTEXITCODE -ne 0) { throw "Could not prepare APN3 transport module: $module" }

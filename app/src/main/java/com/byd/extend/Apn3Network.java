@@ -28,6 +28,8 @@ public final class Apn3Network implements AutoCloseable {
     private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
     // Cleanup receipts are not evidence that the kernel accepted a route.
     private final Map<String, String> routes = new LinkedHashMap<>();
+    // Route I/O must never hold the configuration/scheduling monitor.
+    private final Object routeLock = new Object();
     private ScheduledFuture<?> timer;
     private long wakeRevision;
     private volatile int mode;
@@ -285,59 +287,127 @@ public final class Apn3Network implements AutoCloseable {
 
     private void ensure(String host) throws Exception { ensure(host, false); }
 
-    private synchronized void ensure(String host, boolean preparing) throws Exception {
-        InetAddress address = InetAddress.getByName(host);
-        if (!(address instanceof Inet4Address) || address.isAnyLocalAddress() || address.isMulticastAddress())
-            throw new IOException("APN3 requires an IPv4 destination: " + host);
-        if (address.isLoopbackAddress()) return;
-        if ((!active && !preparing) || !eligible(false)) throw new IOException("APN3 egress no longer permitted");
-        String selected = commandOptional("ip", "-4", "route", "get", host, "from", source, "uid", "2000");
-        if (selected != null && iface.equals(Apn3Packets.routeDevice(selected))) return;
-        String rules = command("ip", "-4", "rule", "show");
-        if (!java.util.regex.Pattern.compile("(?m)^10:\\s+from all lookup 10\\s*$").matcher(rules).find())
-            throw new IOException("OEM table 10 policy selector unavailable");
-        String before = command("ip", "-4", "route", "show", "table", "10");
-        String ownership = Apn3Packets.routeOwnership(before, host, iface);
-        if (!"absent".equals(ownership)) {
-            if ("owned".equals(ownership) && routes.containsKey(host))
-                throw new IOException("Owned APN3 route is not selected: " + host + " route=" + selected);
-            throw new IOException("Foreign APN3 prefix will not be replaced: " + host);
+    private void ensure(String host, boolean preparing) throws Exception {
+        synchronized (routeLock) {
+            InetAddress address = InetAddress.getByName(host);
+            if (!(address instanceof Inet4Address) || address.isAnyLocalAddress() || address.isMulticastAddress())
+                throw new IOException("APN3 requires an IPv4 destination: " + host);
+            if (address.isLoopbackAddress()) return;
+            if ((!active && !preparing) || !eligible(false)) throw new IOException("APN3 egress no longer permitted");
+            String selected = commandOptional("ip", "-4", "route", "get", host, "from", source, "uid", "2000");
+            if (selected != null && iface.equals(Apn3Packets.routeDevice(selected))) return;
+            String rules = command("ip", "-4", "rule", "show");
+            if (!java.util.regex.Pattern.compile("(?m)^10:\\s+from all lookup 10\\s*$").matcher(rules).find())
+                throw new IOException("OEM table 10 policy selector unavailable");
+            String before = command("ip", "-4", "route", "show", "table", "10");
+            String ownership = Apn3Packets.routeOwnership(before, host, iface);
+            if (!"absent".equals(ownership)) {
+                if ("owned".equals(ownership) && routes.containsKey(host))
+                    throw new IOException("Owned APN3 route is not selected: " + host + " route=" + selected);
+                throw new IOException("Foreign APN3 prefix will not be replaced: " + host);
+            }
+            routes.put(host, iface); persistRoutes();
+            if ((!active && !preparing) || !eligible(false)) throw new IOException("APN3 egress changed before route write");
+            invokeRoute("addPolicyRoute", host, iface);
+            if (!"owned".equals(Apn3Packets.routeOwnership(command("ip", "-4", "route", "show", "table", "10"), host, iface)))
+                throw new IOException("APN3 route creation not confirmed: " + host);
+            String after = command("ip", "-4", "route", "get", host, "from", source, "uid", "2000");
+            if (!iface.equals(Apn3Packets.routeDevice(after))) throw new IOException("APN3 egress mismatch: " + after);
+            event("route_added", "destination=" + host + " iface=" + iface + " uid=" + Process.myUid());
         }
-        routes.put(host, iface); persistRoutes();
-        if ((!active && !preparing) || !eligible(false)) throw new IOException("APN3 egress changed before route write");
-        invokeRoute("addPolicyRoute", host, iface);
-        if (!"owned".equals(Apn3Packets.routeOwnership(command("ip", "-4", "route", "show", "table", "10"), host, iface)))
-            throw new IOException("APN3 route creation not confirmed: " + host);
-        String after = command("ip", "-4", "route", "get", host, "from", source, "uid", "2000");
-        if (!iface.equals(Apn3Packets.routeDevice(after))) throw new IOException("APN3 egress mismatch: " + after);
-        event("route_added", "destination=" + host + " iface=" + iface + " uid=" + Process.myUid());
     }
 
-    private synchronized void revalidateRoutes() throws Exception {
-        if (routes.isEmpty()) return;
-        String table = command("ip", "-4", "route", "show", "table", "10");
-        for (String host : new ArrayList<>(routes.keySet())) {
-            if (!"owned".equals(Apn3Packets.routeOwnership(table, host, routes.get(host)))) ensure(host);
+    private void revalidateRoutes() throws Exception {
+        synchronized (routeLock) {
+            if (routes.isEmpty()) return;
+            String table = command("ip", "-4", "route", "show", "table", "10");
+            for (String host : new ArrayList<>(routes.keySet())) {
+                if (!"owned".equals(Apn3Packets.routeOwnership(table, host, routes.get(host)))) ensure(host);
+            }
         }
     }
     private static void invokeRoute(String method, String host, String device) throws Exception {
-        try { Class.forName("android.os.INetworkManagementService").getMethod(method, String.class,
-                String.class, String.class, int.class).invoke(service(), host + "/32", "0.0.0.0", device, 10); }
-        catch (InvocationTargetException error) { throw new IOException(method + " rejected", error.getCause()); }
+        invokeRoute(Class.forName("android.os.INetworkManagementService").getMethod(method, String.class,
+                String.class, String.class, int.class), service(), host, device);
     }
-    private synchronized void cleanup() throws Exception {
-        Exception first = null;
-        for (String host : new ArrayList<>(routes.keySet())) {
-            String device = routes.get(host);
-            try {
-                String table = command("ip", "-4", "route", "show", "table", "10");
-                if ("owned".equals(Apn3Packets.routeOwnership(table, host, device))) invokeRoute("removePolicyRoute", host, device);
-                if ("owned".equals(Apn3Packets.routeOwnership(command("ip", "-4", "route", "show", "table", "10"), host, device)))
-                    throw new IOException("APN3 route cleanup unconfirmed: " + host);
-                routes.remove(host); persistRoutes(); event("route_removed", "destination=" + host);
-            } catch (Exception error) { if (first == null) first = error; else first.addSuppressed(error); }
+    private static void invokeRoute(Method method, Object manager, String host, String device) throws Exception {
+        try { method.invoke(manager, host + "/32", "0.0.0.0", device, 10); }
+        catch (InvocationTargetException error) {
+            throw new IOException(method.getName() + " rejected destination=" + host + " iface=" + device, error.getCause());
         }
-        if (first != null) throw first;
+    }
+    private static boolean missingRoute(Throwable error) throws ReflectiveOperationException {
+        for (int depth = 0; error != null && depth < 16; depth++, error = error.getCause()) {
+            if ("android.os.ServiceSpecificException".equals(error.getClass().getName()) &&
+                    error.getClass().getField("errorCode").getInt(error) == 3) return true;
+            // BYD can parcel this service exception as IllegalStateException instead of its original type.
+            if (error instanceof IllegalStateException &&
+                    "android.os.ServiceSpecificException: No such process (code 3)".equals(error.getMessage())) return true;
+        }
+        return false;
+    }
+    private void cleanup() throws Exception {
+        synchronized (routeLock) {
+            if (routes.isEmpty()) return;
+            long started = SystemClock.elapsedRealtime();
+            Map<String, String> pending = new LinkedHashMap<>(routes);
+            try {
+                String before = command("ip", "-4", "route", "show", "table", "10");
+                Method remove = null;
+                Object manager = null;
+                Map<String, Exception> failures = new LinkedHashMap<>();
+                for (Map.Entry<String, String> entry : pending.entrySet()) {
+                    String host = entry.getKey(), device = entry.getValue();
+                    try {
+                        if (!"owned".equals(Apn3Packets.routeOwnership(before, host, device))) continue;
+                        if (remove == null) {
+                            manager = service();
+                            remove = Class.forName("android.os.INetworkManagementService").getMethod("removePolicyRoute",
+                                    String.class, String.class, String.class, int.class);
+                        }
+                        invokeRoute(remove, manager, host, device);
+                    } catch (Exception error) { failures.put(host, error); }
+                }
+                final String after;
+                try { after = command("ip", "-4", "route", "show", "table", "10"); }
+                catch (Exception verification) {
+                    if (failures.isEmpty()) throw verification;
+                    Exception primary = failures.values().iterator().next();
+                    for (Exception error : failures.values()) if (error != primary) primary.addSuppressed(error);
+                    primary.addSuppressed(verification);
+                    throw primary;
+                }
+                Exception first = null;
+                for (Map.Entry<String, String> entry : pending.entrySet()) {
+                    String host = entry.getKey();
+                    Exception error = failures.get(host);
+                    try {
+                        if ("owned".equals(Apn3Packets.routeOwnership(after, host, entry.getValue())))
+                            throw new IOException("APN3 route cleanup unconfirmed: " + host);
+                        routes.remove(host);
+                        if (error != null && missingRoute(error)) {
+                            failure("route_remove_already_absent", error);
+                            error = null;
+                        }
+                    } catch (Exception verification) {
+                        if (error == null) error = verification; else error.addSuppressed(verification);
+                    }
+                    if (error != null) { if (first == null) first = error; else first.addSuppressed(error); }
+                }
+                if (!routes.equals(pending)) {
+                    try { persistRoutes(); }
+                    catch (Exception persistence) {
+                        // The old receipt still owns the whole batch; retry its verified commit next time.
+                        routes.clear(); routes.putAll(pending);
+                        if (first == null) first = persistence; else first.addSuppressed(persistence);
+                    }
+                }
+                if (first != null) throw first;
+            } finally {
+                event("route_cleanup", "requested=" + pending.size() + " removed=" + (pending.size() - routes.size())
+                        + " remaining=" + routes.size() + " duration_ms=" + (SystemClock.elapsedRealtime() - started));
+            }
+        }
     }
     private void recover() throws Exception {
         if (!receipt.exists()) return;
