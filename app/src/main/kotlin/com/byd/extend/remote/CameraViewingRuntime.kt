@@ -84,32 +84,50 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
     @Volatile private var chargeSnapshot = ViewerBatteryStatus(null, 0L)
     private val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private val egressReconnect = linkedSetOf<String>()
-    private val apn3 = com.byd.extend.Apn3Network(context, directory) { _, changed ->
+    private val apn3: com.byd.extend.Apn3Network = com.byd.extend.Apn3Network(context, directory) { _, changed ->
         serialized {
             if (changed) {
                 networkEpoch++
+                var stopFailure: Throwable? = null
                 profiles.values.forEach { p ->
                     val resume = p.run != null || p.retryOnNetwork
-                    stop(p, awaitNetworkClose = true)
                     if (resume && enabled && p.authorized && !p.pendingRevoke) {
-                        p.retryOnNetwork = true
                         egressReconnect.add(p.method)
                     }
+                    val pending = p.startPending
+                    val interactive = p.startInteractive
+                    try { stop(p, awaitNetworkClose = true) }
+                    catch (failure: Throwable) {
+                        CameraViewingDiagnostics.failure("egress_profile_stop", p.method, failure,
+                            p.config.optString("password"), p.config.optString("token"))
+                        if (stopFailure == null) stopFailure = failure
+                        else if (stopFailure !== failure) stopFailure!!.addSuppressed(failure)
+                    } finally {
+                        p.startPending = pending
+                        p.startInteractive = interactive
+                    }
                 }
+                stopFailure?.let { throw it }
                 CameraTunnelProvider.notifyNetworkChanged()
             }
-            if (!changed && egressReconnect.isNotEmpty()) {
-                val resume = egressReconnect.toList()
-                egressReconnect.clear()
-                resume.mapNotNull { profiles[it] }.forEach { p ->
-                    if (enabled && p.authorized && !p.pendingRevoke)
-                        try { connect(p, false) } catch (failure: Exception) { failed(p, failure) }
+            if (!changed && apn3CanStart()) {
+                profiles.values.forEach { p ->
+                    if (enabled && !p.pendingRevoke &&
+                        (p.startPending || p.authorized &&
+                            (p.method in egressReconnect || apn3Ready() && p.retryOnNetwork))) {
+                        val interactive = p.startPending && p.startInteractive
+                        egressReconnect.remove(p.method)
+                        CameraViewingDiagnostics.detail("egress_profile_retry", p.method,
+                            "generation=${p.generation} apn3=${apn3Ready()} pending=${p.startPending}")
+                        try { connect(p, interactive) } catch (failure: Exception) { failed(p, failure) }
+                    }
                 }
             }
             publish()
         }
     }
     private fun apn3Ready() = com.byd.extend.Apn3Network.usingApn3()
+    private fun apn3CanStart(): Boolean = apn3.canStart()
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             CameraTunnelProvider.notifyNetworkChanged()
@@ -196,6 +214,8 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
         var run: Run? = null
         var generation = 0L
         var retryOnNetwork = false
+        var startPending = false
+        var startInteractive = false
         var lastNetworkRetry = -1L
         var lastNetworkDecision: String? = null
         val authorized get() = config.optBoolean("authorized")
@@ -270,8 +290,10 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
             "revoke" -> revoke(profile(payload))
             "cancel" -> profile(payload).let { p ->
                 require(!p.pendingRevoke) { "revocation_pending" }
+                egressReconnect.remove(p.method)
                 stop(p); p.error = null
-                if (profiles.values.none { it.run != null }) apn3.setViewingEnabled(false)
+                if (profiles.values.none { it.run != null || it.startPending || it.retryOnNetwork || it.method in egressReconnect })
+                    apn3.setViewingEnabled(false)
             }
             "reconfigured" -> {
                 observeCharge()
@@ -404,6 +426,7 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
 
     private fun configure(value: Boolean) {
         enabled = value
+        if (!value) egressReconnect.clear()
         apn3.setViewingEnabled(value)
         for (p in profiles.values) {
             try {
@@ -430,8 +453,15 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
         apn3.setViewingEnabled(true)
         validate(p.method, p.config)
         stop(p)
-        val run = Run(++p.generation).also { p.run = it; it.interactive = interactive }
         p.error = null
+        if (!apn3CanStart()) {
+            p.startPending = true
+            p.startInteractive = interactive
+            p.phase = "connecting"
+            CameraViewingDiagnostics.detail("egress_profile_wait", p.method, "generation=${p.generation}")
+            return
+        }
+        val run = Run(++p.generation).also { p.run = it; it.interactive = interactive }
         if (p.method == "vdo") { start(p, run); return }
         val provider = CameraTunnelProvider(context, p.method, p.config.getString("name"), store,
             nativeDirectory, nativeLibrary).also { run.provider = it }
@@ -1111,6 +1141,8 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
     }
     private fun stop(p: Profile, awaitNetworkClose: Boolean = false) {
         p.retryOnNetwork = false
+        p.startPending = false
+        p.startInteractive = false
         val run = p.run
         p.generation++
         if (run != null) {
@@ -1146,6 +1178,7 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
     }
 
     private fun revoke(p: Profile) {
+        egressReconnect.remove(p.method)
         p.config.put("revocationPending", true)
         save(p)
         stop(p)

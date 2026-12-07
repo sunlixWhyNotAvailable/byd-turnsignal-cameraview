@@ -997,34 +997,49 @@ class VdoNinja @JvmOverloads constructor(
 
     private fun buildIceServers(): List<PeerConnection.IceServer> {
         val out = ArrayList<IceServer>()
+        val apn3 = com.byd.extend.Apn3Network.usingApn3()
+        var firstFailure: Exception? = null
+        fun rejected(stage: String, failure: Exception, credential: String? = null) {
+            com.byd.extend.remote.CameraViewingDiagnostics.failure(stage, "vdo", failure, options.password, credential)
+            if (firstFailure == null) firstFailure = failure
+            else if (firstFailure !== failure) firstFailure!!.addSuppressed(failure)
+        }
         for (s in options.stunServers ?: Turn.DEFAULT_STUN) out.add(IceServer(listOf(s)))
         when (options.turnMode) {
             TurnMode.DISABLED -> {}
             TurnMode.CUSTOM -> out.addAll(options.turnServers)
             TurnMode.AUTO -> out.addAll(Turn.select(Turn.fetch(options.turnUrl), forceTcp = options.forceTcp))
         }
-        if (!com.byd.extend.Apn3Network.usingApn3()) return out.map { s ->
+        if (!apn3) return out.map { s ->
             PeerConnection.IceServer.builder(s.urls).apply {
                 if (s.username != null) setUsername(s.username)
                 if (s.credential != null) setPassword(s.credential)
             }.createIceServer()
         }
-        return out.flatMap { s -> s.urls.map { url ->
-            var hostname: String? = null
-            val urls = if (!com.byd.extend.Apn3Network.usingApn3()) listOf(url) else {
+        val prepared = out.flatMap { s -> s.urls.mapNotNull { url ->
+            try {
+                var hostname: String? = null
+                val urls = if (!com.byd.extend.Apn3Network.usingApn3()) listOf(url) else {
                     val match = Regex("^(stuns?|turns?):([^:/?]+)(.*)$").matchEntire(url)
                         ?: throw java.io.IOException("Unsupported APN3 ICE URL")
                     hostname = match.groupValues[2]
                     com.byd.extend.Apn3Network.resolve(match.groupValues[2]).map {
                         match.groupValues[1] + ":" + it.hostAddress + match.groupValues[3]
                     }
+                }
+                PeerConnection.IceServer.builder(urls).apply {
+                    hostname?.let { setHostname(it) }
+                    if (s.username != null) setUsername(s.username)
+                    if (s.credential != null) setPassword(s.credential)
+                }.createIceServer()
+            } catch (failure: Exception) {
+                rejected("apn3_ice_server", failure, s.credential)
+                null
             }
-            PeerConnection.IceServer.builder(urls).apply {
-                hostname?.let { setHostname(it) }
-                if (s.username != null) setUsername(s.username)
-                if (s.credential != null) setPassword(s.credential)
-            }.createIceServer()
         } }
+        if (prepared.isEmpty() && firstFailure != null)
+            throw java.io.IOException("No usable APN3 ICE server", firstFailure)
+        return prepared
     }
 
     private fun createConnection(uuid: String, type: String, sessionId: String? = null): VdoConnection {
