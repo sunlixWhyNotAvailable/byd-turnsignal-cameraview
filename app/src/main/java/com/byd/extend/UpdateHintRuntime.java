@@ -515,6 +515,12 @@ public final class UpdateHintRuntime implements Application.ActivityLifecycleCal
 
     void shutdown() {
         shutdown = true;
+        // A queued completion of the cancelled attempt is dropped by finishDownload.
+        cancelDownload();
+        if (autoInstallResultId != null) {
+            diagnostic("install_auto", "skipped=shutdown result=" + autoInstallResultId);
+            autoInstallResultId = null;
+        }
         screenEpoch++;
         main.removeCallbacks(pollDisplay);
         applyEligibility();
