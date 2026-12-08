@@ -26,6 +26,8 @@ public final class ViewerBatteryStatus {
         return new JSONObject().put("socPercent", soc == null ? JSONObject.NULL : soc)
                 .put("voltageVolts", voltage == null ? JSONObject.NULL : voltage)
                 .put("missingMetrics", missing)
+                .put("voltageSource", state == null ? CameraChargePolicy.VOLTAGE_SOURCE_BATTERY
+                        : state.voltageSource())
                 .put("validForMs", fresh ? MAX_AGE_MS - age : 0L);
     }
 }

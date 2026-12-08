@@ -28,6 +28,7 @@ button:focus-visible,input:focus-visible,select:focus-visible { outline:2px soli
 .statusrow { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:0 0 15px; }
 .telemetry { display:flex; align-items:center; flex-wrap:wrap; gap:8px 22px; padding:0 0 17px; }
 .telemetry-item { display:inline-flex; align-items:center; gap:7px; white-space:nowrap; }
+.telemetry-item[hidden] { display:none; }
 .telemetry-item svg { width:16px; height:16px; flex:none; }
 .telemetry-item strong { font-weight:500; font-variant-numeric:tabular-nums; }
 .telemetry-label,.telemetry-note { color:var(--muted); font-size:12px; }

@@ -24,6 +24,21 @@ public class ViewerBatteryStatusTest {
         assertEquals(12.7, output.getDouble("voltageVolts"), .0001);
         assertEquals(0, output.getInt("missingMetrics"));
         assertEquals(10_000L, output.getLong("validForMs"));
+        assertEquals(CameraChargePolicy.VOLTAGE_SOURCE_BATTERY, output.getInt("voltageSource"));
+    }
+
+    @Test public void sendsOnlyTheSelectedVoltageAndAnyNonServiceReading() throws Exception {
+        CameraChargePolicy policy = policy();
+        policy.updateSoc(250);
+        policy.updateVoltage(8.0f);
+        policy.configure(false, 20, CameraChargePolicy.VOLTAGE_SOURCE_NONE, 124, 124);
+        JSONObject output = new ViewerBatteryStatus(policy.snapshot(), 0L).toJson(1L);
+        assertEquals(250, output.getInt("socPercent"));
+        assertTrue(output.isNull("voltageVolts"));
+        assertEquals(CameraChargePolicy.VOLTAGE_SOURCE_NONE, output.getInt("voltageSource"));
+        policy.configure(true, 20, CameraChargePolicy.VOLTAGE_SOURCE_BATTERY, 124, 124);
+        output = new ViewerBatteryStatus(policy.snapshot(), 0L).toJson(1L);
+        assertEquals(8.0, output.getDouble("voltageVolts"), .0001);
     }
 
     @Test public void missingSignalsRemainIndependentAndZeroSocIsReal() throws Exception {

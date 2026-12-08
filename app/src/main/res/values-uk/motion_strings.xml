@@ -14,11 +14,15 @@
     <string name="cameras_battery_notice">"Ці функції камер можуть залишати камери активними, коли авто вимкнене, і витрачати заряд акумулятора.\nСпоживання залежить від авто та використання; воно не обов’язково таке саме, як у режимі Sentry."</string>
     <string name="cameras_battery_title">"Призупиняти функції камер за низького заряду"</string>
     <string name="cameras_low_voltage">"12В АКБ"</string>
+    <string name="cameras_low_voltage_supply">"12В живлення"</string>
+    <string name="cameras_cutoff_now">"зараз %1$s"</string>
+    <string name="cameras_battery_12v_choice">"Два рядки 12В беруть значення з різних джерел авто; яке з них правильне, залежить від моделі. Можна увімкнути один рядок або вимкнути обидва: увімкнення одного вимикає інший."</string>
     <string name="cameras_volts">"В"</string>
-    <string name="cameras_battery_shared">"Пороги SOC і 12В АКБ спільні для детекції руху, показу на планшеті, запису та віддаленого перегляду. За досягнення будь-якого порога ці функції призупиняються без зміни перемикачів."</string>
+    <string name="cameras_battery_shared">"Пороги SOC і 12В спільні для детекції руху, показу на планшеті, запису та віддаленого перегляду. За досягнення будь-якого увімкненого порога ці функції призупиняються без зміни перемикачів."</string>
     <string name="cameras_charge_paused">"Захист за зарядом активний (%1$s). Функції камер призупинені до отримання показників, що дозволять відновлення."</string>
     <string name="cameras_charge_unavailable">"Недоступні показники заряду: %1$s."</string>
     <string name="cameras_charge_readings">"SOC: %1$s · %2$s: %3$s"</string>
+    <string name="cameras_charge_readings_soc">"SOC: %1$s"</string>
     <string name="cameras_charge_state_error">"Не вдалося відновити або зберегти стан захисту. Подробиці — у логах."</string>
     <string name="cameras_allow_viewing">"Дозволити віддалений перегляд"</string>
     <string name="cameras_internal">"Показувати внутрішні камери"</string>

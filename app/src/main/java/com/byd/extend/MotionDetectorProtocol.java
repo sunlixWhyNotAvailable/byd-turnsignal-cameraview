@@ -17,7 +17,7 @@ public final class MotionDetectorProtocol {
     static final String CONFIG_PATH = STATE_ROOT + "/config.json";
     static final String ACTION_SHOW_WARNING = "com.byd.extend.action.SHOW_MOTION_WARNING";
     static final String EXTRA_SESSION = "motion_session_id";
-    static final int VERSION = 29;
+    static final int VERSION = 30;
     static final int CONFIG_PENDING = 0;
     static final int CONFIG_APPLIED = 1;
     static final int CONFIG_MODE_ONLY = 2;
@@ -76,6 +76,9 @@ public final class MotionDetectorProtocol {
     static final int TX_PREPARE_WAKE_RECOVERY = IBinder.FIRST_CALL_TRANSACTION + 31;
     static final int TX_RECHECK_STORAGE = IBinder.FIRST_CALL_TRANSACTION + 32;
     static final int TX_SET_DIAGNOSTICS = IBinder.FIRST_CALL_TRANSACTION + 33;
+    /** App UI lease: keeps charge readings live while the settings screen polls (see UI_CHARGE_LEASE_MS). */
+    static final int TX_UI_CHARGE = IBinder.FIRST_CALL_TRANSACTION + 34;
+    static final long UI_CHARGE_LEASE_MS = 15_000L;
 
     static final int CB_PREPARED = IBinder.FIRST_CALL_TRANSACTION;
     static final int CB_STATUS = IBinder.FIRST_CALL_TRANSACTION + 1;
@@ -111,11 +114,16 @@ public final class MotionDetectorProtocol {
 
     static void writeChargeState(Parcel parcel, CameraChargePolicy.State state) {
         Integer soc = state.socPercent();
-        Float voltage = state.voltageVolts();
+        Float battery = state.batteryVolts();
+        Float supply = state.supplyVolts();
         parcel.writeInt(soc == null ? 0 : 1);
         if (soc != null) parcel.writeInt(soc);
-        parcel.writeInt(voltage == null ? 0 : 1);
-        if (voltage != null) parcel.writeFloat(voltage);
+        parcel.writeInt(battery == null ? 0 : 1);
+        if (battery != null) parcel.writeFloat(battery);
+        parcel.writeInt(supply == null ? 0 : 1);
+        if (supply != null) parcel.writeFloat(supply);
+        parcel.writeInt(state.isSocEnabled() ? 1 : 0);
+        parcel.writeInt(state.voltageSource());
         parcel.writeInt(state.missingMetrics());
         parcel.writeInt(state.lowCauses());
         parcel.writeInt(state.isMonitoring() ? 1 : 0);
@@ -123,23 +131,30 @@ public final class MotionDetectorProtocol {
     }
 
     static CameraChargePolicy.State readChargeState(Parcel parcel) {
-        int hasSoc = readFlag(parcel);
-        Integer soc = hasSoc == 1 ? parcel.readInt() : null;
-        int hasVoltage = readFlag(parcel);
-        Float voltage = hasVoltage == 1 ? parcel.readFloat() : null;
+        Integer soc = readFlag(parcel) == 1 ? parcel.readInt() : null;
+        Float battery = readFlag(parcel) == 1 ? parcel.readFloat() : null;
+        Float supply = readFlag(parcel) == 1 ? parcel.readFloat() : null;
+        boolean socEnabled = readFlag(parcel) == 1;
+        int source = parcel.readInt();
         int missing = parcel.readInt();
         int causes = parcel.readInt();
         int monitoring = readFlag(parcel);
         int persistenceHealthy = readFlag(parcel);
+        if (source < CameraChargePolicy.VOLTAGE_SOURCE_NONE || source > CameraChargePolicy.VOLTAGE_SOURCE_SUPPLY)
+            throw new IllegalArgumentException("invalid camera charge 12V source " + source);
+        CameraChargePolicy.State state = new CameraChargePolicy.State(soc, battery, supply, socEnabled, source,
+                missing, causes, monitoring == 1, persistenceHealthy == 1);
+        // Service codes never travel as values; missing bits cover enabled cutoffs only.
         if ((missing & ~(CameraChargePolicy.MISSING_SOC | CameraChargePolicy.MISSING_VOLTAGE)) != 0
                 || (causes & ~(CameraChargePolicy.CAUSE_SOC | CameraChargePolicy.CAUSE_VOLTAGE)) != 0
-                || soc != null && (soc < 0 || soc > 100)
-                || voltage != null && (!Float.isFinite(voltage) || voltage <= 0.0f || voltage > 20.0f)
-                || (soc == null) != ((missing & CameraChargePolicy.MISSING_SOC) != 0)
-                || (voltage == null) != ((missing & CameraChargePolicy.MISSING_VOLTAGE) != 0))
+                || soc != null && CameraChargePolicy.isServiceSoc(soc)
+                || battery != null && CameraChargePolicy.isServiceVoltage(battery)
+                || supply != null && CameraChargePolicy.isServiceVoltage(supply)
+                || (socEnabled && soc == null) != ((missing & CameraChargePolicy.MISSING_SOC) != 0)
+                || (source != CameraChargePolicy.VOLTAGE_SOURCE_NONE && state.voltageVolts() == null)
+                        != ((missing & CameraChargePolicy.MISSING_VOLTAGE) != 0))
             throw new IllegalArgumentException("invalid camera charge state");
-        return new CameraChargePolicy.State(soc, voltage, missing, causes,
-                monitoring == 1, persistenceHealthy == 1);
+        return state;
     }
 
     private static int readFlag(Parcel parcel) {

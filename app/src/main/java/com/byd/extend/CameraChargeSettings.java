@@ -8,6 +8,9 @@ public final class CameraChargeSettings {
     public static final String PREFS = "camera_charge";
     public static final String KEY_SOC_THRESHOLD = "soc_threshold_percent";
     public static final String KEY_VOLTAGE_THRESHOLD_TENTHS = "voltage_threshold_tenths";
+    public static final String KEY_SOC_ENABLED = "soc_cutoff_enabled";
+    public static final String KEY_VOLTAGE_SOURCE = "voltage_source";
+    public static final String KEY_SUPPLY_VOLTAGE_THRESHOLD_TENTHS = "supply_voltage_threshold_tenths";
     public static final String KEY_REMOTE_VIEWING_ENABLED = "remote_viewing_enabled";
 
     public static final int DEFAULT_SOC_THRESHOLD_PERCENT = 20;
@@ -42,6 +45,50 @@ public final class CameraChargeSettings {
                 Math.round(DEFAULT_VOLTAGE_THRESHOLD_VOLTS * 10.0f)) == tenths) return;
         preferences.edit().putInt(KEY_VOLTAGE_THRESHOLD_TENTHS, tenths).apply();
         notifyRuntimeIfEnabled(context);
+    }
+
+    public static boolean isSocEnabled(Context context) {
+        return preferences(context).getBoolean(KEY_SOC_ENABLED, true);
+    }
+
+    public static void setSocEnabled(Context context, boolean enabled) {
+        SharedPreferences preferences = preferences(context);
+        if (preferences.getBoolean(KEY_SOC_ENABLED, true) == enabled) return;
+        preferences.edit().putBoolean(KEY_SOC_ENABLED, enabled).apply();
+        notifyRuntimeIfEnabled(context);
+    }
+
+    /** One of {@link CameraChargePolicy}'s VOLTAGE_SOURCE_* values; the battery field by default. */
+    public static int getVoltageSource(Context context) {
+        int source = preferences(context).getInt(KEY_VOLTAGE_SOURCE, CameraChargePolicy.VOLTAGE_SOURCE_BATTERY);
+        return source >= CameraChargePolicy.VOLTAGE_SOURCE_NONE && source <= CameraChargePolicy.VOLTAGE_SOURCE_SUPPLY
+                ? source : CameraChargePolicy.VOLTAGE_SOURCE_BATTERY;
+    }
+
+    public static void setVoltageSource(Context context, int source) {
+        if (source < CameraChargePolicy.VOLTAGE_SOURCE_NONE || source > CameraChargePolicy.VOLTAGE_SOURCE_SUPPLY)
+            throw new IllegalArgumentException("12V source must be 0–2");
+        SharedPreferences preferences = preferences(context);
+        if (getVoltageSource(context) == source) return;
+        preferences.edit().putInt(KEY_VOLTAGE_SOURCE, source).apply();
+        notifyRuntimeIfEnabled(context);
+    }
+
+    public static float getSupplyVoltageThresholdVolts(Context context) {
+        return getSupplyVoltageThresholdTenths(context) / 10.0f;
+    }
+
+    public static void setSupplyVoltageThresholdVolts(Context context, float value) {
+        int tenths = voltageTenths(value);
+        SharedPreferences preferences = preferences(context);
+        if (getSupplyVoltageThresholdTenths(context) == tenths) return;
+        preferences.edit().putInt(KEY_SUPPLY_VOLTAGE_THRESHOLD_TENTHS, tenths).apply();
+        notifyRuntimeIfEnabled(context);
+    }
+
+    static int getSupplyVoltageThresholdTenths(Context context) {
+        return preferences(context).getInt(KEY_SUPPLY_VOLTAGE_THRESHOLD_TENTHS,
+                Math.round(DEFAULT_VOLTAGE_THRESHOLD_VOLTS * 10.0f));
     }
 
     public static boolean isRemoteViewingEnabled(Context context) {

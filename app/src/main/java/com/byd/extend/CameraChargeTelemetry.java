@@ -175,14 +175,18 @@ public final class CameraChargeTelemetry {
         static final int SOC_DEVICE = 1014;
         static final int SOC_FID = 1145045040;
         static final int VOLTAGE_DEVICE = 1032;
+        /** OTA_BATTERY_VOLTAGE: the "12V battery" row. */
         static final int VOLTAGE_FID = 1150287896;
+        /** OTA_BATTERY_POWER_VOLTAGE: the "12V supply" row; plausible where VOLTAGE_FID reads 8.0 (Song Plus). */
+        static final int SUPPLY_VOLTAGE_FID = 1128267816;
         static final long POLL_INTERVAL_MS = 5_000L;
 
+        // Both 12V fields are always read so the settings screen can compare them; only the selected one gates.
         private static final FixedBydTelemetryManager.Request[] REQUESTS = {
                 new FixedBydTelemetryManager.Request(SOC_DEVICE,
                         FixedBydTelemetryManager.ValueType.INTEGER, SOC_FID),
                 new FixedBydTelemetryManager.Request(VOLTAGE_DEVICE,
-                        FixedBydTelemetryManager.ValueType.FLOAT, VOLTAGE_FID)
+                        FixedBydTelemetryManager.ValueType.FLOAT, VOLTAGE_FID, SUPPLY_VOLTAGE_FID)
         };
 
         private final Context context;
@@ -195,6 +199,7 @@ public final class CameraChargeTelemetry {
         private final Runnable poll = this::poll;
         private final SignalReadFence socReadFence = new SignalReadFence();
         private final SignalReadFence voltageReadFence = new SignalReadFence();
+        private final SignalReadFence supplyReadFence = new SignalReadFence();
         private final CallbackLifetime callbackLifetime = new CallbackLifetime();
         private final Object callbackDispatchLock = new Object();
         private FixedBydTelemetryManager manager;
@@ -232,7 +237,7 @@ public final class CameraChargeTelemetry {
         }
 
         private void startMonitoring(MotionConfig config, ReadCompletion completion) {
-            policy.setThresholds(config.chargeSocThresholdPercent, config.chargeVoltageThresholdTenths);
+            applySettings(config);
             active = true;
             lifecycleGeneration++;
             initialReadPending = true;
@@ -248,6 +253,23 @@ public final class CameraChargeTelemetry {
 
         boolean isMonitoring() { return active; }
 
+        /** Applies cutoff switches, 12V source and thresholds to a running owner and publishes the result. */
+        void configure(MotionConfig config) {
+            if (config == null) throw new IllegalArgumentException("charge settings required");
+            CameraChargePolicy.State before = policy.snapshot();
+            applySettings(config);
+            CameraChargePolicy.State state = policy.snapshot();
+            if (!active || state.equals(before) && state.voltageThresholdTenths() == before.voltageThresholdTenths()
+                    && state.socThresholdPercent() == before.socThresholdPercent()) return;
+            publishDiagnostics(state, false);
+            sink.onState(state);
+        }
+
+        private void applySettings(MotionConfig config) {
+            policy.configure(config.chargeSocEnabled, config.chargeSocThresholdPercent, config.chargeVoltageSource,
+                    config.chargeVoltageThresholdTenths, config.chargeSupplyVoltageThresholdTenths);
+        }
+
         void readNow(ReadCompletion completion) {
             if (!active) {
                 handler.post(() -> completion.complete(null,
@@ -257,16 +279,20 @@ public final class CameraChargeTelemetry {
             long generation = lifecycleGeneration;
             long socReadVersion = socReadFence.beginRead();
             long voltageReadVersion = voltageReadFence.beginRead();
+            long supplyReadVersion = supplyReadFence.beginRead();
             try {
                 operations.execute(() -> {
                     Throwable subscribeFailure = trySubscribe();
                     FixedBydTelemetryManager source = manager;
                     Integer soc = null;
                     Float voltage = null;
+                    Float supply = null;
                     Throwable socFailure = null;
                     Throwable voltageFailure = null;
+                    Throwable supplyFailure = null;
                     long socSampleElapsedMs = -1L;
                     long voltageSampleElapsedMs = -1L;
+                    long supplySampleElapsedMs = -1L;
                     if (source != null) {
                         try { soc = source.readInt(SOC_DEVICE, SOC_FID); }
                         catch (Throwable failure) { socFailure = failure; }
@@ -274,23 +300,31 @@ public final class CameraChargeTelemetry {
                         try { voltage = source.readFloat(VOLTAGE_DEVICE, VOLTAGE_FID); }
                         catch (Throwable failure) { voltageFailure = failure; }
                         voltageSampleElapsedMs = SystemClock.elapsedRealtime();
+                        try { supply = source.readFloat(VOLTAGE_DEVICE, SUPPLY_VOLTAGE_FID); }
+                        catch (Throwable failure) { supplyFailure = failure; }
+                        supplySampleElapsedMs = SystemClock.elapsedRealtime();
                     }
                     Integer socValue = soc;
                     Float voltageValue = voltage;
+                    Float supplyValue = supply;
                     long socSampleAt = socSampleElapsedMs;
                     long voltageSampleAt = voltageSampleElapsedMs;
+                    long supplySampleAt = supplySampleElapsedMs;
                     Throwable subscriptionError = subscribeFailure;
                     Throwable socError = socFailure;
                     Throwable voltageError = voltageFailure;
+                    Throwable supplyError = supplyFailure;
                     synchronized (callbackDispatchLock) {
                         boolean applySocRead = socReadFence.isCurrent(socReadVersion);
                         boolean applyVoltageRead = voltageReadFence.isCurrent(voltageReadVersion);
+                        boolean applySupplyRead = supplyReadFence.isCurrent(supplyReadVersion);
                         handler.post(() -> {
                             if (!active || generation != lifecycleGeneration) {
                                 if (subscriptionError != null)
                                     reportFailure("stale_subscribe", subscriptionError);
                                 if (socError != null) reportFailure("stale_soc_read", socError);
                                 if (voltageError != null) reportFailure("stale_voltage_read", voltageError);
+                                if (supplyError != null) reportFailure("stale_supply_voltage_read", supplyError);
                                 completion.complete(null,
                                         new IllegalStateException("camera charge read belongs to a stale session"));
                                 return;
@@ -299,20 +333,28 @@ public final class CameraChargeTelemetry {
                             if (source != null) {
                                 reportFailure("soc_read", socError);
                                 reportFailure("voltage_read", voltageError);
+                                reportFailure("supply_voltage_read", supplyError);
                             }
                             if (applySocRead) policy.updateSoc(socValue,
                                     source == null ? "unknown" : "get", socSampleAt);
                             if (applyVoltageRead) policy.updateVoltage(voltageValue,
                                     source == null ? "unknown" : "get", voltageSampleAt);
+                            if (applySupplyRead) policy.updateSupplyVoltage(supplyValue,
+                                    source == null ? "unknown" : "get", supplySampleAt);
                             if (DiagnosticLogPolicy.extended()) events.accept("camera_charge_sample", new Object[]{
                                     "source", "get", "soc_raw", socValue == null ? "unknown" : socValue,
                                     "voltage_raw", diagnosticFloat(voltageValue),
+                                    "supply_voltage_raw", diagnosticFloat(supplyValue),
                                     "soc_applied", applySocRead, "voltage_applied", applyVoltageRead,
-                                    "soc_sample_elapsed_ms", socSampleAt, "voltage_sample_elapsed_ms", voltageSampleAt});
+                                    "supply_voltage_applied", applySupplyRead,
+                                    "soc_sample_elapsed_ms", socSampleAt, "voltage_sample_elapsed_ms", voltageSampleAt,
+                                    "supply_voltage_sample_elapsed_ms", supplySampleAt});
                             CameraChargePolicy.State state = policy.snapshot();
-                            if (applySocRead) reportUnusableSample("soc_sample", socValue, state.isSocUnavailable());
+                            if (applySocRead) reportUnusableSample("soc_sample", socValue, state.socPercent() == null);
                             if (applyVoltageRead)
-                                reportUnusableSample("voltage_sample", voltageValue, state.isVoltageUnavailable());
+                                reportUnusableSample("voltage_sample", voltageValue, state.batteryVolts() == null);
+                            if (applySupplyRead)
+                                reportUnusableSample("supply_voltage_sample", supplyValue, state.supplyVolts() == null);
                             boolean initial = initialReadPending;
                             initialReadPending = false;
                             publishDiagnostics(state, initial);
@@ -384,6 +426,7 @@ public final class CameraChargeTelemetry {
         private SignalReadFence readFenceFor(int device, int fid) {
             if (device == SOC_DEVICE && fid == SOC_FID) return socReadFence;
             if (device == VOLTAGE_DEVICE && fid == VOLTAGE_FID) return voltageReadFence;
+            if (device == VOLTAGE_DEVICE && fid == SUPPLY_VOLTAGE_FID) return supplyReadFence;
             return null;
         }
 
@@ -392,6 +435,8 @@ public final class CameraChargeTelemetry {
             if (device == SOC_DEVICE && fid == SOC_FID) policy.updateSoc(raw, "callback", receivedMs);
             else if (device == VOLTAGE_DEVICE && fid == VOLTAGE_FID)
                 policy.updateVoltage(Float.intBitsToFloat(raw), "callback", receivedMs);
+            else if (device == VOLTAGE_DEVICE && fid == SUPPLY_VOLTAGE_FID)
+                policy.updateSupplyVoltage(Float.intBitsToFloat(raw), "callback", receivedMs);
             else return;
             reportFailure("callback", null);
             if (DiagnosticLogPolicy.extended()) events.accept("camera_charge_sample", new Object[]{
@@ -399,8 +444,10 @@ public final class CameraChargeTelemetry {
                     "value", device == VOLTAGE_DEVICE ? diagnosticFloat(Float.intBitsToFloat(raw)) : raw,
                     "sample_elapsed_ms", receivedMs});
             CameraChargePolicy.State state = policy.snapshot();
-            if (device == SOC_DEVICE) reportUnusableSample("soc_sample", raw, state.isSocUnavailable());
-            else reportUnusableSample("voltage_sample", Float.intBitsToFloat(raw), state.isVoltageUnavailable());
+            if (device == SOC_DEVICE) reportUnusableSample("soc_sample", raw, state.socPercent() == null);
+            else if (fid == VOLTAGE_FID)
+                reportUnusableSample("voltage_sample", Float.intBitsToFloat(raw), state.batteryVolts() == null);
+            else reportUnusableSample("supply_voltage_sample", Float.intBitsToFloat(raw), state.supplyVolts() == null);
             publishDiagnostics(state, false);
             sink.onState(state);
         }
@@ -479,14 +526,15 @@ public final class CameraChargeTelemetry {
                 reportFailure(stage, null);
                 return;
             }
-            String diagnostic = "charge sample rejected by existing validity rules; raw=" + raw;
+            String diagnostic = "charge sample is an OEM service code; raw=" + raw;
             if (!diagnostic.equals(failures.put(stage, diagnostic))) logFailure(stage, diagnostic);
         }
 
         private void logFailure(String stage, String diagnostic) {
             events.accept("camera_charge_error", new Object[]{"operation", stage, "failure", diagnostic,
                     "soc_device", SOC_DEVICE, "soc_fid", SOC_FID, "soc_type", "integer",
-                    "voltage_device", VOLTAGE_DEVICE, "voltage_fid", VOLTAGE_FID, "voltage_type", "float"});
+                    "voltage_device", VOLTAGE_DEVICE, "voltage_fid", VOLTAGE_FID,
+                    "supply_voltage_fid", SUPPLY_VOLTAGE_FID, "voltage_type", "float"});
         }
 
     }

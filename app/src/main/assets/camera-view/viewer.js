@@ -1,5 +1,5 @@
 (() => {
-  const WEB_REVISION = 21;
+  const WEB_REVISION = 22;
   const REVISION_HEADER = 'X-Byd-Viewer-Revision';
   const app = document.getElementById('app');
   // Keep the video on page composition only for desktop Firefox; mobile keeps its existing path.
@@ -28,7 +28,7 @@
       lowBattery: 'Viewing is paused by the battery protection limit.', ended: 'This session has ended.', replacedTitle: 'Session ended', replaced: 'Another device connected.', errorTitle: 'Connection unavailable', error: 'The camera connection could not be completed.', retry: 'Try again', signInAgain: 'Sign in again',
       invalidPassword: 'Incorrect password.', busy: 'The session is in use. Try again shortly.', retryLater: 'Please wait before trying again.', unauthorized: 'This session is no longer authorized.',
       chargeUnavailable: 'Battery protection data unavailable:', soc: 'SOC', voltage: '12 V', chargeSuffix: 'Protection is unavailable for the missing readings.',
-      battery12v: '12 V battery', voltsUnit: 'V', batteryCurrent: 'Current vehicle state', batteryUnavailable: 'Current data unavailable', batteryPartial: 'Some readings unavailable',
+      battery12v: '12 V battery', battery12vSupply: '12 V supply', voltsUnit: 'V', batteryCurrent: 'Current vehicle state', batteryUnavailable: 'Current data unavailable', batteryPartial: 'Some readings unavailable',
       selectView: 'Choose camera view', selectLayout: 'Choose camera layout', selectCamera: 'Choose individual camera', expand: 'Full screen', minimize: 'Exit full screen', loading: 'Loading recordings…', loadError: 'Recordings could not be loaded.', retryLoad: 'Reload recordings',
       clips: 'Recordings', tablet: 'Tablet', sd: 'SD card', noRecordings: 'No recordings for this day.', archiveError: 'This recording is unavailable.', back: 'Back to recordings',
       yellowEvents: 'Yellow events', redEvents: 'Red events', duration: 'Duration', allRecordings: 'All recordings',
@@ -53,7 +53,7 @@
       lowBattery: 'Перегляд призупинено через обмеження захисту акумулятора.', ended: 'Цей сеанс завершено.', replacedTitle: 'Сеанс завершено', replaced: 'Під’єднався інший пристрій.', errorTitle: 'З’єднання недоступне', error: 'Не вдалося встановити з’єднання з камерами.', retry: 'Спробувати знову', signInAgain: 'Увійти знову',
       invalidPassword: 'Неправильний пароль.', busy: 'Сеанс зайнятий. Спробуйте трохи пізніше.', retryLater: 'Зачекайте перед наступною спробою.', unauthorized: 'Цей сеанс більше не авторизований.',
       chargeUnavailable: 'Дані захисту акумулятора недоступні:', soc: 'SOC', voltage: '12 В', chargeSuffix: 'Захист за відсутніми показниками недоступний.',
-      battery12v: 'АКБ 12 V', voltsUnit: 'V', batteryCurrent: 'Поточний стан авто', batteryUnavailable: 'Поточні дані недоступні', batteryPartial: 'Частина показників недоступна',
+      battery12v: 'АКБ 12 V', battery12vSupply: 'Живлення 12 V', voltsUnit: 'V', batteryCurrent: 'Поточний стан авто', batteryUnavailable: 'Поточні дані недоступні', batteryPartial: 'Частина показників недоступна',
       selectView: 'Виберіть зображення камери', selectLayout: 'Виберіть компонування камер', selectCamera: 'Виберіть окрему камеру', expand: 'На весь екран', minimize: 'Вийти з повного екрана', loading: 'Завантаження записів…', loadError: 'Не вдалося завантажити записи.', retryLoad: 'Завантажити записи знову',
       clips: 'Записи', tablet: 'Планшет', sd: 'SD-карта', noRecordings: 'За цей день записів немає.', archiveError: 'Цей запис недоступний.', back: 'До записів',
       yellowEvents: 'Жовті події', redEvents: 'Червоні події', duration: 'Тривалість', allRecordings: 'Усі записи',
@@ -78,7 +78,7 @@
       lowBattery: 'Просмотр приостановлен из-за ограничения защиты аккумулятора.', ended: 'Этот сеанс завершён.', replacedTitle: 'Сеанс завершён', replaced: 'Подключилось другое устройство.', errorTitle: 'Подключение недоступно', error: 'Не удалось подключиться к камерам.', retry: 'Повторить', signInAgain: 'Войти снова',
       invalidPassword: 'Неверный пароль.', busy: 'Сеанс занят. Повторите попытку позже.', retryLater: 'Подождите перед следующей попыткой.', unauthorized: 'Этот сеанс больше не авторизован.',
       chargeUnavailable: 'Данные защиты аккумулятора недоступны:', soc: 'SOC', voltage: '12 В', chargeSuffix: 'Защита по отсутствующим показателям недоступна.',
-      battery12v: 'АКБ 12 V', voltsUnit: 'V', batteryCurrent: 'Текущее состояние авто', batteryUnavailable: 'Текущие данные недоступны', batteryPartial: 'Часть показателей недоступна',
+      battery12v: 'АКБ 12 V', battery12vSupply: 'Питание 12 V', voltsUnit: 'V', batteryCurrent: 'Текущее состояние авто', batteryUnavailable: 'Текущие данные недоступны', batteryPartial: 'Часть показателей недоступна',
       selectView: 'Выберите вид камеры', selectLayout: 'Выберите компоновку камер', selectCamera: 'Выберите отдельную камеру', expand: 'На весь экран', minimize: 'Выйти из полного экрана', loading: 'Загрузка записей…', loadError: 'Не удалось загрузить записи.', retryLoad: 'Загрузить записи снова',
       clips: 'Записи', tablet: 'Планшет', sd: 'SD-карта', noRecordings: 'За этот день записей нет.', archiveError: 'Эта запись недоступна.', back: 'К записям',
       yellowEvents: 'Жёлтые события', redEvents: 'Красные события', duration: 'Длительность', allRecordings: 'Все записи',
@@ -103,7 +103,7 @@
       lowBattery: '电池保护限制已暂停查看。', ended: '此会话已结束。', replacedTitle: '会话已结束', replaced: '另一台设备已连接。', errorTitle: '连接不可用', error: '无法完成摄像头连接。', retry: '重试', signInAgain: '重新登录',
       invalidPassword: '密码错误。', busy: '会话正在使用，请稍后重试。', retryLater: '请稍候再试。', unauthorized: '此会话已不再授权。',
       chargeUnavailable: '电池保护数据不可用：', soc: 'SOC', voltage: '12 V', chargeSuffix: '缺少读数时无法启用保护。',
-      battery12v: '12 V 电池', voltsUnit: 'V', batteryCurrent: '车辆当前状态', batteryUnavailable: '当前数据不可用', batteryPartial: '部分读数不可用',
+      battery12v: '12 V 电池', battery12vSupply: '12 V 供电', voltsUnit: 'V', batteryCurrent: '车辆当前状态', batteryUnavailable: '当前数据不可用', batteryPartial: '部分读数不可用',
       selectView: '选择摄像头画面', selectLayout: '选择摄像头布局', selectCamera: '选择单个摄像头', expand: '全屏', minimize: '退出全屏', loading: '正在加载录像…', loadError: '无法加载录像。', retryLoad: '重新加载录像',
       clips: '录像', tablet: '平板', sd: 'SD 卡', noRecordings: '这一天没有录像。', archiveError: '此录像不可用。', back: '返回录像列表',
       yellowEvents: '黄色事件', redEvents: '红色事件', duration: '时长', allRecordings: '全部录像',
@@ -359,11 +359,14 @@
   }
 
   function batteryPanel() {
-    return `<section class="telemetry" aria-label="${escapeHtml(text.batteryCurrent)}"><span class="telemetry-item">${icon('battery')}<span class="telemetry-label">${escapeHtml(text.soc)}</span><strong id="battery-soc">—</strong></span><span class="telemetry-item">${icon('zap')}<span class="telemetry-label">${escapeHtml(text.battery12v)}</span><strong id="battery-voltage">—</strong></span><span class="telemetry-note" id="battery-note">${escapeHtml(text.batteryUnavailable)}</span></section>`;
+    return `<section class="telemetry" aria-label="${escapeHtml(text.batteryCurrent)}"><span class="telemetry-item">${icon('battery')}<span class="telemetry-label">${escapeHtml(text.soc)}</span><strong id="battery-soc">—</strong></span><span class="telemetry-item" id="battery-voltage-item">${icon('zap')}<span class="telemetry-label" id="battery-voltage-label">${escapeHtml(text.battery12v)}</span><strong id="battery-voltage">—</strong></span><span class="telemetry-note" id="battery-note">${escapeHtml(text.batteryUnavailable)}</span></section>`;
   }
 
   function applyBatterySnapshot(battery, requestedAt = Date.now()) {
     state.battery = battery && typeof battery === 'object' ? battery : null;
+    // The owner's 12 V choice survives an expired sample: 0 none, 1 battery, 2 supply.
+    const source = state.battery?.voltageSource;
+    if (Number.isInteger(source) && source >= 0 && source <= 2) state.voltageSource = source;
     const lifetime = state.battery?.validForMs;
     // Include request transit time; never extend an old helper sample on each HTTP poll.
     state.batteryExpiresAt = Number.isFinite(lifetime) && lifetime > 0
@@ -380,15 +383,20 @@
       Date.now() < state.batteryExpiresAt ? state.battery : null;
     const mask = value?.missingMetrics;
     const validMask = Number.isInteger(mask) && mask >= 0 && mask <= 3;
-    const soc = validMask && !(mask & 1) && Number.isInteger(value.socPercent) &&
-      value.socPercent >= 0 && value.socPercent <= 100 ? value.socPercent : null;
-    const voltage = validMask && !(mask & 2) && Number.isFinite(value.voltageVolts) &&
-      value.voltageVolts > 0 && value.voltageVolts <= 20 ? value.voltageVolts : null;
+    // Any number is shown as read; the helper already drops OEM service codes and read errors.
+    const soc = validMask && !(mask & 1) && Number.isInteger(value.socPercent) ? value.socPercent : null;
+    const voltage = validMask && !(mask & 2) && Number.isFinite(value.voltageVolts) ? value.voltageVolts : null;
+    const source = state.voltageSource ?? 1;
+    const voltageItem = document.getElementById('battery-voltage-item');
+    const voltageLabel = document.getElementById('battery-voltage-label');
+    if (voltageItem) voltageItem.hidden = source === 0;
+    if (voltageLabel) voltageLabel.textContent = source === 2 ? text.battery12vSupply : text.battery12v;
     socNode.textContent = soc === null ? '—' : `${soc} %`;
     voltageNode.textContent = voltage === null ? '—' : `${new Intl.NumberFormat(localeTags[locale], {
       minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(voltage)} ${text.voltsUnit}`;
-    note.textContent = soc === null && voltage === null ? text.batteryUnavailable
-      : soc === null || voltage === null ? `${text.batteryCurrent} · ${text.batteryPartial}` : text.batteryCurrent;
+    const voltageMissing = source !== 0 && voltage === null;
+    note.textContent = soc === null && (source === 0 || voltage === null) ? text.batteryUnavailable
+      : soc === null || voltageMissing ? `${text.batteryCurrent} · ${text.batteryPartial}` : text.batteryCurrent;
   }
 
   function modePanel() {

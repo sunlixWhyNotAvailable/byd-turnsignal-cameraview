@@ -14,11 +14,15 @@
     <string name="cameras_battery_notice">"这些摄像头功能可能会在车辆关闭时保持摄像头运行并消耗电量。实际消耗取决于车辆和使用情况，不一定与哨兵模式相同。"</string>
     <string name="cameras_battery_title">"低电量时暂停摄像头功能"</string>
     <string name="cameras_low_voltage">"12V蓄电池"</string>
+    <string name="cameras_low_voltage_supply">"12V供电"</string>
+    <string name="cameras_cutoff_now">"当前 %1$s"</string>
+    <string name="cameras_battery_12v_choice">"两行12V读取车辆的不同数据源，哪一个准确取决于车型。可启用其中一行或全部关闭：启用一行会关闭另一行。"</string>
     <string name="cameras_volts">"伏"</string>
-    <string name="cameras_battery_shared">"移动检测、平板显示、录像和远程查看共用SOC与12V阈值。任一指标达到或低于阈值时，这些摄像头功能会暂停，但不会更改开关。"</string>
+    <string name="cameras_battery_shared">"移动检测、平板显示、录像和远程查看共用SOC与12V阈值。任一已启用的指标达到或低于阈值时，这些摄像头功能会暂停，但不会更改开关。"</string>
     <string name="cameras_charge_paused">"电量保护已启用（%1$s）。摄像头功能已暂停，等待满足恢复条件的读数。"</string>
     <string name="cameras_charge_unavailable">"无法获取电量读数：%1$s。"</string>
     <string name="cameras_charge_readings">"SOC：%1$s · %2$s：%3$s"</string>
+    <string name="cameras_charge_readings_soc">"SOC：%1$s"</string>
     <string name="cameras_charge_state_error">"无法恢复或保存保护状态。详情请查看日志。"</string>
     <string name="cameras_allow_viewing">"允许远程查看"</string>
     <string name="cameras_internal">"显示车内摄像头"</string>

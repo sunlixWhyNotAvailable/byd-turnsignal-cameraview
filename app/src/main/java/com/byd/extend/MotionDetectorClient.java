@@ -324,6 +324,27 @@ public final class MotionDetectorClient implements AutoCloseable, MotionMediaLib
 
     IBinder ensureCheckWorker() { return ensureWorker(false); }
 
+    /**
+     * Settings-screen lease: the worker reads SOC and both 12V sources while this is polled.
+     * Only the first poll of a screen visit may launch the worker; later polls never retry ADB.
+     */
+    public CameraChargePolicy.State observeChargeForUi(boolean launchWorker) throws Exception {
+        IBinder target = launchWorker ? ensureCheckWorker() : verifiedWorker(context);
+        Parcel data = Parcel.obtain(), reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(MotionDetectorProtocol.DESCRIPTOR);
+            data.writeString(MotionConfig.read(context).toJson());
+            if (!target.transact(MotionDetectorProtocol.TX_UI_CHARGE, data, reply, 0))
+                throw new IllegalStateException("settings camera charge read unavailable");
+            reply.readException();
+            CameraChargePolicy.State state = MotionDetectorProtocol.readChargeState(reply);
+            if (reply.dataAvail() != 0)
+                throw new IllegalStateException("settings camera charge reply has trailing data");
+            CameraChargeTelemetry.publish(state);
+            return state;
+        } finally { data.recycle(); reply.recycle(); }
+    }
+
     private IBinder ensureWorker(boolean replaceObsolete) {
         try {
             IBinder candidate = resolveWorker();

@@ -19,15 +19,77 @@ public class CameraChargePolicyTest {
         assertFalse(missing.isBlocked());
         assertTrue(missing.shouldWarnUnavailable());
 
-        CameraChargePolicy.State zeroVoltage = policy.updateVoltage(0.0f);
-        assertNull(zeroVoltage.voltageVolts());
-        assertFalse(zeroVoltage.isBlocked());
-        assertTrue(zeroVoltage.isVoltageUnavailable());
+        CameraChargePolicy.State serviceVoltage = policy.updateVoltage(-2.1474826E9f);
+        assertNull(serviceVoltage.voltageVolts());
+        assertFalse(serviceVoltage.isBlocked());
+        assertTrue(serviceVoltage.isVoltageUnavailable());
 
         CameraChargePolicy.State validLowSoc = policy.updateSoc(0);
         assertTrue(validLowSoc.isBlocked());
         assertEquals(CameraChargePolicy.CAUSE_SOC, validLowSoc.lowCauses());
         assertTrue(validLowSoc.shouldWarnUnavailable());
+    }
+
+    @Test public void onlyServiceCodesAreUnavailableAndAnyOtherNumberIsAReading() throws Exception {
+        CameraChargePolicy policy = newPolicy();
+        policy.setMonitoring(true);
+        for (int code : new int[] {-2147482648, -2147482647, -2147482646, -2147482645, -2147482644,
+                Integer.MIN_VALUE, -10011, 65535}) {
+            assertTrue(Integer.toString(code), policy.updateSoc(code).isSocUnavailable());
+        }
+        for (float code : new float[] {Float.NaN, Float.POSITIVE_INFINITY, -2.1474826E9f, -10011f, 65535f}) {
+            assertTrue(Float.toString(code), policy.updateVoltage(code).isVoltageUnavailable());
+        }
+        CameraChargePolicy.State highSoc = policy.updateSoc(250);
+        assertEquals(Integer.valueOf(250), highSoc.socPercent());
+        assertFalse(highSoc.isBlocked());
+        CameraChargePolicy.State zeroVoltage = policy.updateVoltage(0.0f);
+        assertEquals(0.0f, zeroVoltage.voltageVolts(), 0.0f);
+        assertEquals(CameraChargePolicy.CAUSE_VOLTAGE, zeroVoltage.lowCauses());
+        assertFalse(zeroVoltage.shouldWarnUnavailable());
+    }
+
+    @Test public void disabledCutoffsKeepReadingButNeverBlockAndClearTheirLatch() throws Exception {
+        CameraChargePolicy policy = newPolicy();
+        policy.setMonitoring(true);
+        policy.updateSoc(10);
+        policy.updateVoltage(8.0f, "get", 1_000L);
+        assertEquals(3, policy.snapshot().lowCauses());
+
+        policy.configure(false, 20, CameraChargePolicy.VOLTAGE_SOURCE_NONE, 124, 124);
+        CameraChargePolicy.State off = policy.updateSoc(5);
+        assertEquals(0, off.lowCauses());
+        assertEquals(Integer.valueOf(5), off.socPercent());
+        assertEquals(8.0f, off.batteryVolts(), 0.0f);
+        assertNull(off.voltageVolts());
+        assertEquals(0, policy.updateSoc(null).missingMetrics());
+        assertFalse(policy.snapshot().shouldWarnUnavailable());
+
+        policy.updateSoc(5);
+        policy.configure(true, 20, CameraChargePolicy.VOLTAGE_SOURCE_NONE, 124, 124);
+        assertEquals(CameraChargePolicy.CAUSE_SOC, policy.snapshot().lowCauses());
+    }
+
+    @Test public void selectedSupplySourceUsesItsOwnThresholdAndSwitchReevaluatesAtOnce() throws Exception {
+        CameraChargePolicy policy = newPolicy();
+        policy.setMonitoring(true);
+        policy.configure(true, 20, CameraChargePolicy.VOLTAGE_SOURCE_BATTERY, 124, 130);
+        policy.updateSoc(80);
+        policy.updateVoltage(8.0f, "get", 1_000L);
+        policy.updateSupplyVoltage(13.7f, "callback", 1_500L);
+        assertEquals(CameraChargePolicy.CAUSE_VOLTAGE, policy.snapshot().lowCauses());
+
+        policy.configure(true, 20, CameraChargePolicy.VOLTAGE_SOURCE_SUPPLY, 124, 130);
+        CameraChargePolicy.State supply = policy.snapshot();
+        assertEquals(0, supply.lowCauses());
+        assertEquals(13.7f, supply.voltageVolts(), 0.0001f);
+        assertEquals(8.0f, supply.batteryVolts(), 0.0f);
+        assertEquals(130, supply.voltageThresholdTenths());
+        assertEquals("callback", supply.voltageOrigin());
+        assertTrue(policy.updateSupplyVoltage(13.0f, "get", 2_000L).isBlocked());
+        // The unselected field never drives recovery.
+        policy.updateVoltage(14.0f, "get", 3_000L);
+        assertTrue(policy.updateVoltage(14.0f, "get", 9_000L).isBlocked());
     }
 
     @Test public void lowUnknownSafeClearsOnlyItsOwnCauseAndLatchSurvivesPolicyReopen()

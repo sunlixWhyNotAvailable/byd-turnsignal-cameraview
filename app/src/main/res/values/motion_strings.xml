@@ -14,11 +14,15 @@
     <string name="cameras_battery_notice">"These camera features may keep cameras active while the vehicle is off and use battery power.\nConsumption varies by vehicle and use; it is not necessarily the same as Sentry mode."</string>
     <string name="cameras_battery_title">"Pause camera features at low battery"</string>
     <string name="cameras_low_voltage">"12V battery"</string>
+    <string name="cameras_low_voltage_supply">"12V supply"</string>
+    <string name="cameras_cutoff_now">"now %1$s"</string>
+    <string name="cameras_battery_12v_choice">"The two 12V rows read different vehicle sources; which one is accurate depends on the model. Enable one row or disable both: enabling one turns the other off."</string>
     <string name="cameras_volts">"V"</string>
-    <string name="cameras_battery_shared">"SOC and 12V thresholds are shared by motion detection, tablet display, recording and remote viewing. At or below either threshold, these camera features pause without changing their switches."</string>
+    <string name="cameras_battery_shared">"SOC and 12V thresholds are shared by motion detection, tablet display, recording and remote viewing. At or below any enabled threshold, these camera features pause without changing their switches."</string>
     <string name="cameras_charge_paused">"Charge protection is active (%1$s). Camera features are paused, awaiting readings that allow recovery."</string>
     <string name="cameras_charge_unavailable">"Charge readings unavailable: %1$s."</string>
     <string name="cameras_charge_readings">"SOC: %1$s · %2$s: %3$s"</string>
+    <string name="cameras_charge_readings_soc">"SOC: %1$s"</string>
     <string name="cameras_charge_state_error">"The protection state could not be restored or saved. Details are in the logs."</string>
     <string name="cameras_allow_viewing">"Allow remote viewing"</string>
     <string name="cameras_internal">"Show interior cameras"</string>

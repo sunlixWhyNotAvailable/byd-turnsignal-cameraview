@@ -179,23 +179,8 @@ internal fun FormScope.MotionIntegrationScreen(
     var archiveRefreshKey by remember { mutableIntStateOf(0) }
     var checkupOpen by rememberSaveable { mutableStateOf(false) }
     val chargeState = rememberCameraChargeState(context)
-    var socThreshold by remember(context) {
-        mutableIntStateOf(CameraChargeSettings.getSocThresholdPercent(context).coerceIn(10, 90))
-    }
-    var voltageThreshold by remember(context) {
-        mutableFloatStateOf(CameraChargeSettings.getVoltageThresholdVolts(context).coerceIn(12f, 13f))
-    }
     val battery: @Composable () -> Unit = {
-        CameraChargeSettingsSection(colors, strings, chargeState, socThreshold, voltageThreshold,
-            enabled = anyModeEnabled,
-            onSocThreshold = {
-                socThreshold = it
-                CameraChargeSettings.setSocThresholdPercent(context, it)
-            },
-            onVoltageThreshold = {
-                voltageThreshold = it
-                CameraChargeSettings.setVoltageThresholdVolts(context, it)
-            })
+        CameraChargeSettingsSection(colors, strings, chargeState, enabled = anyModeEnabled)
     }
     val archivePlayerOpen = archiveState.playerEntry != null
     DisposableEffect(archiveState) {

@@ -115,6 +115,9 @@ public final class MotionDetectorShellMain {
             null, null, CameraChargePolicy.MISSING_SOC | CameraChargePolicy.MISSING_VOLTAGE,
             0, false, true);
     private boolean chargeHandlingEnabled;
+    /** True while charge telemetry runs only because the app settings screen holds a UI lease. */
+    private boolean uiOwnsChargeTelemetry;
+    private final Runnable uiChargeLeaseExpiry = this::expireUiChargeLease;
     private final MotionCameraPreparation cameraPreparation;
     private final Runnable armCheck = this::advanceEligibility;
     private final Runnable telemetryRefresh = this::refreshTelemetry;
@@ -812,6 +815,15 @@ public final class MotionDetectorShellMain {
                         MotionDetectorProtocol.writeChargeState(reply, cameraChargeState);
                         return true;
                     }
+                    case MotionDetectorProtocol.TX_UI_CHARGE: {
+                        MotionConfig chargeSettings = MotionConfig.parse(data.readString());
+                        if (data.dataAvail() != 0)
+                            throw new IllegalArgumentException("UI charge payload has trailing data");
+                        CameraChargePolicy.State state = observeChargeForUi(chargeSettings);
+                        reply.writeNoException();
+                        MotionDetectorProtocol.writeChargeState(reply, state);
+                        return true;
+                    }
                     case MotionDetectorProtocol.TX_READ_CHARGE: {
                         if (data.dataAvail() != 0)
                             throw new IllegalArgumentException("charge refresh payload not empty");
@@ -1307,6 +1319,52 @@ public final class MotionDetectorShellMain {
         return awaitPendingResult(result, "camera charge refresh");
     }
 
+    /**
+     * The settings screen polls this while visible: readings stay live even with every camera feature off.
+     * An owner started here is closed when the lease lapses unless a session or check-up now needs it.
+     */
+    private CameraChargePolicy.State observeChargeForUi(MotionConfig settings) throws Exception {
+        PendingResult<CameraChargePolicy.State> result = new PendingResult<>();
+        if (!control.post(() -> {
+            try {
+                control.removeCallbacks(uiChargeLeaseExpiry);
+                control.postDelayed(uiChargeLeaseExpiry, MotionDetectorProtocol.UI_CHARGE_LEASE_MS);
+                if (cameraChargeOwner == null)
+                    cameraChargeOwner = new CameraChargeTelemetry.Owner(
+                            systemContext, control, hostOperations, this::onChargeStateChanged, this::logChargeEvent);
+                if (cameraChargeOwner.isMonitoring()) {
+                    cameraChargeOwner.configure(settings);
+                    result.succeed(cameraChargeState);
+                    return;
+                }
+                uiOwnsChargeTelemetry = true;
+                cameraChargeOwner.startForCheck(settings, (fresh, failure) -> {
+                    if (result.isDone()) return;
+                    if (failure != null) result.fail(failure);
+                    else result.succeed(fresh);
+                });
+            } catch (Throwable failure) {
+                logEvent("camera_charge_owner_failed", sessionId, "operation", "ui_lease",
+                        "failure", CameraChargeTelemetry.fullDiagnostic(failure));
+                result.fail(failure);
+            }
+        })) throw new IllegalStateException("Motion control thread refused UI charge lease");
+        return awaitPendingResult(result, "UI camera charge read");
+    }
+
+    private void expireUiChargeLease() {
+        if (!uiOwnsChargeTelemetry) return;
+        if (manualCheck != null) {
+            // A check-up that found telemetry running does not own it; release after the check-up ends.
+            control.postDelayed(uiChargeLeaseExpiry, MotionDetectorProtocol.UI_CHARGE_LEASE_MS);
+            return;
+        }
+        uiOwnsChargeTelemetry = false;
+        CameraChargeTelemetry.Owner owner = cameraChargeOwner;
+        // A started session took ownership and closes telemetry when it stops.
+        if (owner != null && (config == null || !config.anyEnabled())) owner.close();
+    }
+
     private boolean prepareRemoteViewFromBinder(String id, IBinder owner) throws Exception {
         PendingResult<Boolean> result = new PendingResult<>();
         if (!control.post(() -> {
@@ -1607,12 +1665,16 @@ public final class MotionDetectorShellMain {
         logEvent("motion_charge_transition", id,
                 "transition", transition,
                 "session_generation", sessionGeneration,
+                "soc_enabled", snapshot.isSocEnabled(),
                 "soc_percent", snapshot.socPercent() == null ? "unknown" : snapshot.socPercent(),
                 "soc_unit", "percent",
                 "soc_threshold_percent", snapshot.socThresholdPercent() < 0
                         ? "unknown" : snapshot.socThresholdPercent(),
                 "soc_origin", snapshot.socOrigin(),
                 "soc_age_ms", chargeSampleAge(snapshot.socSampleElapsedMs(), now),
+                "voltage_source", CameraChargeJournal.voltageSourceName(snapshot.voltageSource()),
+                "battery_voltage_volts", snapshot.batteryVolts() == null ? "unknown" : snapshot.batteryVolts(),
+                "supply_voltage_volts", snapshot.supplyVolts() == null ? "unknown" : snapshot.supplyVolts(),
                 "voltage_volts", snapshot.voltageVolts() == null ? "unknown" : snapshot.voltageVolts(),
                 "voltage_unit", "V",
                 "voltage_threshold_tenths", snapshot.voltageThresholdTenths() < 0

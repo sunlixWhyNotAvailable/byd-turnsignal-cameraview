@@ -7,6 +7,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.util.Log
 import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -43,9 +44,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.byd.extend.CameraChargePolicy
 import com.byd.extend.CameraChargeSettings
 import com.byd.extend.CameraChargeTelemetry
+import com.byd.extend.MotionDetectorClient
 import com.byd.extend.R
 import com.byd.extend.remote.CameraViewingController
 import com.byd.extend.remote.CameraViewingEdits
@@ -68,7 +73,10 @@ import com.byd.extend.ui.UiStrings
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -98,29 +106,126 @@ internal fun CameraChargeSettingsSection(
     colors: UiPalette,
     strings: UiStrings,
     state: CameraChargePolicy.State,
-    socThreshold: Int,
-    voltageThreshold: Float,
     enabled: Boolean,
-    onSocThreshold: (Int) -> Unit,
-    onVoltageThreshold: (Float) -> Unit,
 ) {
-    Section(strings.motionText(R.string.cameras_battery_title), colors) {
-        NumericSetting(
-            "SOC", socThreshold.toString(), "%", colors,
-            onCommit = { raw -> raw.toIntOrNull()?.let { onSocThreshold(it.coerceIn(10, 90)) } },
-            range = 10f..90f, adjustable = true, enabled = enabled, identity = "camera-charge-soc",
-        )
-        NumericSetting(
-            strings.motionText(R.string.cameras_low_voltage),
-            String.format(Locale.US, "%.1f", voltageThreshold),
-            strings.motionText(R.string.cameras_volts), colors,
-            onCommit = { raw -> raw.toFloatOrNull()?.let { onVoltageThreshold((it * 10f).roundToInt() / 10f) } },
-            range = 12f..13f, adjustable = true, adjustmentStep = 0.1f, decimalPlaces = 1,
-            identity = "camera-charge-voltage", enabled = enabled,
-        )
-        Text(strings.motionText(R.string.cameras_battery_shared), color = colors.muted, fontSize = 13.sp)
-        CameraChargeStatus(colors, strings, state)
+    val context = LocalContext.current
+    var socEnabled by remember(context) { mutableStateOf(CameraChargeSettings.isSocEnabled(context)) }
+    var socThreshold by remember(context) {
+        mutableIntStateOf(CameraChargeSettings.getSocThresholdPercent(context).coerceIn(10, 90))
     }
+    var voltageSource by remember(context) { mutableIntStateOf(CameraChargeSettings.getVoltageSource(context)) }
+    var batteryThreshold by remember(context) {
+        mutableFloatStateOf(CameraChargeSettings.getVoltageThresholdVolts(context).coerceIn(12f, 13f))
+    }
+    var supplyThreshold by remember(context) {
+        mutableFloatStateOf(CameraChargeSettings.getSupplyVoltageThresholdVolts(context).coerceIn(12f, 13f))
+    }
+    val readFailed = rememberSettingsChargeLease(context,
+        listOf(socEnabled, socThreshold, voltageSource, batteryThreshold, supplyThreshold))
+    val volts = strings.motionText(R.string.cameras_volts)
+    fun voltage(value: Float?) =
+        if (readFailed) null else value?.let { String.format(Locale.ROOT, "%.2f %s", it, volts) }
+    fun threshold(value: Float) = String.format(Locale.US, "%.1f", value)
+    fun tenths(raw: String) = raw.toFloatOrNull()?.let { (it * 10f).roundToInt() / 10f }
+    fun selectSource(source: Int) {
+        voltageSource = source
+        CameraChargeSettings.setVoltageSource(context, source)
+    }
+    Section(strings.motionText(R.string.cameras_battery_title), colors) {
+        CutoffRow("SOC", if (readFailed) null else state.socPercent()?.let { "$it %" },
+            socThreshold.toString(), "%", socEnabled, enabled, colors, strings, "camera-charge-soc", 10f..90f, 0,
+            onCommit = { raw -> raw.toIntOrNull()?.let {
+                socThreshold = it.coerceIn(10, 90)
+                CameraChargeSettings.setSocThresholdPercent(context, socThreshold)
+            } },
+            onToggle = {
+                socEnabled = it
+                CameraChargeSettings.setSocEnabled(context, it)
+            })
+        CutoffRow(strings.motionText(R.string.cameras_low_voltage), voltage(state.batteryVolts()),
+            threshold(batteryThreshold), volts, voltageSource == CameraChargePolicy.VOLTAGE_SOURCE_BATTERY,
+            enabled, colors, strings, "camera-charge-voltage", 12f..13f, 1,
+            onCommit = { raw -> tenths(raw)?.let {
+                batteryThreshold = it
+                CameraChargeSettings.setVoltageThresholdVolts(context, it)
+            } },
+            onToggle = { selectSource(if (it) CameraChargePolicy.VOLTAGE_SOURCE_BATTERY
+                else CameraChargePolicy.VOLTAGE_SOURCE_NONE) })
+        CutoffRow(strings.motionText(R.string.cameras_low_voltage_supply), voltage(state.supplyVolts()),
+            threshold(supplyThreshold), volts, voltageSource == CameraChargePolicy.VOLTAGE_SOURCE_SUPPLY,
+            enabled, colors, strings, "camera-charge-supply-voltage", 12f..13f, 1,
+            onCommit = { raw -> tenths(raw)?.let {
+                supplyThreshold = it
+                CameraChargeSettings.setSupplyVoltageThresholdVolts(context, it)
+            } },
+            onToggle = { selectSource(if (it) CameraChargePolicy.VOLTAGE_SOURCE_SUPPLY
+                else CameraChargePolicy.VOLTAGE_SOURCE_NONE) })
+        Text(strings.motionText(R.string.cameras_battery_12v_choice), color = colors.muted, fontSize = 13.sp)
+        Text(strings.motionText(R.string.cameras_battery_shared), color = colors.muted, fontSize = 13.sp)
+        CameraChargeStatus(colors, strings, state, showReadings = false)
+    }
+}
+
+/** A switched-off cutoff row is disabled except for its own switch; its reading stays live. */
+@Composable
+private fun CutoffRow(
+    title: String,
+    current: String?,
+    value: String,
+    suffix: String,
+    on: Boolean,
+    enabled: Boolean,
+    colors: UiPalette,
+    strings: UiStrings,
+    identity: String,
+    range: ClosedFloatingPointRange<Float>,
+    decimalPlaces: Int,
+    onCommit: (String) -> Unit,
+    onToggle: (Boolean) -> Unit,
+) {
+    NumericSetting(
+        title, value, suffix, colors, onCommit = onCommit, range = range, adjustable = true,
+        enabled = enabled && on, identity = identity, decimalPlaces = decimalPlaces,
+        adjustmentStep = if (decimalPlaces > 0) 0.1f else 1f,
+        beforeInput = {
+            Text(current?.let { strings.motionText(R.string.cameras_cutoff_now, it) } ?: "—", fontSize = 13.sp,
+                color = if (enabled && on) colors.muted else colors.muted.copy(alpha = 0.62f))
+        },
+        afterInput = { AppSwitch(on, onToggle, colors, compact = true, enabled = enabled, label = title) },
+    )
+}
+
+/**
+ * While the section is visible the worker reads SOC and both 12V sources, even with every camera
+ * feature off. Returns whether the latest read failed; readings then show «—».
+ */
+@Composable
+private fun rememberSettingsChargeLease(context: Context, settings: Any): Boolean {
+    var failed by remember { mutableStateOf(false) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(context, lifecycle, settings) {
+        val client = MotionDetectorClient(context)
+        try {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                var lastFailure: String? = null
+                var launch = true
+                while (true) {
+                    // ponytail: one ADB launch attempt per visit; a dead worker shows «—» until the screen returns.
+                    val allowLaunch = launch
+                    launch = false
+                    val failure = withContext(Dispatchers.IO) {
+                        try { client.observeChargeForUi(allowLaunch); null } catch (error: Exception) { error }
+                    }
+                    failed = failure != null
+                    if (failure != null && failure.toString() != lastFailure)
+                        Log.w("CameraCharge", "settings charge read failed", failure)
+                    lastFailure = failure?.toString()
+                    delay(5_000L)
+                }
+            }
+        } finally { client.close() }
+    }
+    return failed
 }
 
 @Composable
@@ -570,21 +675,26 @@ internal fun FormScope.CameraViewingScreen(
 }
 
 @Composable
-private fun CameraChargeStatus(colors: UiPalette, strings: UiStrings, state: CameraChargePolicy.State) {
+private fun CameraChargeStatus(colors: UiPalette, strings: UiStrings, state: CameraChargePolicy.State,
+    showReadings: Boolean = true) {
     if (!state.isMonitoring() && !state.isBlocked()) return
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        val soc = state.socPercent()?.let { "$it%" } ?: "—"
-        val voltage = state.voltageVolts()?.let {
-            String.format(Locale.US, "%.1f %s", it, strings.motionText(R.string.cameras_volts))
-        } ?: "—"
-        Text(strings.motionText(R.string.cameras_charge_readings,
-            soc, strings.motionText(R.string.cameras_low_voltage), voltage),
-            color = colors.muted, fontSize = 13.sp)
+        if (showReadings) {
+            val soc = state.socPercent()?.let { "$it%" } ?: "—"
+            // Like the viewer page, only the selected 12V source is shown.
+            val readings = if (state.voltageSource() == CameraChargePolicy.VOLTAGE_SOURCE_NONE)
+                strings.motionText(R.string.cameras_charge_readings_soc, soc)
+            else strings.motionText(R.string.cameras_charge_readings, soc, voltageLabel(strings, state),
+                state.voltageVolts()?.let {
+                    String.format(Locale.US, "%.1f %s", it, strings.motionText(R.string.cameras_volts))
+                } ?: "—")
+            Text(readings, color = colors.muted, fontSize = 13.sp)
+        }
         if (state.isBlocked()) {
             val causes = buildList {
                 if (state.lowCauses() and CameraChargePolicy.CAUSE_SOC != 0) add("SOC")
                 if (state.lowCauses() and CameraChargePolicy.CAUSE_VOLTAGE != 0)
-                    add(strings.motionText(R.string.cameras_low_voltage))
+                    add(voltageLabel(strings, state))
             }.joinToString(" / ")
             Text(strings.motionText(R.string.cameras_charge_paused, causes),
                 color = colors.yellow, fontSize = 13.sp)
@@ -602,10 +712,14 @@ private fun CameraChargeStatus(colors: UiPalette, strings: UiStrings, state: Cam
 private fun chargeUnavailableText(strings: UiStrings, state: CameraChargePolicy.State): String {
     val missing = buildList {
         if (state.isSocUnavailable()) add("SOC")
-        if (state.isVoltageUnavailable()) add(strings.motionText(R.string.cameras_low_voltage))
+        if (state.isVoltageUnavailable()) add(voltageLabel(strings, state))
     }.joinToString(" / ")
     return strings.motionText(R.string.cameras_charge_unavailable, missing)
 }
+
+private fun voltageLabel(strings: UiStrings, state: CameraChargePolicy.State): String = strings.motionText(
+    if (state.voltageSource() == CameraChargePolicy.VOLTAGE_SOURCE_SUPPLY) R.string.cameras_low_voltage_supply
+    else R.string.cameras_low_voltage)
 
 @Composable
 private fun ConnectionField(

@@ -27,6 +27,8 @@ public final class MotionConfig {
     public final boolean screenOffAfterCellular;
     public final long cellularGeneration;
     public final int chargeSocThresholdPercent, chargeVoltageThresholdTenths;
+    public final boolean chargeSocEnabled;
+    public final int chargeVoltageSource, chargeSupplyVoltageThresholdTenths;
     public final int recordingSensitivity;
     public final int lockCondition, beforeSeconds, afterSeconds, quality;
     public final boolean primarySd, fallbackEnabled, internalKeepFree, sdKeepFree, oemCleanup;
@@ -60,6 +62,15 @@ public final class MotionConfig {
                 CameraChargeSettings.MIN_SOC_THRESHOLD_PERCENT,
                 CameraChargeSettings.MAX_SOC_THRESHOLD_PERCENT);
         chargeVoltageThresholdTenths = bounded(json.optInt("chargeVoltageTenths",
+                Math.round(CameraChargeSettings.DEFAULT_VOLTAGE_THRESHOLD_VOLTS * 10.0f)),
+                CameraChargeSettings.MIN_VOLTAGE_THRESHOLD_TENTHS,
+                CameraChargeSettings.MAX_VOLTAGE_THRESHOLD_TENTHS);
+        chargeSocEnabled = json.optBoolean("chargeSocEnabled", true);
+        int source = json.optInt("chargeVoltageSource", CameraChargePolicy.VOLTAGE_SOURCE_BATTERY);
+        // Same fallback as CameraChargeSettings: an unknown source means the original battery field.
+        chargeVoltageSource = source >= CameraChargePolicy.VOLTAGE_SOURCE_NONE
+                && source <= CameraChargePolicy.VOLTAGE_SOURCE_SUPPLY ? source : CameraChargePolicy.VOLTAGE_SOURCE_BATTERY;
+        chargeSupplyVoltageThresholdTenths = bounded(json.optInt("chargeSupplyVoltageTenths",
                 Math.round(CameraChargeSettings.DEFAULT_VOLTAGE_THRESHOLD_VOLTS * 10.0f)),
                 CameraChargeSettings.MIN_VOLTAGE_THRESHOLD_TENTHS,
                 CameraChargeSettings.MAX_VOLTAGE_THRESHOLD_TENTHS);
@@ -106,6 +117,9 @@ public final class MotionConfig {
             json.put("remoteViewingEnabled", CameraChargeSettings.isRemoteViewingEnabled(context));
             json.put("chargeSocThreshold", CameraChargeSettings.getSocThresholdPercent(context));
             json.put("chargeVoltageTenths", CameraChargeSettings.getVoltageThresholdTenths(context));
+            json.put("chargeSocEnabled", CameraChargeSettings.isSocEnabled(context));
+            json.put("chargeVoltageSource", CameraChargeSettings.getVoltageSource(context));
+            json.put("chargeSupplyVoltageTenths", CameraChargeSettings.getSupplyVoltageThresholdTenths(context));
         } catch (JSONException impossible) { throw new IllegalStateException(impossible); }
         return new MotionConfig(json);
     }
@@ -177,6 +191,9 @@ public final class MotionConfig {
                 && remoteViewingEnabled == other.remoteViewingEnabled
                 && chargeSocThresholdPercent == other.chargeSocThresholdPercent
                 && chargeVoltageThresholdTenths == other.chargeVoltageThresholdTenths
+                && chargeSocEnabled == other.chargeSocEnabled
+                && chargeVoltageSource == other.chargeVoltageSource
+                && chargeSupplyVoltageThresholdTenths == other.chargeSupplyVoltageThresholdTenths
                 && lockCondition == other.lockCondition
                 && beforeSeconds == other.beforeSeconds && afterSeconds == other.afterSeconds
                 && quality == other.quality && primarySd == other.primarySd
@@ -205,6 +222,9 @@ public final class MotionConfig {
                     .put("remoteViewingEnabled", remoteViewingEnabled)
                     .put("chargeSocThreshold", chargeSocThresholdPercent)
                     .put("chargeVoltageTenths", chargeVoltageThresholdTenths)
+                    .put("chargeSocEnabled", chargeSocEnabled)
+                    .put("chargeVoltageSource", chargeVoltageSource)
+                    .put("chargeSupplyVoltageTenths", chargeSupplyVoltageThresholdTenths)
                     .put("recordingSensitivity", recordingSensitivity)
                     .put("audio", audioEnabled).put("lock", lockCondition)
                     .put("before", beforeSeconds).put("after", afterSeconds).put("quality", quality)

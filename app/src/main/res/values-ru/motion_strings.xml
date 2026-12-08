@@ -14,11 +14,15 @@
     <string name="cameras_battery_notice">"Эти функции камер могут оставлять камеры активными при выключенном авто и расходовать заряд аккумулятора.\nРасход зависит от автомобиля и использования; он не обязательно такой же, как в режиме Sentry."</string>
     <string name="cameras_battery_title">"Приостанавливать функции камер при низком заряде"</string>
     <string name="cameras_low_voltage">"12В АКБ"</string>
+    <string name="cameras_low_voltage_supply">"12В питание"</string>
+    <string name="cameras_cutoff_now">"сейчас %1$s"</string>
+    <string name="cameras_battery_12v_choice">"Две строки 12В берут значение из разных источников авто; какой из них правильный, зависит от модели. Можно включить одну строку или выключить обе: включение одной выключает другую."</string>
     <string name="cameras_volts">"В"</string>
-    <string name="cameras_battery_shared">"Пороги SOC и 12В АКБ общие для обнаружения движения, показа на планшете, записи и удалённого просмотра. При достижении любого порога эти функции приостанавливаются без изменения переключателей."</string>
+    <string name="cameras_battery_shared">"Пороги SOC и 12В общие для обнаружения движения, показа на планшете, записи и удалённого просмотра. При достижении любого включённого порога эти функции приостанавливаются без изменения переключателей."</string>
     <string name="cameras_charge_paused">"Защита по заряду активна (%1$s). Функции камер приостановлены до получения показателей, позволяющих возобновить работу."</string>
     <string name="cameras_charge_unavailable">"Недоступны показатели заряда: %1$s."</string>
     <string name="cameras_charge_readings">"SOC: %1$s · %2$s: %3$s"</string>
+    <string name="cameras_charge_readings_soc">"SOC: %1$s"</string>
     <string name="cameras_charge_state_error">"Не удалось восстановить или сохранить состояние защиты. Подробности — в логах."</string>
     <string name="cameras_allow_viewing">"Разрешить удалённый просмотр"</string>
     <string name="cameras_internal">"Показывать внутренние камеры"</string>

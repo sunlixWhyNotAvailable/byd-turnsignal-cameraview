@@ -153,5 +153,23 @@ public class MotionConfigTest {
         assertTrue(reopened.remoteViewingEnabled);
         assertEquals(35, reopened.chargeSocThresholdPercent);
         assertEquals(127, reopened.chargeVoltageThresholdTenths);
+        assertTrue(reopened.chargeSocEnabled);
+        assertEquals(CameraChargePolicy.VOLTAGE_SOURCE_BATTERY, reopened.chargeVoltageSource);
+    }
+
+    @Test public void chargeCutoffSwitchesRoundTripAndSourceIsBounded() throws Exception {
+        MotionConfig config = MotionConfig.parse("{\"chargeSocEnabled\":false,\"chargeVoltageSource\":2,"
+                + "\"chargeVoltageTenths\":124,\"chargeSupplyVoltageTenths\":129}");
+        MotionConfig reopened = MotionConfig.parse(config.toJson());
+        assertFalse(reopened.chargeSocEnabled);
+        assertEquals(CameraChargePolicy.VOLTAGE_SOURCE_SUPPLY, reopened.chargeVoltageSource);
+        assertEquals(129, reopened.chargeSupplyVoltageThresholdTenths);
+        MotionConfig base = MotionConfig.parse("{\"recordingSensitivity\":1,\"chargeVoltageSource\":1}");
+        assertTrue(MotionConfig.parse("{\"recordingSensitivity\":2,\"chargeVoltageSource\":1}")
+                .onlyRecordingSensitivityDiffersFrom(base));
+        assertFalse(MotionConfig.parse("{\"recordingSensitivity\":2,\"chargeVoltageSource\":0}")
+                .onlyRecordingSensitivityDiffersFrom(base));
+        assertEquals(CameraChargePolicy.VOLTAGE_SOURCE_BATTERY,
+                MotionConfig.parse("{\"chargeVoltageSource\":7}").chargeVoltageSource);
     }
 }
