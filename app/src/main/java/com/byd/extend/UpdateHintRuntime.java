@@ -52,6 +52,8 @@ public final class UpdateHintRuntime implements Application.ActivityLifecycleCal
     private WeakReference<DownloadListener> downloadListener = new WeakReference<>(null);
     private DownloadSnapshot downloadOperation;
     private CancellationSignal downloadCancellation;
+    private String autoInstallResultId;
+    private final Runnable authorizationChanged = () -> main.post(this::runAutoInstall);
     private AppUpdateManager.UpdateInfo available;
     private volatile boolean manualCheckDialogRequested;
     private boolean shutdown;
@@ -100,20 +102,16 @@ public final class UpdateHintRuntime implements Application.ActivityLifecycleCal
         final String error;
         final boolean installerError;
         final boolean dialogVisible;
-        final boolean initialInstallerHandoffEligible;
-        final boolean initialInstallerHandoffAttempted;
         /** User-facing failure category; {@link #error} keeps the raw English diagnostic. */
         final AppUpdateManager.Failure failure;
 
         DownloadSnapshot(AppUpdateManager.UpdateInfo info, DownloadPhase phase, int progress,
                 File file, String error, boolean installerError, boolean dialogVisible) {
-            this(info, phase, progress, file, error, installerError, dialogVisible, false, false,
-                    null);
+            this(info, phase, progress, file, error, installerError, dialogVisible, null);
         }
 
         private DownloadSnapshot(AppUpdateManager.UpdateInfo info, DownloadPhase phase, int progress,
                 File file, String error, boolean installerError, boolean dialogVisible,
-                boolean initialInstallerHandoffEligible, boolean initialInstallerHandoffAttempted,
                 AppUpdateManager.Failure failure) {
             this.info = info;
             this.phase = phase;
@@ -122,38 +120,27 @@ public final class UpdateHintRuntime implements Application.ActivityLifecycleCal
             this.error = error;
             this.installerError = installerError;
             this.dialogVisible = dialogVisible;
-            this.initialInstallerHandoffEligible = initialInstallerHandoffEligible;
-            this.initialInstallerHandoffAttempted = initialInstallerHandoffAttempted;
             this.failure = failure;
         }
 
         DownloadSnapshot withProgress(int value) {
             return new DownloadSnapshot(info, phase, value, file, error,
-                    installerError, dialogVisible, initialInstallerHandoffEligible,
-                    initialInstallerHandoffAttempted, failure);
+                    installerError, dialogVisible, failure);
         }
 
         DownloadSnapshot withPhase(DownloadPhase value, String message, boolean failedInstaller) {
             return new DownloadSnapshot(info, value, progress, file, message,
-                    failedInstaller, dialogVisible, initialInstallerHandoffEligible,
-                    initialInstallerHandoffAttempted, null);
+                    failedInstaller, dialogVisible, null);
         }
 
         DownloadSnapshot withFailure(AppUpdateManager.Failure value) {
             return new DownloadSnapshot(info, phase, progress, file, error,
-                    installerError, dialogVisible, initialInstallerHandoffEligible,
-                    initialInstallerHandoffAttempted, value);
+                    installerError, dialogVisible, value);
         }
 
         DownloadSnapshot withDialogVisible(boolean value) {
             return new DownloadSnapshot(info, phase, progress, file, error,
-                    installerError, value, value && initialInstallerHandoffEligible,
-                    initialInstallerHandoffAttempted, failure);
-        }
-
-        DownloadSnapshot withInitialInstallerHandoff(boolean eligible, boolean attempted) {
-            return new DownloadSnapshot(info, phase, progress, file, error,
-                    installerError, dialogVisible, eligible, attempted, failure);
+                    installerError, value, failure);
         }
     }
 
@@ -310,20 +297,20 @@ public final class UpdateHintRuntime implements Application.ActivityLifecycleCal
         notifyDownloadListener(cancelled);
         return true;
     }
-    boolean installReady(Activity activity) {
+    boolean installReady(Context launcher) {
+        autoInstallResultId = null; // A manual install during RSA supersedes the deferred offer.
         DownloadSnapshot current;
         synchronized (downloadLock) {
             current = downloadOperation;
             if (current == null || current.phase != DownloadPhase.READY || current.file == null) {
                 return false;
             }
-            downloadOperation = current.withInitialInstallerHandoff(false, true)
-                    .withPhase(DownloadPhase.INSTALLING, null, false);
+            downloadOperation = current.withPhase(DownloadPhase.INSTALLING, null, false);
             current = downloadOperation;
         }
         notifyDownloadListener(current);
         try {
-            manager.install(activity, current.info, current.file);
+            manager.install(launcher, current.info, current.file);
             synchronized (downloadLock) {
                 if (downloadOperation != null
                         && downloadOperation.info.resultId.equals(current.info.resultId)) {
@@ -350,16 +337,32 @@ public final class UpdateHintRuntime implements Application.ActivityLifecycleCal
         }
     }
 
-    boolean claimInitialInstallerHandoff(String resultId) {
-        synchronized (downloadLock) {
-            DownloadSnapshot current = downloadOperation;
-            if (current == null || current.phase != DownloadPhase.READY || current.file == null
-                    || !current.dialogVisible || !current.initialInstallerHandoffEligible
-                    || current.initialInstallerHandoffAttempted
-                    || !current.info.resultId.equals(resultId)) return false;
-            downloadOperation = current.withInitialInstallerHandoff(false, true);
-            return true;
+    /** Main thread: offer the installer once per finished download, like HUD, with or without UI. */
+    private void autoInstall(String resultId) {
+        autoInstallResultId = resultId;
+        // Register before reading pending(): an RSA prompt that ends in between still wakes us.
+        LocalAdbClient.AUTHORIZATION.addListener(authorizationChanged);
+        runAutoInstall();
+        if (autoInstallResultId != null) {
+            diagnostic("install_auto", "deferred=adb_authorization result=" + resultId);
         }
+    }
+
+    private void runAutoInstall() {
+        String resultId = autoInstallResultId;
+        if (resultId == null || LocalAdbClient.AUTHORIZATION.pending()) return;
+        autoInstallResultId = null;
+        LocalAdbClient.AUTHORIZATION.removeListener(authorizationChanged);
+        DownloadSnapshot current = downloadOperation();
+        if (current == null || current.phase != DownloadPhase.READY || current.file == null
+                || !current.info.resultId.equals(resultId)) {
+            diagnostic("install_auto", "skipped=stale result=" + resultId
+                    + " phase=" + (current == null ? "none" : current.phase));
+            return;
+        }
+        diagnostic("install_auto", "version=" + current.info.version
+                + " dialog_visible=" + current.dialogVisible);
+        installReady(context);
     }
 
     boolean enabled() { return preferences.getBoolean(PREF_ENABLED, true); }
@@ -449,8 +452,7 @@ public final class UpdateHintRuntime implements Application.ActivityLifecycleCal
                     || downloadOperation.phase != DownloadPhase.DOWNLOADING) return;
             downloadOperation = error == null
                     ? new DownloadSnapshot(downloadOperation.info, DownloadPhase.READY,
-                            100, file, null, false, downloadOperation.dialogVisible,
-                            downloadOperation.dialogVisible, false, null)
+                            100, file, null, false, downloadOperation.dialogVisible)
                     : new DownloadSnapshot(downloadOperation.info, DownloadPhase.FAILED,
                             downloadOperation.progress, null,
                             CellularRecovery.diagnosticDetail(error, "operation=update_download"),
@@ -461,6 +463,7 @@ public final class UpdateHintRuntime implements Application.ActivityLifecycleCal
         attempt.setOnCancelListener(null);
         autoCheck.setDownloading(false);
         notifyDownloadListener(current);
+        if (current.phase == DownloadPhase.READY) autoInstall(current.info.resultId);
     }
 
     private void notifyDownloadListener(DownloadSnapshot snapshot) {

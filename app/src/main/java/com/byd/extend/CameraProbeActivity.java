@@ -2355,9 +2355,6 @@ public final class CameraProbeActivity extends ComponentActivity
                 snapshot.phase == UpdateHintRuntime.DownloadPhase.DOWNLOADING
                         ? runtimeText(R.string.runtime_cancel)
                         : runtimeText(R.string.update_dialog_action));
-        if (shown && snapshot.phase == UpdateHintRuntime.DownloadPhase.READY) {
-            maybeStartInitialInstallerHandoff(snapshot);
-        }
         return shown;
     }
 
@@ -2419,23 +2416,6 @@ public final class CameraProbeActivity extends ComponentActivity
 
     private boolean isForegroundUpdateOwner() {
         return activityResumed && !activityDestroyed && !isFinishing();
-    }
-
-    private void maybeStartInitialInstallerHandoff(UpdateHintRuntime.DownloadSnapshot snapshot) {
-        if (snapshot == null || snapshot.phase != UpdateHintRuntime.DownloadPhase.READY
-                || !snapshot.initialInstallerHandoffEligible
-                || snapshot.initialInstallerHandoffAttempted
-                || !isForegroundUpdateOwner()
-                || runtimeDialogOwner != RuntimeDialogOwner.UPDATE
-                || productionUi == null
-                || productionUi.getState().getDialog() == null
-                || !productionUi.getState().getDialog().getUpdatePresentation()) return;
-        UpdateHintRuntime runtime = UpdateHintRuntime.get(this);
-        if (!runtime.claimInitialInstallerHandoff(snapshot.info.resultId)) return;
-        if (runtime.installReady(this)) {
-            updateInstallerOpened = true;
-            record("update_install_opened", "version", snapshot.info.version);
-        }
     }
 
     private boolean canPresentUpdateResult(boolean replacingUpdateDialog) {
