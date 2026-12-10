@@ -80,6 +80,8 @@ public final class MotionDetectorClient implements AutoCloseable, MotionMediaLib
     private volatile boolean closed;
     private String storageConfigError;
     private static final Object STORAGE_APPLY_LOCK = new Object();
+    // Runtime, viewing registration and UI clients must share the entire startup handshake.
+    private static final Object WORKER_START_LOCK = new Object();
     private int requestGeneration;
     private int configureCompletionGeneration;
     private String configureCompletionToken;
@@ -347,22 +349,25 @@ public final class MotionDetectorClient implements AutoCloseable, MotionMediaLib
 
     private IBinder ensureWorker(boolean replaceObsolete) {
         try {
-            IBinder candidate = resolveWorker();
-            WorkerIdentity identity = readIdentity(candidate);
-            if (matchesCurrentApk(identity)) {
-                configureDiagnostics(context, candidate);
+            synchronized (WORKER_START_LOCK) {
+                if (closed) throw new IllegalStateException("motion client is closed");
+                IBinder candidate = resolveWorker();
+                WorkerIdentity identity = readIdentity(candidate);
+                if (matchesCurrentApk(identity)) {
+                    configureDiagnostics(context, candidate);
+                    worker = candidate;
+                    return candidate;
+                }
+                if (candidate != null && candidate.isBinderAlive()) {
+                    if (!replaceObsolete)
+                        throw new IllegalStateException("obsolete Motion worker is left running; "
+                                + "check-up cannot interrupt it; reopen the application to complete normal worker recovery");
+                    retireObsoleteWorker(requestGeneration, candidate, identity);
+                }
+                candidate = resolveOrLaunchWorker(replaceObsolete ? "media" : "check");
                 worker = candidate;
                 return candidate;
             }
-            if (candidate != null && candidate.isBinderAlive()) {
-                if (!replaceObsolete)
-                    throw new IllegalStateException("obsolete Motion worker is left running; "
-                            + "check-up cannot interrupt it; reopen the application to complete normal worker recovery");
-                retireObsoleteWorker(requestGeneration, candidate, identity);
-            }
-            candidate = resolveOrLaunchWorker(replaceObsolete ? "media" : "check");
-            worker = candidate;
-            return candidate;
         } catch (RuntimeException error) { throw error; }
         catch (Throwable error) {
             throw new IllegalStateException("Motion worker unavailable: " + summary(error), error);
@@ -409,14 +414,18 @@ public final class MotionDetectorClient implements AutoCloseable, MotionMediaLib
         boolean workerReplyValidated = false;
         Callback requestCallback = null;
         try {
-            if (!isCurrentRequest(generation)) return;
-            IBinder candidate = resolveWorker();
-            WorkerIdentity identity = readIdentity(candidate);
-            if (!matchesCurrentApk(identity)) {
-                retireObsoleteWorker(generation, candidate, identity);
+            IBinder candidate;
+            WorkerIdentity identity;
+            synchronized (WORKER_START_LOCK) {
                 if (!isCurrentRequest(generation)) return;
-                candidate = resolveOrLaunchWorker("configure:" + requestToken);
+                candidate = resolveWorker();
                 identity = readIdentity(candidate);
+                if (!matchesCurrentApk(identity)) {
+                    retireObsoleteWorker(generation, candidate, identity);
+                    if (!isCurrentRequest(generation)) return;
+                    candidate = resolveOrLaunchWorker("configure:" + requestToken);
+                    identity = readIdentity(candidate);
+                }
             }
             if (!isCurrentRequest(generation)) return;
             if (!matchesCurrentApk(identity))

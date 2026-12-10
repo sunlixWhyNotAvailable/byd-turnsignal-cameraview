@@ -35,7 +35,7 @@ public class MotionDetectorClientTest {
     }
 
     @Test public void enabledCompletionStillRequiresAnAuthenticatedSession() throws Exception {
-        String enabled = MotionConfig.parse("{\"warning\":true}").toJson();
+        String enabled = MotionConfig.parse("{\"warning\":true,\"warningWithRecording\":false}").toJson();
         String session = java.util.UUID.randomUUID().toString().replace("-", "");
         assertFalse(MotionDetectorClient.validConfiguredSession("", enabled, 0));
         assertFalse(MotionDetectorClient.validConfiguredSession("invalid/session", enabled, 0));
