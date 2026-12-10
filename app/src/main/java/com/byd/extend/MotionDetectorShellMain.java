@@ -1156,9 +1156,11 @@ public final class MotionDetectorShellMain {
             throw new IllegalStateException("Motion session cannot accept an in-place update");
         if (recorder != null && !next.config.channels.equals(previous.channels))
             recorder.updateChannelsAfterClip(next.config.channels);
-        if (next.config.onlyCellularOrChannelChangesDifferFrom(previous)) {
+        if (next.config.onlyCellularChannelOrChargeChangesDifferFrom(previous)) {
             sessionRuntime.updateInPlaceConfig(next.config, SystemClock.elapsedRealtime());
             config = next.config;
+            if (cameraChargeOwner != null && !config.sameChargeSettings(previous))
+                cameraChargeOwner.configure(config);
             return true;
         }
         boolean modesChanged = previous.warningEnabled != next.config.warningEnabled
@@ -1182,7 +1184,8 @@ public final class MotionDetectorShellMain {
             if (startChargeTelemetry(config, id, sessionGeneration))
                 sendStatus(id, "preparing", "waiting for a fresh charge sample before camera or native preparation");
             else chargeHandlingEnabled = true;
-        }
+        } else if (cameraChargeOwner != null && !config.sameChargeSettings(previous))
+            cameraChargeOwner.configure(config);
         applyEligibilityChange(id, change);
         if (!sameSession(id)) return true;
         if (!config.warningEnabled && warning) closeWarningForStop(id);

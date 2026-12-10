@@ -170,12 +170,13 @@ public final class MotionConfig {
                 || recordingEnabled != other.recordingEnabled
                 || recordingMode != other.recordingMode || recordingRevision != other.recordingRevision
                 || !channels.equals(other.channels)
+                || !sameChargeSettings(other)
                 || recordingSensitivity != other.recordingSensitivity
                 || restoreCellular != other.restoreCellular || cellularGeneration != other.cellularGeneration
                 || screenOffAfterCellular != other.screenOffAfterCellular)
                 && sameOutsideInPlaceMotionChanges(other);
     }
-    boolean onlyCellularOrChannelChangesDifferFrom(MotionConfig other) {
+    boolean onlyCellularChannelOrChargeChangesDifferFrom(MotionConfig other) {
         return other != null && warningEnabled == other.warningEnabled
                 && recordingEnabled == other.recordingEnabled && recordingSensitivity == other.recordingSensitivity
                 && onlyInPlaceMotionChangesDifferFrom(other);
@@ -184,16 +185,19 @@ public final class MotionConfig {
         return other != null && recordingSensitivity != other.recordingSensitivity
                 && warningEnabled == other.warningEnabled
                 && recordingEnabled == other.recordingEnabled
+                && sameChargeSettings(other)
                 && sameOutsideInPlaceMotionChanges(other);
+    }
+    boolean sameChargeSettings(MotionConfig other) {
+        return other != null && chargeSocThresholdPercent == other.chargeSocThresholdPercent
+                && chargeVoltageThresholdTenths == other.chargeVoltageThresholdTenths
+                && chargeSocEnabled == other.chargeSocEnabled
+                && chargeVoltageSource == other.chargeVoltageSource
+                && chargeSupplyVoltageThresholdTenths == other.chargeSupplyVoltageThresholdTenths;
     }
     private boolean sameOutsideInPlaceMotionChanges(MotionConfig other) {
         return audioEnabled == other.audioEnabled
                 && remoteViewingEnabled == other.remoteViewingEnabled
-                && chargeSocThresholdPercent == other.chargeSocThresholdPercent
-                && chargeVoltageThresholdTenths == other.chargeVoltageThresholdTenths
-                && chargeSocEnabled == other.chargeSocEnabled
-                && chargeVoltageSource == other.chargeVoltageSource
-                && chargeSupplyVoltageThresholdTenths == other.chargeSupplyVoltageThresholdTenths
                 && lockCondition == other.lockCondition
                 && beforeSeconds == other.beforeSeconds && afterSeconds == other.afterSeconds
                 && quality == other.quality && primarySd == other.primarySd

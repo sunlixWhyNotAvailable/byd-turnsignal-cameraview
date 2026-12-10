@@ -94,6 +94,7 @@ public final class CameraChargePolicy {
                 || voltageSource < VOLTAGE_SOURCE_NONE || voltageSource > VOLTAGE_SOURCE_SUPPLY)
             throw new IllegalArgumentException("invalid camera charge thresholds");
         int previousThreshold = selectedThreshold();
+        int previousSocThreshold = this.socThresholdPercent;
         boolean sourceChanged = configured && this.voltageSource != voltageSource;
         boolean socEnabledNow = socEnabled && !this.socEnabled;
         configured = true;
@@ -104,12 +105,16 @@ public final class CameraChargePolicy {
         voltageThresholdTenths[VOLTAGE_SOURCE_SUPPLY] = supplyThresholdTenths;
         if (sourceChanged || previousThreshold != selectedThreshold()) resetVoltageRecovery();
         if (!socEnabled) setCause(CAUSE_SOC, false);
-        else if (socEnabledNow && socPercent != null) evaluateSoc(socPercent);
+        else if ((socEnabledNow || previousSocThreshold != socThresholdPercent) && socPercent != null)
+            evaluateSoc(socPercent);
         if (voltageSource == VOLTAGE_SOURCE_NONE) setCause(CAUSE_VOLTAGE, false);
         else if (sourceChanged) {
             setCause(CAUSE_VOLTAGE, false);
             Float current = voltageVolts[voltageSource];
             if (current != null) evaluateVoltage(current, voltageSampleElapsedMs[voltageSource]);
+        } else if (previousThreshold != selectedThreshold() && voltageVolts[voltageSource] != null) {
+            // A new low limit applies now; a cached safe value cannot start the fresh recovery window.
+            evaluateVoltage(voltageVolts[voltageSource], -1L);
         }
     }
 

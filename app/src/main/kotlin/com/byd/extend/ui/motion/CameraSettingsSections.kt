@@ -120,8 +120,7 @@ internal fun CameraChargeSettingsSection(
     var supplyThreshold by remember(context) {
         mutableFloatStateOf(CameraChargeSettings.getSupplyVoltageThresholdVolts(context).coerceIn(12f, 13f))
     }
-    val readFailed = rememberSettingsChargeLease(context,
-        listOf(socEnabled, socThreshold, voltageSource, batteryThreshold, supplyThreshold))
+    val readFailed = rememberSettingsChargeLease(context)
     val volts = strings.motionText(R.string.cameras_volts)
     fun voltage(value: Float?) =
         if (readFailed) null else value?.let { String.format(Locale.ROOT, "%.2f %s", it, volts) }
@@ -200,10 +199,10 @@ private fun CutoffRow(
  * feature off. Returns whether the latest read failed; readings then show «—».
  */
 @Composable
-private fun rememberSettingsChargeLease(context: Context, settings: Any): Boolean {
+private fun rememberSettingsChargeLease(context: Context): Boolean {
     var failed by remember { mutableStateOf(false) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(context, lifecycle, settings) {
+    LaunchedEffect(context, lifecycle) {
         val client = MotionDetectorClient(context)
         try {
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {

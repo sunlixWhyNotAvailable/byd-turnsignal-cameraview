@@ -201,7 +201,7 @@ public class CellularRecoveryContractTest {
         long revision = runtime.recordingRevision();
         JSONObject update = new JSONObject(initial.toJson()).put("cellularMode", 1).put("restoreCellular", true).put("cellularGeneration", 1);
         MotionConfig enabled = MotionConfig.parse(update.toString());
-        assertTrue(enabled.onlyCellularOrChannelChangesDifferFrom(initial));
+        assertTrue(enabled.onlyCellularChannelOrChargeChangesDifferFrom(initial));
         assertEquals(MotionSessionRuntime.Change.NONE, runtime.updateInPlaceConfig(enabled, 4_000));
         assertTrue(runtime.armed());
         assertEquals(id, runtime.sessionId());

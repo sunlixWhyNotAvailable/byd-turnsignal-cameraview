@@ -33,12 +33,12 @@ final class MotionSessionRuntime {
     Change updateInPlaceConfig(MotionConfig next, long nowMs) {
         if (nowMs < 0) throw new IllegalArgumentException("negative elapsed time");
         if (config == null || !next.onlyInPlaceMotionChangesDifferFrom(config))
-            throw new IllegalArgumentException("only Motion modes and sensitivity may change in place");
+            throw new IllegalArgumentException("only Motion modes, sensitivity, cellular, channels and charge settings may change in place");
         boolean modesChanged = config.warningEnabled != next.warningEnabled
                 || config.recordingEnabled != next.recordingEnabled;
         if (config.recordingEnabled != next.recordingEnabled) recordingRevision++;
         config = next;
-        // Sensitivity does not affect eligibility. Let the existing warm-up callback advance it.
+        // Non-mode settings do not affect Power/Lock eligibility; retain the existing warm-up.
         return modesChanged ? advance(nowMs) : Change.NONE;
     }
 

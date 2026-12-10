@@ -121,6 +121,22 @@ public class CameraChargePolicyTest {
         assertFalse(reopened.snapshot().isBlocked());
     }
 
+    @Test public void liveThresholdEditsApplyLowImmediatelyButNeedFreshVoltageRecovery() throws Exception {
+        CameraChargePolicy policy = newPolicy();
+        policy.configure(true, 20, CameraChargePolicy.VOLTAGE_SOURCE_SUPPLY, 124, 124);
+        policy.setMonitoring(true);
+        policy.updateSoc(25);
+        policy.updateSupplyVoltage(12.7f, "get", 1_000L);
+        assertFalse(policy.snapshot().isBlocked());
+
+        policy.configure(true, 30, CameraChargePolicy.VOLTAGE_SOURCE_SUPPLY, 124, 128);
+        assertEquals(CameraChargePolicy.CAUSE_SOC | CameraChargePolicy.CAUSE_VOLTAGE, policy.snapshot().lowCauses());
+        policy.configure(true, 20, CameraChargePolicy.VOLTAGE_SOURCE_SUPPLY, 124, 124);
+        assertEquals(CameraChargePolicy.CAUSE_VOLTAGE, policy.snapshot().lowCauses());
+        assertTrue(policy.updateSupplyVoltage(12.7f, "get", 20_000L).isBlocked());
+        assertFalse(policy.updateSupplyVoltage(12.7f, "get", 25_000L).isBlocked());
+    }
+
     @Test public void corruptedLatchFailsClosedUntilFreshSafeValuesClearBothCauses()
             throws Exception {
         File root = Files.createTempDirectory("camera-charge-corrupt-").toFile();
