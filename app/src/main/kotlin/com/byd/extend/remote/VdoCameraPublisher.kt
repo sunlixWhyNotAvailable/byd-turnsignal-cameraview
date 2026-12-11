@@ -223,6 +223,14 @@ internal class VdoCameraPublisher(
         }
     }
 
+    fun verifyFirstVideoFrame(sessionId: String) {
+        synchronized(lock) {
+            if (closed || accessStopped || acceptedSessionId != sessionId) return
+            val current = video ?: return
+            resources?.sdk?.verifyPublisherVideoStarted(sessionId, current.track)
+        }
+    }
+
     /** Removes only the video track and capture resources; authenticated data peers stay connected. */
     fun stopVideo() {
         synchronized(lock) { stopVideoLocked() }

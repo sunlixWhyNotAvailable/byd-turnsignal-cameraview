@@ -478,6 +478,50 @@ class VdoNinja @JvmOverloads constructor(
         }
     }
 
+    /** Fresh sender evidence at the owner's startup deadline, scoped to this exact video track. */
+    fun verifyPublisherVideoStarted(sessionId: String, track: MediaStreamTrack) {
+        val c = synchronized(lock) {
+            allConnections().firstOrNull { it.type == "publisher" && it.session == sessionId }
+        } ?: return
+        val sender = synchronized(lock) {
+            c.senders.firstOrNull { (sender, kind) -> kind == "video" && sender.track() == track }?.first
+        } ?: return
+        fun currentTrack(): Boolean = synchronized(lock) {
+            connection(c.uuid, "publisher") === c && !c.closed && c.authenticated &&
+                c.senders.any { it.first === sender } && sender.track() == track
+        }
+        fun failCurrentTrack(stage: String, failure: Throwable) =
+            failPublisherConnection(c, stage, failure, expectedVideoTrack = track)
+        try {
+            if (!currentTrack()) return
+            c.pc.getStats(sender, object : RTCStatsCollectorCallback {
+                override fun onStatsDelivered(report: RTCStatsReport) {
+                    try {
+                        if (!currentTrack()) return
+                        val outbound = report.statsMap.values.filter { stat ->
+                            stat.type == "outbound-rtp" &&
+                                ((stat.members["kind"] ?: stat.members["mediaType"]) as? String)
+                                    .equals("video", ignoreCase = true)
+                        }
+                        val frames = sumStat(outbound, "framesSent")
+                        val bytes = sumStat(outbound, "bytesSent")
+                        val detail = "outbound_video_frames_total=${frames ?: "unavailable"} " +
+                            "outbound_video_bytes_total=${bytes ?: "unavailable"} ice=${c.pc.iceConnectionState().name.lowercase()}"
+                        emitPublisherDiagnostic(c.session, "media_start_check", detail)
+                        if (frames == null || frames <= 0) {
+                            failCurrentTrack("media_start_timeout",
+                                TimeoutException("First video frame was not confirmed by the startup deadline; $detail"))
+                        }
+                    } catch (failure: Throwable) {
+                        failCurrentTrack("media_start_stats", failure)
+                    }
+                }
+            })
+        } catch (failure: Throwable) {
+            failCurrentTrack("media_start_stats", failure)
+        }
+    }
+
     private fun sumStat(stats: List<RTCStats>, key: String): Long? {
         val values = stats.mapNotNull { (it.members[key] as? Number)?.toLong() }
         return values.takeIf { it.isNotEmpty() }?.sum()
@@ -506,11 +550,15 @@ class VdoNinja @JvmOverloads constructor(
         stage: String,
         failure: Throwable,
         skipIfAdmissionCommitInProgress: Boolean = false,
+        expectedVideoTrack: MediaStreamTrack? = null,
     ) {
         if (c.type != "publisher") return
         val removed = synchronized(lock) {
             if (connection(c.uuid, "publisher") !== c ||
-                (skipIfAdmissionCommitInProgress && c.admissionCommitInProgress)) false
+                (skipIfAdmissionCommitInProgress && c.admissionCommitInProgress) ||
+                (expectedVideoTrack != null && c.senders.none {
+                    it.second == "video" && it.first.track() == expectedVideoTrack
+                })) false
             else { removeConnection(c); true }
         }
         if (!removed) return
@@ -1241,6 +1289,7 @@ class VdoNinja @JvmOverloads constructor(
     private fun sendPreparedDescription(c: VdoConnection, msg: JSONObject) {
         if (c.controlOpen) {
             val dcMsg = JSONObject().put("description", msg.get("description")).put("session", c.session)
+            if (msg.has("streamID")) dcMsg.put("streamID", msg.get("streamID"))
             if (msg.has("vector")) dcMsg.put("vector", msg.get("vector"))
             if (c.sendControl(dcMsg)) {
                 if (c.type == "publisher") emitPublisherDiagnostic(c.session, "local_sdp_send", "transport=data_channel queued=true")

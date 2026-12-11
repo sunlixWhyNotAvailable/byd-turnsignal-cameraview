@@ -982,6 +982,12 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
                         streamFailure(p, run, RuntimeFailure("media_start_timeout"), encoder.window.streamId)
                 } }, (run.deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0), TimeUnit.MILLISECONDS)
             }
+            run.publisher?.let { publisher ->
+                owner.schedule({ execute(p, run) {
+                    if (viewer === active && active.mode == "live" && run.video && sourceRun === run &&
+                        active.selection.streamId() == streamId) publisher.verifyFirstVideoFrame(active.session)
+                } }, (run.deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0), TimeUnit.MILLISECONDS)
+            }
             CameraViewingDiagnostics.detail("source_ready", p.method,
                 "$diagnostic source=${camera.sessionId()} outputStream=$streamId interiorMask=$mask")
             if (selectionCurrent()) continueExteriorPreparation(p, run, active, camera)
