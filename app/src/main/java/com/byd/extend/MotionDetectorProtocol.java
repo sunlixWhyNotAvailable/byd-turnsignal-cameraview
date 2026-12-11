@@ -187,6 +187,11 @@ public final class MotionDetectorProtocol {
                 && !hasDemandOrResources;
     }
 
+    static boolean canFinishCameraRecovery(boolean motionEnabled, boolean hasDemandOrResources, String state) {
+        return !motionEnabled && !hasDemandOrResources && !"error".equals(state)
+                && !"stopping".equals(state) && !"suspended".equals(state) && !"idle".equals(state);
+    }
+
     static boolean validSession(String sessionId) {
         return sessionId != null && sessionId.matches("[0-9a-f]{32}");
     }

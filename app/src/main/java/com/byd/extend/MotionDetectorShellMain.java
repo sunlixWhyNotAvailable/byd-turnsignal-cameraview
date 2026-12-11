@@ -2050,6 +2050,7 @@ public final class MotionDetectorShellMain {
                 check.completionDetail == null ? "" : check.completionDetail, true);
         completeCheckSensitivityUpdate();
         applyPendingSensitivity(false);
+        reconcileViewingOnlyRecovery("manual_check_finished");
     }
 
     private void completeCheckSensitivityUpdate() {
@@ -2407,6 +2408,7 @@ public final class MotionDetectorShellMain {
         if (!sameSession(id) || shuttingDown || sessionRuntime.suspended())
             throw new IllegalStateException("Motion session is not active");
         if (!callback.isBinderAlive()) throw new IllegalStateException("Motion UI callback is dead");
+        reconcileViewingOnlyRecovery("ui_observer_attach");
         detachUiOnControl(id, appCallback);
         appCallback = callback;
         cellularCallback = callback;
@@ -4019,6 +4021,25 @@ public final class MotionDetectorShellMain {
             if (prepared && (motionDemand || recordingDrain)) holdCpu(true);
             cameraPreparation.start(sessionId);
         } else cameraPreparation.stop();
+        reconcileViewingOnlyRecovery("camera_demand_updated");
+    }
+
+    private void reconcileViewingOnlyRecovery(String reason) {
+        if (config == null || !config.remoteViewingEnabled || sessionId == null || shuttingDown
+                || teardownPending || sessionRuntime.suspended()
+                || !cameraRecovering && !"camera_recovering".equals(state)) return;
+        boolean ownDemandOrResources = eligible || sessionRuntime.arming() || sessionRuntime.armed()
+                || attached || readerAttachPending || readerDetachPending
+                || reader != null || sharedSource != null || surface != null
+                || recorder != null || composer != null || recordingAttached || recordingDetachPending
+                || recordingTailActive || warning || manualCheck != null;
+        if (!MotionDetectorProtocol.canFinishCameraRecovery(config.motionEnabled(), ownDemandOrResources, state)) return;
+        String previous = state;
+        cameraRecovering = false;
+        state = cameraChargeState.isBlocked() ? "charge_blocked" : "viewing_only";
+        logEvent("motion_camera_recovery_finished", sessionId, "previous_state", previous,
+                "state", state, "reason", reason);
+        sendStatus(sessionId, state, "Motion resources released; detection is disabled");
     }
 
     private void cameraPreparationSample(String id, int power, int online, int stream, String error) {
@@ -4396,6 +4417,7 @@ public final class MotionDetectorShellMain {
     }
 
     private String postRecordingState() {
+        reconcileViewingOnlyRecovery("recording_tail_released");
         if (cameraChargeState.isBlocked()) return "charge_blocked";
         if (cameraRecovering) return "camera_recovering";
         if (warning) return warningVisible ? "warning_active" : "warning_waking";
@@ -4508,6 +4530,7 @@ public final class MotionDetectorShellMain {
         }
         if (!eligible && !warning) holdCpu(false);
         completeModeChange();
+        reconcileViewingOnlyRecovery("recording_resources_released");
         return !recordingAttached && composer == null && recorder == null;
     }
 
@@ -4856,6 +4879,7 @@ public final class MotionDetectorShellMain {
             if (sessionId != null) sendError(sessionId, "camera_surface_release", summary(error));
             return false;
         }
+        reconcileViewingOnlyRecovery("reader_resources_released");
         return true;
     }
 

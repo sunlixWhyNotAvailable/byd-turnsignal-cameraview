@@ -4690,10 +4690,10 @@ public final class CameraProbeActivity extends ComponentActivity
             } else if (id == ToggleId.ExtendedLogs) {
                 preferences.edit().putBoolean(DiagnosticLogPolicy.PREF_ENABLED, value).apply();
                 DiagnosticLogPolicy.configure(value);
-                CameraHelperService.diagnosticSettingsChanged(this);
+                CameraHelperService.diagnosticSettingsChanged(this, "user_extended_logging_toggle", value);
             } else if (id == ToggleId.RecordLogcat) {
                 preferences.edit().putBoolean(ContinuousLogcatRecorder.PREF_ENABLED, value).apply();
-                CameraHelperService.diagnosticSettingsChanged(this);
+                CameraHelperService.diagnosticSettingsChanged(this, "user_logcat_toggle", value);
             } else if (id == ToggleId.ReverseEnabled) {
                 preferences.edit().putBoolean(ReverseCameraController.PREF_ENABLED, value).apply();
                 CameraHelperService.reverseCameraSettingsChanged(this);

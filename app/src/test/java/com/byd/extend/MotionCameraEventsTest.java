@@ -4,6 +4,14 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class MotionCameraEventsTest {
+    @Test public void recoveryCanFinishOnlyAfterDisabledMotionReleasesItsOwnDemandAndResources() {
+        assertTrue(MotionDetectorProtocol.canFinishCameraRecovery(false, false, "camera_recovering"));
+        assertTrue(MotionDetectorProtocol.canFinishCameraRecovery(false, false, "charge_blocked"));
+        assertFalse(MotionDetectorProtocol.canFinishCameraRecovery(true, false, "camera_recovering"));
+        assertFalse(MotionDetectorProtocol.canFinishCameraRecovery(false, true, "camera_recovering"));
+        for (String terminal : new String[]{"error", "stopping", "suspended", "idle"})
+            assertFalse(MotionDetectorProtocol.canFinishCameraRecovery(false, false, terminal));
+    }
     @Test public void idleSourceClosureIsHarmlessOnlyWithoutMotionDemandOrResources() {
         assertTrue(MotionDetectorProtocol.isIdleProducerClose("camera_producer_closed", "source_demand_idle", false));
         assertFalse(MotionDetectorProtocol.isIdleProducerClose("camera_producer_closed", "source_demand_idle", true));

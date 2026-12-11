@@ -715,8 +715,9 @@ public final class CameraHelperService extends Service {
         requestForegroundStart(context, intent);
     }
 
-    static void diagnosticSettingsChanged(Context context) {
-        Intent intent = new Intent(context, CameraHelperService.class).setAction(ACTION_DIAGNOSTICS_CHANGED);
+    static void diagnosticSettingsChanged(Context context, String reason, boolean value) {
+        Intent intent = new Intent(context, CameraHelperService.class).setAction(ACTION_DIAGNOSTICS_CHANGED)
+                .putExtra(EXTRA_REASON, reason).putExtra(EXTRA_ENABLED, value);
         requestForegroundStart(context, intent);
     }
 
@@ -1161,8 +1162,15 @@ public final class CameraHelperService extends Service {
             if (helper != null) helper.configureLogging();
             if (cameraRuntime != null) cameraRuntime.settingsChanged("logging");
             com.byd.extend.remote.CameraViewingController.get(this).diagnosticSettingsChanged();
-            lifecycle("diagnostic_logging_changed", "extended", DiagnosticLogPolicy.extended());
-            reconcileAvasRecovery(false, "diagnostic_settings_changed");
+            SharedPreferences diagnosticSettings = getSharedPreferences("settings", MODE_PRIVATE);
+            String reason = command.reason.isEmpty() ? "diagnostic_settings_changed" : command.reason;
+            String controlId = reconcileAvasRecovery(false, reason);
+            lifecycle("diagnostic_logging_changed", "extended", DiagnosticLogPolicy.extended(),
+                    "recording_preference", diagnosticSettings.getBoolean(ContinuousLogcatRecorder.PREF_ENABLED, false),
+                    "recording_requested", logcatRecordingRequested(diagnosticSettings),
+                    "recording_gate", logcatRecordingGate(this, diagnosticSettings), "reason", reason,
+                    "toggle_value", command.reason.startsWith("user_") ? command.enabled : null,
+                    "control_id", controlId);
             return;
         }
         if (ACTION_WIFI_RETENTION_CHANGED.equals(action)) {
@@ -2060,9 +2068,13 @@ public final class CameraHelperService extends Service {
     }
 
     private boolean logcatRecordingRequested(SharedPreferences settings) {
-        return !LegacySettingsImporter.blocksRuntime(this)
-                && !GuardRecovery.isUserShutdownActive(this)
-                && settings.getBoolean(ContinuousLogcatRecorder.PREF_ENABLED, false);
+        return "allowed".equals(logcatRecordingGate(this, settings));
+    }
+
+    static String logcatRecordingGate(Context context, SharedPreferences settings) {
+        if (LegacySettingsImporter.blocksRuntime(context)) return "migration_pending";
+        if (GuardRecovery.isUserShutdownActive(context)) return "user_shutdown";
+        return settings.getBoolean(ContinuousLogcatRecorder.PREF_ENABLED, false) ? "allowed" : "preference_off";
     }
 
     private boolean wifiRetentionRequested() {
@@ -2071,7 +2083,7 @@ public final class CameraHelperService extends Service {
                 && new WifiRetentionSettings(this).enabled();
     }
 
-    private void reconcileAvasRecovery(boolean permissionTrigger, String reason) {
+    private String reconcileAvasRecovery(boolean permissionTrigger, String reason) {
         SharedPreferences settings = getSharedPreferences("settings", MODE_PRIVATE);
         boolean anyProfile = AvasNotificationAccess.hasEnabledAvasAudio(settings);
         boolean daemonRequired = avasDaemonRequired(settings);
@@ -2079,10 +2091,11 @@ public final class CameraHelperService extends Service {
         boolean wakeRequired = AvasRecoveryPolicy.wakeRequired(
                 helperRuntimeStarted, GuardRecovery.isUserShutdownActive(this), anyProfile);
         setAvasWakeLock(wakeRequired, reason);
-        if (avasRecoveryDaemon != null) avasRecoveryDaemon.reconcile(
+        String controlId = avasRecoveryDaemon == null ? "" : avasRecoveryDaemon.reconcile(
                 daemonRequired || (keepWifi && GuardRecovery.shouldRecover(this)),
                 logcatRecordingRequested(settings), keepWifi, reason);
         if (permissionTrigger) provisionAppPermissions(reason);
+        return controlId;
     }
 
     private void avasRecoveryEvent(String kind, Object[] fields) {

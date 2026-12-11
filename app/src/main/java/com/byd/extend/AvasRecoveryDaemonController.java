@@ -35,6 +35,10 @@ final class AvasRecoveryDaemonController implements AutoCloseable {
     private boolean desiredRecording;
     private boolean desiredWifi;
     private volatile boolean ownsRecovery;
+    private final String controlPrefix = java.util.UUID.randomUUID().toString();
+    private long controlSequence;
+    private IBinder lastControlledDaemon;
+    private String lastControlState = "";
 
     AvasRecoveryDaemonController(Context context, BiConsumer<String, Object[]> events,
             Consumer<Boolean> ownershipChanged) {
@@ -63,11 +67,12 @@ final class AvasRecoveryDaemonController implements AutoCloseable {
         reconcile(recovery, recording, false, reason);
     }
 
-    synchronized void reconcile(boolean recovery, boolean recording, boolean keepWifi, String reason) {
-        if (closed) return;
+    synchronized String reconcile(boolean recovery, boolean recording, boolean keepWifi, String reason) {
+        if (closed) return "";
         boolean required = recovery || recording || keepWifi;
-        if (desiredRequired != required || desiredRecovery != recovery
-                || desiredRecording != recording || desiredWifi != keepWifi) {
+        boolean changed = desiredGeneration == 0 || desiredRequired != required || desiredRecovery != recovery
+                || desiredRecording != recording || desiredWifi != keepWifi;
+        if (changed) {
             desiredRequired = required;
             desiredRecovery = recovery;
             desiredRecording = recording;
@@ -75,40 +80,55 @@ final class AvasRecoveryDaemonController implements AutoCloseable {
             desiredGeneration++;
         }
         long generation = desiredGeneration;
+        AvasRecoveryDaemonProtocol.Control request = new AvasRecoveryDaemonProtocol.Control(
+                controlPrefix + ":" + ++controlSequence, reason, generation);
+        if (changed) {
+            android.content.SharedPreferences settings = context.getSharedPreferences("settings", Context.MODE_PRIVATE);
+            emit("avas_recovery_daemon_requested", "control_id", request.id, "generation", generation,
+                    "reason", reason, "recovery", recovery, "recording_requested", recording, "keep_wifi", keepWifi,
+                    "recording_preference", settings.getBoolean(ContinuousLogcatRecorder.PREF_ENABLED, false),
+                    "recording_gate", CameraHelperService.logcatRecordingGate(context, settings));
+        }
         worker.execute(() -> {
             try {
-                reconcileOnWorker(required, recovery, recording, keepWifi, reason, generation);
+                reconcileOnWorker(required, recovery, recording, keepWifi, request);
             } finally {
                 // Policy restoration remains necessary even when the daemon is no longer needed.
                 if (isCurrent(required, generation)
                         && !LegacySettingsImporter.blocksRuntime(context)) wifiPolicy.reconcile();
             }
         });
+        return request.id;
     }
 
     private void reconcileOnWorker(boolean required, boolean recovery, boolean recording, boolean keepWifi,
-            String reason, long generation) {
+            AvasRecoveryDaemonProtocol.Control request) {
+        String reason = request.reason;
+        long generation = request.generation;
         if (!isCurrent(required, generation)) return;
         DaemonPing current = ping(resolve());
         setOwnsRecovery(recovery && current.healthy(apkIdentity));
         if (!required) {
             retryAfterMs = 0L;
             transportFailureBackoff = false;
-            if (current.binder != null) control(current.binder, false, true);
+            if (current.binder != null) control(current.binder, false, true, false, false, request);
             emit("avas_recovery_daemon_reconcile", "required", false,
-                    "reason", reason, "pid", current.pid, "status", current.error);
+                    "reason", reason, "pid", current.pid, "status", current.error,
+                    "recording_requested", recording, "control_id", request.id, "generation", generation);
             return;
         }
         if (current.healthy(apkIdentity)) {
             retryAfterMs = 0L;
             transportFailureBackoff = false;
             if (!isCurrent(required, generation)) return;
-            control(current.binder, recovery, false, recording, keepWifi);
+            control(current.binder, recovery, false, recording, keepWifi, request);
             emit("avas_recovery_daemon_reconcile", "required", true,
-                    "reason", reason, "pid", current.pid, "status", "ready");
+                    "reason", reason, "pid", current.pid, "status", "ready",
+                    "recording_requested", recording, "control_id", request.id, "generation", generation);
             return;
         }
-        if (current.binder != null) control(current.binder, false, true);
+        if (current.binder != null) control(current.binder, false, true, false, false,
+                new AvasRecoveryDaemonProtocol.Control(request.id, "replace_daemon:" + reason, generation));
         if (!isCurrent(true, generation)) return;
         long now = SystemClock.elapsedRealtime();
         if (now < retryAfterMs) {
@@ -118,10 +138,11 @@ final class AvasRecoveryDaemonController implements AutoCloseable {
         }
         LocalAdbClient.Result launch = LocalAdbClient.executeAuthorized(
                 context, launchCommand(context.getApplicationInfo().sourceDir,
-                        android.os.Process.myUid(), apkIdentity, recovery, recording, keepWifi), this::emit);
+                        android.os.Process.myUid(), apkIdentity, recovery, recording, keepWifi, request), this::emit);
         if (!isCurrent(true, generation)) {
             DaemonPing staleLaunch = ping(resolve());
-            if (staleLaunch.binder != null) control(staleLaunch.binder, false, true);
+            if (staleLaunch.binder != null) control(staleLaunch.binder, false, true, false, false,
+                    new AvasRecoveryDaemonProtocol.Control(request.id, "superseded_launch:" + reason, generation));
             setOwnsRecovery(false);
             String cancellation = readinessCancellationReason(generation);
             if (cancellation != null) emitReadinessCancelled(cancellation);
@@ -131,6 +152,7 @@ final class AvasRecoveryDaemonController implements AutoCloseable {
             retryAfterMs = now + FAILURE_BACKOFF_MS;
             transportFailureBackoff = launch.transportFailed();
             emit("avas_recovery_daemon_launch", "ok", false,
+                    "control_id", request.id, "reason", reason, "generation", generation,
                     "authorization_required", launch.authorizationRequired,
                     "error", launch.error, "output", launch.output,
                     "transport_failure", transportFailureBackoff,
@@ -157,15 +179,17 @@ final class AvasRecoveryDaemonController implements AutoCloseable {
                 return;
             }
             retryAfterMs = 0L;
-            control(started.binder, recovery, false, recording, keepWifi);
+            control(started.binder, recovery, false, recording, keepWifi, request);
             transportFailureBackoff = false;
             setOwnsRecovery(recovery);
             if (launch.commandReadTimeout) {
                 emit("avas_recovery_daemon_launch", "ok", true,
+                        "control_id", request.id, "reason", reason, "generation", generation,
                         "pid", started.pid, "output", launch.output,
                         "command_read_timeout", launch.error);
             } else {
                 emit("avas_recovery_daemon_launch", "ok", true,
+                        "control_id", request.id, "reason", reason, "generation", generation,
                         "pid", started.pid, "output", launch.output);
             }
             return;
@@ -177,6 +201,7 @@ final class AvasRecoveryDaemonController implements AutoCloseable {
         retryAfterMs = SystemClock.elapsedRealtime() + FAILURE_BACKOFF_MS;
         transportFailureBackoff = false;
         emit("avas_recovery_daemon_launch", "ok", false,
+                "control_id", request.id, "reason", reason, "generation", generation,
                 "error", "readiness_timeout", "output", launch.output);
     }
 
@@ -260,14 +285,13 @@ final class AvasRecoveryDaemonController implements AutoCloseable {
         if (ownershipChanged != null) ownershipChanged.accept(owns);
     }
 
-    private void control(IBinder binder, boolean enabled, boolean shutdown) {
-        control(binder, enabled, shutdown, false, false);
-    }
-
     private void control(IBinder binder, boolean enabled, boolean shutdown,
-            boolean recording, boolean keepWifi) {
+            boolean recording, boolean keepWifi, AvasRecoveryDaemonProtocol.Control request) {
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();
+        String state = enabled + "/" + shutdown + "/" + recording + "/" + keepWifi;
+        boolean changed = !binder.equals(lastControlledDaemon) || !state.equals(lastControlState);
+        if (changed) emitControl("requested", request, enabled, shutdown, recording, keepWifi);
         try {
             data.writeInterfaceToken(AvasRecoveryDaemonProtocol.DESCRIPTOR);
             int transaction = shutdown ? AvasRecoveryDaemonProtocol.TX_SHUTDOWN
@@ -277,18 +301,32 @@ final class AvasRecoveryDaemonController implements AutoCloseable {
                 data.writeInt(recording ? 1 : 0);
                 data.writeInt(keepWifi ? 1 : 0);
             }
+            request.writeTo(data);
             if (!binder.transact(transaction, data, reply, 0)) {
                 throw new IllegalStateException("daemon transaction rejected");
             }
             reply.readException();
+            lastControlledDaemon = binder;
+            lastControlState = state;
+            if (changed) emitControl("acknowledged", request, enabled, shutdown, recording, keepWifi);
         } catch (Throwable failure) {
+            lastControlState = "";
             emit("avas_recovery_daemon_control_failed", "shutdown", shutdown,
-                    "enabled", enabled, "keep_wifi", keepWifi, "error", summary(failure),
+                    "enabled", enabled, "recording_requested", recording, "keep_wifi", keepWifi,
+                    "control_id", request.id, "reason", request.reason, "generation", request.generation,
+                    "error", summary(failure),
                     "error_stack", android.util.Log.getStackTraceString(failure));
         } finally {
             data.recycle();
             reply.recycle();
         }
+    }
+
+    private void emitControl(String phase, AvasRecoveryDaemonProtocol.Control request,
+            boolean enabled, boolean shutdown, boolean recording, boolean keepWifi) {
+        emit("avas_recovery_daemon_control", "phase", phase, "control_id", request.id,
+                "generation", request.generation, "reason", request.reason, "recovery", enabled,
+                "shutdown", shutdown, "recording_requested", recording, "keep_wifi", keepWifi);
     }
 
     private DaemonPing ping(IBinder binder) {
@@ -334,6 +372,8 @@ final class AvasRecoveryDaemonController implements AutoCloseable {
             Parcel reply = Parcel.obtain();
             try {
                 data.writeInterfaceToken(AvasRecoveryDaemonProtocol.DESCRIPTOR);
+                new AvasRecoveryDaemonProtocol.Control(java.util.UUID.randomUUID().toString(),
+                        "user_logcat_clear", -1L).writeTo(data);
                 if (!binder.transact(AvasRecoveryDaemonProtocol.TX_CLEAR_LOGCAT, data, reply, 0)) {
                     throw new IllegalStateException("Active daemon does not support Logcat Clear");
                 }
@@ -380,6 +420,12 @@ final class AvasRecoveryDaemonController implements AutoCloseable {
 
     static String launchCommand(String apkPath, int appUid, String identity,
             boolean recovery, boolean recording, boolean keepWifi) {
+        return launchCommand(apkPath, appUid, identity, recovery, recording, keepWifi,
+                AvasRecoveryDaemonProtocol.Control.unknown());
+    }
+
+    static String launchCommand(String apkPath, int appUid, String identity,
+            boolean recovery, boolean recording, boolean keepWifi, AvasRecoveryDaemonProtocol.Control request) {
         String apk = shellQuote(apkPath);
         String quotedIdentity = shellQuote(identity);
         String process = AvasRecoveryDaemonProtocol.PROCESS_NAME;
@@ -397,6 +443,7 @@ final class AvasRecoveryDaemonController implements AutoCloseable {
                 + AvasRecoveryDaemonProtocol.MAIN_CLASS + " " + appUid + " " + quotedIdentity
                 + " " + (recovery ? "1" : "0") + " " + (recording ? "1" : "0")
                 + " " + (keepWifi ? "1" : "0")
+                + " " + shellQuote(request.id) + " " + shellQuote(request.reason) + " " + request.generation
                 + " </dev/null >>" + AvasRecoveryDaemonProtocol.BOOT_LOG_PATH + " 2>&1 & "
                 + "for i in 1 2 3 4 5 6; do service list 2>/dev/null | grep -q "
                 + AvasRecoveryDaemonProtocol.SERVICE_NAME
@@ -419,9 +466,11 @@ final class AvasRecoveryDaemonController implements AutoCloseable {
         if (closed) return;
         closed = true;
         if (!desiredRequired) {
+            AvasRecoveryDaemonProtocol.Control request = new AvasRecoveryDaemonProtocol.Control(
+                    controlPrefix + ":" + ++controlSequence, "controller_close", desiredGeneration);
             worker.execute(() -> {
                 DaemonPing current = ping(resolve());
-                if (current.binder != null) control(current.binder, false, true);
+                if (current.binder != null) control(current.binder, false, true, false, false, request);
                 setOwnsRecovery(false);
             });
         }

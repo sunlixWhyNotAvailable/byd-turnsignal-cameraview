@@ -4,8 +4,11 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -40,8 +43,14 @@ final class ContinuousLogcatRecorder implements AutoCloseable {
     private final Function<List<String>, java.lang.Process> launch;
     private volatile boolean running;
     private volatile java.lang.Process process;
-    private Thread reader;
+    private volatile Thread reader;
+    private final Object statusLock = new Object();
     private String lastStatus = "";
+    private String lastEventStatus = "";
+    private String lastStatusFailure = "";
+    private String lastRecordingFailure = "";
+    private volatile String controlId = "unknown";
+    private volatile String stopReason = "unknown";
 
     ContinuousLogcatRecorder(String identity, BiConsumer<String, Object[]> events) {
         this(new File(DIRECTORY), bootId(), identity, events);
@@ -65,70 +74,137 @@ final class ContinuousLogcatRecorder implements AutoCloseable {
     }
 
     synchronized void start() {
+        start("legacy_start", "unknown");
+    }
+
+    synchronized void start(String reason, String controlId) {
         if (running) return;
         if (reader != null && reader.isAlive()) throw new IllegalStateException("Recorder still stopping");
-        running = true;
+        synchronized (statusLock) {
+            this.controlId = controlId;
+            stopReason = reason;
+            lastRecordingFailure = "";
+            running = true;
+        }
         reader = new Thread(this::record, "diagnostic-logcat");
         reader.setDaemon(true);
         reader.start();
     }
 
     private void record() {
-        while (running) {
-            try {
-                ensureDirectory();
-                requireSpace(directory.getUsableSpace());
-                // Replay retained buffers after recovery, then follow. Nothing is cleared in logd.
-                // Session markers distinguish replayed records from a second real vehicle event.
-                try (FileOutputStream output = new FileOutputStream(new File(directory, "logcat.txt"), true)) {
-                    output.write(("\n# recorder_session wall_ms=" + System.currentTimeMillis()
-                            + " monotonic_ns=" + System.nanoTime() + " boot_id=" + bootId
-                            + " " + identity + "\n").getBytes(StandardCharsets.UTF_8));
-                    output.getFD().sync();
-                    process = launch.apply(command(clearSince()));
-                    status("recording; replay_retained_buffers=true");
-                    try (InputStream input = process.getInputStream()) {
-                        byte[] buffer = new byte[BUFFER_BYTES];
-                        long checked = 0L;
-                        long synced = System.nanoTime();
-                        int count;
-                        while (running && (count = input.read(buffer)) != -1) {
-                            long now = System.nanoTime();
-                            if (now - checked >= 1_000_000_000L) {
-                                requireSpace(directory.getUsableSpace());
-                                checked = now;
-                            }
-                            output.write(buffer, 0, count);
-                            if (now - synced >= 5_000_000_000L) {
-                                output.getFD().sync();
-                                synced = now;
-                            }
-                        }
+        String terminalReason = "reader_ended";
+        try {
+            while (running) {
+                try {
+                    ensureDirectory();
+                    requireSpace(directory.getUsableSpace());
+                    // Replay retained buffers after recovery, then follow. Nothing is cleared in logd.
+                    // Session markers distinguish replayed records from a second real vehicle event.
+                    try (FileOutputStream output = new FileOutputStream(new File(directory, "logcat.txt"), true)) {
+                        output.write(("\n# recorder_session wall_ms=" + System.currentTimeMillis()
+                                + " monotonic_ns=" + System.nanoTime() + " boot_id=" + bootId
+                                + " " + identity + "\n").getBytes(StandardCharsets.UTF_8));
                         output.getFD().sync();
+                        process = launch.apply(command(clearSince()));
+                        status("recording; replay_retained_buffers=true");
+                        try (InputStream input = process.getInputStream()) {
+                            byte[] buffer = new byte[BUFFER_BYTES];
+                            long checked = 0L;
+                            long synced = System.nanoTime();
+                            int count;
+                            while (running && (count = input.read(buffer)) != -1) {
+                                long now = System.nanoTime();
+                                if (now - checked >= 1_000_000_000L) {
+                                    requireSpace(directory.getUsableSpace());
+                                    checked = now;
+                                }
+                                output.write(buffer, 0, count);
+                                lastRecordingFailure = "";
+                                if (now - synced >= 5_000_000_000L) {
+                                    output.getFD().sync();
+                                    synced = now;
+                                }
+                            }
+                            output.getFD().sync();
+                        }
+                        if (running) {
+                            Integer exitCode = null;
+                            try { exitCode = process.exitValue(); }
+                            catch (IllegalThreadStateException stillAlive) { /* EOF can precede exit. */ }
+                            event("diagnostic_logcat_child_exit", "exit_code", exitCode,
+                                    "control_id", controlId);
+                            status("logcat_exited; restarting");
+                        }
                     }
-                    if (running) status("logcat_exited; restarting");
+                } catch (Exception failure) {
+                    String diagnostic = diagnostic(failure);
+                    if (!diagnostic.equals(lastRecordingFailure)) {
+                        lastRecordingFailure = diagnostic;
+                        event("diagnostic_logcat_record_failed", "operation", "record",
+                                "during_stop", !running, "control_id", controlId, "error", diagnostic);
+                    }
+                    if (running) status("paused: " + failure);
+                } finally {
+                    java.lang.Process child = process;
+                    if (child != null) {
+                        try { child.destroy(); }
+                        catch (RuntimeException cleanup) {
+                            event("diagnostic_logcat_cleanup_failed", "operation", "destroy_child",
+                                    "control_id", controlId, "error", diagnostic(cleanup));
+                        }
+                    }
+                    process = null;
                 }
-            } catch (Exception failure) {
-                if (running) status("paused: " + failure);
-            } finally {
-                java.lang.Process child = process;
-                if (child != null) child.destroy();
-                process = null;
+                if (running) {
+                    try { Thread.sleep(1000L); }
+                    catch (InterruptedException stop) {
+                        if (running) event("diagnostic_logcat_reader_interrupted", "control_id", controlId,
+                                "error", diagnostic(stop));
+                        terminalReason = "reader_interrupted";
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
             }
-            if (running) {
-                try { Thread.sleep(1000L); }
-                catch (InterruptedException stop) { Thread.currentThread().interrupt(); break; }
+        } catch (RuntimeException | Error failure) {
+            terminalReason = "reader_failed";
+            event("diagnostic_logcat_reader_failed", "operation", "reader_loop",
+                    "control_id", controlId, "error", diagnostic(failure));
+            throw failure;
+        } finally {
+            // close() owns normal finalization after join; do not contend with its lifecycle lock.
+            synchronized (statusLock) {
+                if (running) {
+                    running = false;
+                    stopReason = terminalReason;
+                    terminalStatus();
+                }
             }
         }
-        status("stopped");
     }
 
     /** Stop/join before deletion: neither a live file descriptor nor queued bytes survive Clear. */
     synchronized int clear() throws IOException {
+        return clear("unknown");
+    }
+
+    synchronized int clear(String controlId) throws IOException {
         boolean restart = running;
-        close();
+        close("clear", controlId);
+        Throwable primary = null;
         try { return clearStored(); }
-        finally { if (restart) start(); }
+        catch (IOException | RuntimeException failure) { primary = failure; throw failure; }
+        finally {
+            if (restart) {
+                try { start("clear_restart", controlId); }
+                catch (RuntimeException cleanup) {
+                    if (primary == null) throw cleanup;
+                    primary.addSuppressed(cleanup);
+                    event("diagnostic_logcat_cleanup_failed", "operation", "restart_after_clear",
+                            "control_id", controlId, "error", diagnostic(cleanup));
+                }
+            }
+        }
     }
 
     /** Caller must own the recovery-daemon lock when this instance is not running. */
@@ -175,19 +251,57 @@ final class ContinuousLogcatRecorder implements AutoCloseable {
         directory.setExecutable(true, true);
     }
 
-    private void status(String state) {
-        if (state.equals(lastStatus)) return;
-        lastStatus = state;
-        String value = "state=" + state + "\nwall_ms=" + System.currentTimeMillis()
-                + "\nboot_id=" + bootId + "\n" + identity + "\n";
-        try { Files.write(new File(directory, "status.txt").toPath(), value.getBytes(StandardCharsets.UTF_8)); }
-        catch (IOException ignored) { /* Recovery journal remains an independent status channel. */ }
-        if (events != null) events.accept("diagnostic_logcat_state", new Object[]{"state", state,
-                "path", new File(directory, "logcat.txt").getPath()});
+    void status(String state) {
+        synchronized (statusLock) {
+            String statusKey = state + "\n" + controlId + "\n" + stopReason;
+            if (statusKey.equals(lastStatus)) return;
+            String value = "state=" + state + "\nwall_ms=" + System.currentTimeMillis()
+                    + "\nboot_id=" + bootId + "\n" + identity + "\ncontrol_id=" + controlId
+                    + "\nreason=" + stopReason + "\n";
+            boolean persisted = false;
+            File stage = new File(directory, "status.txt.part");
+            try {
+                ensureDirectory();
+                try (FileOutputStream output = new FileOutputStream(stage)) {
+                    output.write(value.getBytes(StandardCharsets.UTF_8));
+                    output.getFD().sync();
+                }
+                Files.move(stage.toPath(), new File(directory, "status.txt").toPath(),
+                        StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                lastStatus = statusKey;
+                lastStatusFailure = "";
+                persisted = true;
+            } catch (IOException failure) {
+                try { Files.deleteIfExists(stage.toPath()); }
+                catch (IOException cleanup) { failure.addSuppressed(cleanup); }
+                String diagnostic = diagnostic(failure);
+                if (!diagnostic.equals(lastStatusFailure)) {
+                    lastStatusFailure = diagnostic;
+                    event("diagnostic_logcat_status_failed", "operation", "persist_status",
+                            "path", new File(directory, "status.txt").getPath(), "state", state,
+                            "control_id", controlId, "error", diagnostic);
+                }
+            }
+            String eventStatus = statusKey + ":" + persisted;
+            if (!eventStatus.equals(lastEventStatus)) {
+                lastEventStatus = eventStatus;
+                event("diagnostic_logcat_state", "state", state, "status_persisted", persisted,
+                        "control_id", controlId, "reason", stopReason,
+                        "path", new File(directory, "logcat.txt").getPath());
+            }
+        }
     }
 
     @Override public synchronized void close() throws IOException {
-        running = false;
+        close("close", "unknown");
+    }
+
+    synchronized void close(String reason, String controlId) throws IOException {
+        synchronized (statusLock) {
+            this.controlId = controlId;
+            stopReason = reason;
+            running = false;
+        }
         java.lang.Process child = process;
         if (child != null) child.destroy();
         if (reader == null) return;
@@ -198,6 +312,29 @@ final class ContinuousLogcatRecorder implements AutoCloseable {
             throw new IOException("Interrupted while stopping Logcat", interrupted);
         }
         if (reader.isAlive()) throw new IOException("Logcat reader still active; retained files not cleared");
+        reader = null;
+        terminalStatus();
+    }
+
+    boolean readerActive() {
+        Thread current = reader;
+        return current != null && current.isAlive();
+    }
+
+    private void terminalStatus() {
+        boolean interrupted = Thread.interrupted();
+        try { status("stopped"); }
+        finally { if (interrupted) Thread.currentThread().interrupt(); }
+    }
+
+    private void event(String kind, Object... fields) {
+        if (events != null) events.accept(kind, fields);
+    }
+
+    private static String diagnostic(Throwable failure) {
+        StringWriter result = new StringWriter();
+        failure.printStackTrace(new PrintWriter(result));
+        return result.toString();
     }
 
     private static String bootId() {

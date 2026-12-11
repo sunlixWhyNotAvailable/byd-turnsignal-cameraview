@@ -1,6 +1,7 @@
 package com.byd.extend;
 
 import android.os.IBinder;
+import android.os.Parcel;
 
 final class AvasRecoveryDaemonProtocol {
     static final String SERVICE_NAME = "byd_extend_avas_keepalive";
@@ -23,5 +24,31 @@ final class AvasRecoveryDaemonProtocol {
 
     static boolean isCallerAllowed(int callerUid, int appUid) {
         return callerUid == appUid;
+    }
+
+    /** Optional diagnostic suffix; the existing transaction prefix and version stay compatible. */
+    static final class Control {
+        final String id;
+        final String reason;
+        final long generation;
+
+        Control(String id, String reason, long generation) {
+            this.id = id == null ? "unknown" : id;
+            this.reason = reason == null ? "unknown" : reason;
+            this.generation = generation;
+        }
+
+        static Control unknown() { return new Control("unknown", "legacy_unknown", -1L); }
+
+        void writeTo(Parcel data) {
+            data.writeString(id);
+            data.writeString(reason);
+            data.writeLong(generation);
+        }
+
+        static Control readFrom(Parcel data) {
+            return data.dataAvail() == 0 ? unknown()
+                    : new Control(data.readString(), data.readString(), data.readLong());
+        }
     }
 }

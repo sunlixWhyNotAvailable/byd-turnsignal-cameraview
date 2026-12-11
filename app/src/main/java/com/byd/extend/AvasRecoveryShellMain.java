@@ -39,20 +39,23 @@ public final class AvasRecoveryShellMain {
     public static void main(String[] args) throws Exception {
         if (Process.myUid() != 2000) throw new SecurityException("Shell UID required");
         boolean clearLogcat = args.length == 3 && "--clear-logcat".equals(args[2]);
-        if (args.length != 2 && args.length != 4 && args.length != 5 && !clearLogcat) {
+        if (args.length != 2 && args.length != 4 && args.length != 5 && args.length != 8 && !clearLogcat) {
             throw new IllegalArgumentException("usage: AvasRecoveryShellMain <appUid> <apkIdentity> "
-                    + "[<recovery> <recording> [<wifi>]|--clear-logcat]");
+                    + "[<recovery> <recording> [<wifi> [<controlId> <reason> <generation>]]|--clear-logcat]");
         }
         boolean recovery = args.length == 2 || "1".equals(args[2]);
         boolean recording = args.length >= 4 && "1".equals(args[3]);
-        boolean keepWifiCarOff = args.length == 5 && "1".equals(args[4]);
+        boolean keepWifiCarOff = args.length >= 5 && "1".equals(args[4]);
         if (args.length >= 4 && (!("0".equals(args[2]) || "1".equals(args[2]))
                 || !("0".equals(args[3]) || "1".equals(args[3]))
-                || (args.length == 5 && !("0".equals(args[4]) || "1".equals(args[4]))))) {
+                || (args.length >= 5 && !("0".equals(args[4]) || "1".equals(args[4]))))) {
             throw new IllegalArgumentException("Expected boolean startup flags");
         }
         int appUid = Integer.parseInt(args[0]);
         String apkIdentity = args[1];
+        AvasRecoveryDaemonProtocol.Control startupControl = args.length == 8
+                ? new AvasRecoveryDaemonProtocol.Control(args[5], args[6], Long.parseLong(args[7]))
+                : AvasRecoveryDaemonProtocol.Control.unknown();
         RandomAccessFile ownerFile = new RandomAccessFile(
                 AvasRecoveryDaemonProtocol.LOCK_PATH, "rw");
         FileLock owner = ownerFile.getChannel().tryLock();
@@ -86,26 +89,37 @@ public final class AvasRecoveryShellMain {
         binder.recoveryEnabled = recovery;
         binder.keepWifiCarOff = keepWifiCarOff;
         binder.running = recovery || recording || keepWifiCarOff;
+        binder.recordingRequested = recording;
+        binder.lastControl = startupControl;
         binder.attachInterface(null, AvasRecoveryDaemonProtocol.DESCRIPTOR);
         try {
-            if (recording) logcat.start();
+            if (recording) logcat.start("daemon_start:" + startupControl.reason, startupControl.id);
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-                try { logcat.close(); } catch (Exception ignored) {}
+                AvasRecoveryDaemonProtocol.Control request = binder.lastControl;
+                try { logcat.close("daemon_shutdown_hook:" + request.reason, request.id); }
+                catch (Exception failure) {
+                    journal("diagnostic_logcat_stop_failed", "operation", "shutdown_hook",
+                            "control_id", request.id, "reason", request.reason, "error", diagnostic(failure));
+                }
             }, "diagnostic-logcat-stop"));
             settings.putInt(AvasRecoveryDaemonProtocol.ENABLED_SETTING, 1);
             Method addService = Class.forName("android.os.ServiceManager")
                     .getMethod("addService", String.class, IBinder.class);
             addService.invoke(null, AvasRecoveryDaemonProtocol.SERVICE_NAME, binder);
             journal("daemon_start", "app_uid", appUid, "apk_identity", apkIdentity,
-                    "keep_wifi_car_off", keepWifiCarOff);
+                    "keep_wifi_car_off", keepWifiCarOff, "recording_requested", recording,
+                    "control_id", startupControl.id, "reason", startupControl.reason,
+                    "generation", startupControl.generation, "reader_active", logcat.readerActive());
             new Thread(() -> keepAlive(settings, binder), "avas-recovery-loop").start();
             System.out.println("READY pid=" + Process.myPid()
                     + " protocol=" + AvasRecoveryDaemonProtocol.VERSION);
             System.out.flush();
             Looper.loop();
         } finally {
-            try { logcat.close(); } catch (Exception failure) {
-                journal("diagnostic_logcat_stop_failed", "error", summary(failure));
+            AvasRecoveryDaemonProtocol.Control request = binder.lastControl;
+            try { logcat.close("daemon_finally:" + request.reason, request.id); } catch (Exception failure) {
+                journal("diagnostic_logcat_stop_failed", "operation", "daemon_finally",
+                        "control_id", request.id, "reason", request.reason, "error", diagnostic(failure));
             }
             try { settings.putInt(AvasRecoveryDaemonProtocol.ENABLED_SETTING, 0); }
             catch (Throwable ignored) {}
@@ -117,11 +131,15 @@ public final class AvasRecoveryShellMain {
 
     private static void keepAlive(AvasShellSettings settings, RecoveryBinder binder) {
         java.lang.Process command = null;
+        String exitReason = "control_disabled";
         while (binder.running) {
             long started = SystemClock.elapsedRealtime();
             boolean cycleReady = false;
             try {
-                if (settings.getInt(AvasRecoveryDaemonProtocol.ENABLED_SETTING, 0) != 1) break;
+                if (settings.getInt(AvasRecoveryDaemonProtocol.ENABLED_SETTING, 0) != 1) {
+                    exitReason = "recovery_setting_disabled";
+                    break;
+                }
                 if (!installedIdentityMatches(binder.context, binder.appUid,
                         binder.apkIdentity)) {
                     try {
@@ -132,6 +150,7 @@ public final class AvasRecoveryShellMain {
                     journal("installation_identity_mismatch",
                             "app_uid", binder.appUid,
                             "apk_identity", binder.apkIdentity);
+                    exitReason = "installation_identity_mismatch";
                     break;
                 }
                 cycleReady = true;
@@ -172,6 +191,8 @@ public final class AvasRecoveryShellMain {
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 binder.running = false;
+                exitReason = "keepalive_interrupted";
+                journal("daemon_loop_interrupted", "error", diagnostic(interrupted));
             } catch (Throwable failure) {
                 journal("recovery_request_failed", "error", summary(failure));
             }
@@ -182,6 +203,8 @@ public final class AvasRecoveryShellMain {
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                     binder.running = false;
+                    exitReason = "keepalive_interrupted";
+                    journal("daemon_loop_interrupted", "error", diagnostic(interrupted));
                 }
                 remaining = PERIOD_MS - (SystemClock.elapsedRealtime() - started);
             }
@@ -190,7 +213,10 @@ public final class AvasRecoveryShellMain {
             try { stopCommand(command); }
             catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
         }
-        journal("daemon_exit");
+        AvasRecoveryDaemonProtocol.Control exitControl = binder.lastControl;
+        journal("daemon_exit", "reason", exitReason, "control_id", exitControl.id,
+                "control_reason", exitControl.reason, "recording_requested", binder.recordingRequested,
+                "reader_active", binder.logcat.readerActive());
         System.exit(0);
     }
 
@@ -398,6 +424,8 @@ public final class AvasRecoveryShellMain {
         volatile boolean running = true;
         volatile boolean recoveryEnabled;
         volatile boolean keepWifiCarOff;
+        volatile boolean recordingRequested;
+        volatile AvasRecoveryDaemonProtocol.Control lastControl = AvasRecoveryDaemonProtocol.Control.unknown();
 
         RecoveryBinder(Context context, AvasShellSettings settings,
                 int appUid, String apkIdentity, ContinuousLogcatRecorder logcat) {
@@ -485,10 +513,13 @@ public final class AvasRecoveryShellMain {
                 reply.writeString(AvasRecoveryDaemonProtocol.DESCRIPTOR);
                 return true;
             }
-            if (!AvasRecoveryDaemonProtocol.isCallerAllowed(Binder.getCallingUid(), appUid)) {
+            int callerUid = Binder.getCallingUid();
+            int callerPid = Binder.getCallingPid();
+            if (!AvasRecoveryDaemonProtocol.isCallerAllowed(callerUid, appUid)) {
                 reply.writeException(new SecurityException("Caller UID denied"));
                 return true;
             }
+            AvasRecoveryDaemonProtocol.Control request = AvasRecoveryDaemonProtocol.Control.unknown();
             long identity = Binder.clearCallingIdentity();
             try {
                 data.enforceInterface(AvasRecoveryDaemonProtocol.DESCRIPTOR);
@@ -503,34 +534,72 @@ public final class AvasRecoveryShellMain {
                     boolean enabled = data.readInt() != 0;
                     boolean recording = data.readInt() != 0;
                     boolean keepWifiCarOff = data.readInt() != 0;
-                    setEnabled(enabled, recording, keepWifiCarOff);
-                    if (recording) logcat.start();
-                    else logcat.close();
-                    settings.putInt(AvasRecoveryDaemonProtocol.ENABLED_SETTING,
-                            running ? 1 : 0);
+                    request = AvasRecoveryDaemonProtocol.Control.readFrom(data);
+                    synchronized (logcat) {
+                        boolean recordingBefore = recordingRequested;
+                        boolean changed = recoveryEnabled != enabled || recordingRequested != recording
+                                || this.keepWifiCarOff != keepWifiCarOff || logcat.readerActive() != recording;
+                        if (changed) controlEvent("received", request, callerUid, callerPid, recordingBefore, recording);
+                        lastControl = request;
+                        setEnabled(enabled, recording, keepWifiCarOff);
+                        if (recording) logcat.start(request.reason, request.id);
+                        else logcat.close(request.reason, request.id);
+                        settings.putInt(AvasRecoveryDaemonProtocol.ENABLED_SETTING, running ? 1 : 0);
+                        recordingRequested = recording;
+                        if (changed) controlEvent("applied", request, callerUid, callerPid, recordingBefore, recording);
+                    }
                     reply.writeNoException();
                     return true;
                 }
                 if (code == AvasRecoveryDaemonProtocol.TX_SHUTDOWN) {
-                    shutdown();
-                    settings.putInt(AvasRecoveryDaemonProtocol.ENABLED_SETTING, 0);
+                    request = AvasRecoveryDaemonProtocol.Control.readFrom(data);
+                    synchronized (logcat) {
+                        boolean recordingBefore = recordingRequested;
+                        controlEvent("shutdown_received", request, callerUid, callerPid, recordingBefore, false);
+                        lastControl = request;
+                        logcat.close("shutdown:" + request.reason, request.id);
+                        shutdown();
+                        recordingRequested = false;
+                        settings.putInt(AvasRecoveryDaemonProtocol.ENABLED_SETTING, 0);
+                        controlEvent("shutdown_applied", request, callerUid, callerPid, recordingBefore, false);
+                    }
                     reply.writeNoException();
                     return true;
                 }
                 if (code == AvasRecoveryDaemonProtocol.TX_CLEAR_LOGCAT) {
-                    int removed = logcat.clear();
-                    journal("diagnostic_logcat_cleared", "removed", removed);
+                    request = AvasRecoveryDaemonProtocol.Control.readFrom(data);
+                    int removed = logcat.clear(request.id);
+                    journal("diagnostic_logcat_cleared", "removed", removed, "control_id", request.id,
+                            "reason", request.reason, "caller_uid", callerUid, "caller_pid", callerPid,
+                            "reader_active", logcat.readerActive());
                     reply.writeNoException();
                     reply.writeInt(removed);
                     return true;
                 }
             } catch (Throwable failure) {
-                reply.writeException(new IllegalStateException(summary(failure)));
+                journal("daemon_control_failed", "transaction", code, "control_id", request.id,
+                        "reason", request.reason, "generation", request.generation,
+                        "caller_uid", callerUid, "caller_pid", callerPid,
+                        "recording_applied", recordingRequested, "reader_active", logcat.readerActive(),
+                        "error", diagnostic(failure));
+                reply.writeException(new IllegalStateException("daemon_control_failed control_id="
+                        + request.id + ": " + summary(failure)));
                 return true;
             } finally {
                 Binder.restoreCallingIdentity(identity);
             }
             return false;
+        }
+
+        private void controlEvent(String phase, AvasRecoveryDaemonProtocol.Control request,
+                int callerUid, int callerPid, boolean recordingBefore, boolean recording) {
+            journal("diagnostic_logcat_control", "phase", phase, "control_id", request.id,
+                    "reason", request.reason, "generation", request.generation,
+                    "caller_uid", callerUid, "caller_pid", callerPid, "daemon_pid", Process.myPid(),
+                    "recording_before", recordingBefore, "recording_requested", recording,
+                    "recording_applied", recordingRequested,
+                    "reader_active", logcat.readerActive(), "recovery", recoveryEnabled,
+                    "keep_wifi", keepWifiCarOff);
         }
     }
 
