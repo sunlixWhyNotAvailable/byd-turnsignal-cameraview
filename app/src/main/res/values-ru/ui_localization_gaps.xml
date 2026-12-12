@@ -71,4 +71,5 @@
     <string name="avas_only_when_locking_powered_off">Только при запирании выключенного автомобиля</string>
     <string name="avas_internal_speaker">Только во внутренний динамик салона</string>
     <string name="avas_random_selected_output_hint">Только для этой автоматизации. «Старт» воспроизводит выбранный файл через выбранный динамик.</string>
+    <string name="avas_once_per_power_cycle">Один раз за цикл включения автомобиля</string>
 </resources>

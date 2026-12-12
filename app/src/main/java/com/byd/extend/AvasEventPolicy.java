@@ -15,6 +15,7 @@ final class AvasEventPolicy {
     private long suppressionDeltaMs = -1;
     private final AvasPowerOffLatch latch;
     private boolean pendingPowerOff;
+    private boolean lockReplacedByPowerOff;
 
     AvasEventPolicy() { this(null); }
 
@@ -62,6 +63,7 @@ final class AvasEventPolicy {
             if (nextLock == 2 && nextPower == 0 && pendingPowerOff) {
                 // Persist consumption before handing anything to the playback queue.
                 setPendingPowerOff(false);
+                lockReplacedByPowerOff = true;
                 result.add("power_off");
             } else if (powerEventAt >= 0 && now >= powerEventAt
                     && now - powerEventAt <= CONCURRENT_LOCK_WINDOW_MS) {
@@ -90,6 +92,7 @@ final class AvasEventPolicy {
     }
 
     boolean wasEventSuppressed() { return !suppressedProfile.isEmpty(); }
+    boolean lockReplacedByPowerOff() { return lockReplacedByPowerOff; }
     String suppressedProfile() { return suppressedProfile; }
     String suppressionPowerProfile() { return suppressionPowerProfile; }
     long suppressionDeltaMs() { return suppressionDeltaMs; }
@@ -129,6 +132,7 @@ final class AvasEventPolicy {
     private void clearToken() { powerEventAt = -1; powerProfile = ""; }
 
     private void clearSuppressionResult() {
+        lockReplacedByPowerOff = false;
         suppressedProfile = "";
         suppressionPowerProfile = "";
         suppressionDeltaMs = -1;

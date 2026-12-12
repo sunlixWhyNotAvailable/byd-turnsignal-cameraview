@@ -45,6 +45,7 @@ final class AvasRuntime implements AutoCloseable {
     private final AvasPlaybackQueue queue;
     private final AvasEngineCueGate cueGate = new AvasEngineCueGate();
     private final AvasEventPolicy policy;
+    private final AvasLockCycle lockCycle;
     private final AvasTelemetryController telemetryController;
     private final AvasEngineRuntime engine;
     private final ExecutorService playback = Executors.newSingleThreadExecutor(r ->
@@ -72,7 +73,8 @@ final class AvasRuntime implements AutoCloseable {
     private volatile String auditionSessionId = "";
     private volatile MicrophoneSession microphoneSession;
 
-    AvasRuntime(Context context, int ownerUid, Consumer<JSONObject> eventSink) {
+    AvasRuntime(Context context, int ownerUid, Consumer<JSONObject> eventSink,
+            AvasLockCycle.Log cycleLog) {
         if (context == null) throw new IllegalArgumentException("context is null");
         if (ownerUid <= 0) throw new IllegalArgumentException("ownerUid is invalid");
         this.context = context;
@@ -82,6 +84,7 @@ final class AvasRuntime implements AutoCloseable {
         if (powerOffLatch.loadError() != null) event("avas_power_off_latch_error",
                 "operation", "load", "error", powerOffLatch.loadError().toString());
         policy = new AvasEventPolicy(powerOffLatch);
+        lockCycle = new AvasLockCycle(new File(CACHE, "lock-cycle.bin"), ownerUid, cycleLog);
         AvasEngineChoiceStore choiceStore = new AvasEngineChoiceStore(
                 new File(CACHE, "engine-choice.json"), ownerUid);
         Boolean savedChoice = null;
@@ -136,6 +139,9 @@ final class AvasRuntime implements AutoCloseable {
                         stopCurrentMicrophone("vehicle_power_off");
                     }
                     @Override public void onRawPower(int power, boolean baseline) {
+                        AvasConfig current = config;
+                        lockCycle.observe(power, current.profile("lock").oncePerPowerCycle
+                                || current.profile("unlock").oncePerPowerCycle);
                         engine.onPower(power, baseline);
                         publishMotionTelemetry("power", power, baseline);
                     }
@@ -146,8 +152,12 @@ final class AvasRuntime implements AutoCloseable {
                     @Override public void onRawLock(int lock, boolean baseline) {
                         publishMotionTelemetry("lock", lock, baseline);
                     }
+                    @Override public void onLockReplacedByPowerOff() {
+                        consumePowerPriority("lock", "deferred_power_off");
+                    }
                     @Override public void onSuppressed(String profile, String powerProfile,
                             long deltaMs) {
+                        consumePowerPriority(profile, powerProfile);
                         event("avas_event_skipped", "profile", profile,
                                 "power_profile", powerProfile, "observed_delta_ms", deltaMs,
                                 "reason", "power_profile_concurrent_lock_unlock");
@@ -186,6 +196,7 @@ final class AvasRuntime implements AutoCloseable {
         String previous = config.toJson();
         Set<String> deleted = assetIds(config);
         deleted.removeAll(assetIds(next));
+        lockCycle.configure(next);
         config = next;
         if (player != null) player.setNavigationPriority(next.engine.navigationPriority);
         engine.configure(next.engine);
@@ -635,6 +646,7 @@ final class AvasRuntime implements AutoCloseable {
                 if (current != null) current.stop();
             }
         }
+        lockCycle.flush();
         // A dequeued request may have created the player after the pre-join stop snapshot.
         current = player;
         player = null;
@@ -702,11 +714,11 @@ final class AvasRuntime implements AutoCloseable {
                         () -> config.profile(request.profile).volume);
             } else if (destination == AvasPlaybackPlan.Output.INTERIOR_MEDIA) {
                 output.playInterior(file, profile.volume, request.cancelled::get,
-                        request.diagnostics,
+                        request.diagnostics, request.reservation,
                         () -> config.profile(request.profile).volume);
             } else {
                 output.play(file, profile.volume, request.cancelled::get,
-                        request.diagnostics, request.kind,
+                        request.diagnostics, request.kind, request.reservation,
                         () -> config.profile(request.profile).volume);
             }
             if (request.cancelled.get()) {
@@ -718,7 +730,8 @@ final class AvasRuntime implements AutoCloseable {
                     "finish_t_ms", SystemClock.elapsedRealtime());
         } catch (Exception failure) {
             event(request, "avas_play_error", "asset", assetId(file),
-                    "error", failure.toString(), "error_t_ms", SystemClock.elapsedRealtime());
+                    "error", com.byd.extend.remote.CameraViewingDiagnostics.describe(failure),
+                    "error_t_ms", SystemClock.elapsedRealtime());
             if (request.audition()) {
                 auditionError(request.profile, request.asset, request.session, failure.toString());
             } else if (request.manual) {
@@ -794,23 +807,26 @@ final class AvasRuntime implements AutoCloseable {
         return previous == Long.MIN_VALUE || now < previous ? Long.MAX_VALUE : now - previous;
     }
 
-    private void enqueueAutomatic(String profileId) {
-        if (!automaticEligible(profileId)) {
+    private synchronized void consumePowerPriority(String id, String reason) {
+        AvasConfig.Profile profile = config.profile(id);
+        if (profile.enabled && profile.oncePerPowerCycle) {
+            lockCycle.powerPriority(profile, automaticReady(profile) != null, reason);
+        }
+    }
+
+    private synchronized void enqueueAutomatic(String profileId) {
+        AvasConfig.Profile profile = config.profile(profileId);
+        if (!profile.enabled || automaticReady(profile) == null) {
             event("avas_event_skipped", "profile", profileId, "reason", "disabled_or_not_ready");
             return;
         }
-        AvasPlaybackQueue.Request request = queue.enqueueExterior(profileId, false);
+        AvasPlaybackQueue.Request request = queue.enqueueAutomatic(profile, lockCycle);
         if (request != null) {
             event(request, "avas_event_accepted", "accepted_t_ms", request.diagnostics.acceptedMs);
             event(request, "avas_request_accepted", "accepted_t_ms", request.diagnostics.acceptedMs);
             event(request, "avas_queue_enqueued", "pending", queue.pendingCount());
             reportStatus();
         }
-    }
-
-    private boolean automaticEligible(String profileId) {
-        AvasConfig.Profile profile = config.profile(profileId);
-        return profile.enabled && automaticReady(profile) != null;
     }
 
     private boolean skipEligible(AvasConfig value, String profileId) {

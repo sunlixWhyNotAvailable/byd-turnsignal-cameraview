@@ -18,10 +18,11 @@ final class AvasPlaybackQueue {
         final String session;
         final boolean manual;
         final AvasAudioDiagnostics.Context diagnostics;
-        final AtomicBoolean cancelled = new AtomicBoolean();
+        final AtomicBoolean cancelled;
+        final AvasLockCycle.Reservation reservation;
 
         private Request(long id, Kind kind, String profile, String asset, String session,
-                AvasAudioDiagnostics.Context diagnostics) {
+                AvasAudioDiagnostics.Context diagnostics, AvasLockCycle.Reservation reservation) {
             this.id = id;
             this.kind = kind;
             this.profile = profile;
@@ -29,6 +30,12 @@ final class AvasPlaybackQueue {
             this.session = session;
             this.manual = kind == Kind.MANUAL_EXTERIOR;
             this.diagnostics = diagnostics;
+            this.reservation = reservation;
+            this.cancelled = reservation == null ? new AtomicBoolean() : reservation.cancelled;
+        }
+
+        void release(String reason) {
+            if (reservation != null) reservation.release(reason);
         }
 
         boolean audition() { return kind == Kind.AUDITION_NAV; }
@@ -55,13 +62,24 @@ final class AvasPlaybackQueue {
 
     synchronized Request enqueueExterior(String profile, boolean manual) {
         if (closed || manual && hasManual(profile)) return null;
+        return addExterior(profile, manual, null);
+    }
+
+    synchronized Request enqueueAutomatic(AvasConfig.Profile profile, AvasLockCycle cycle) {
+        if (closed || !profile.enabled) return null;
+        if (!profile.oncePerPowerCycle) return addExterior(profile.id, false, null);
+        AvasLockCycle.Reservation ticket = cycle.reserve(profile.id);
+        return ticket == null ? null : addExterior(profile.id, false, ticket);
+    }
+
+    private Request addExterior(String profile, boolean manual, AvasLockCycle.Reservation reservation) {
         stopAllAuditionsLocked();
         Kind kind = manual ? Kind.MANUAL_EXTERIOR : Kind.AUTOMATIC_EXTERIOR;
         long acceptedMs = clock.getAsLong();
         long id = ++nextId;
         Request request = new Request(id, kind, profile, "", "",
                 new AvasAudioDiagnostics.Context(id, profile, manual ? "manual" : "automatic",
-                        helperPid, acceptedMs, clock.getAsLong()));
+                        helperPid, acceptedMs, clock.getAsLong()), reservation);
         requests.addLast(request);
         notifyAll();
         return request;
@@ -75,7 +93,7 @@ final class AvasPlaybackQueue {
         long id = ++nextId;
         Request request = new Request(id, Kind.AUDITION_NAV, profile, asset, session,
                 new AvasAudioDiagnostics.Context(id, profile, "audition", helperPid,
-                        acceptedMs, clock.getAsLong()));
+                        acceptedMs, clock.getAsLong()), null);
         requests.addLast(request);
         notifyAll();
         return request;
@@ -88,7 +106,12 @@ final class AvasPlaybackQueue {
         return active;
     }
 
-    synchronized void finish(Request request) { if (active == request) active = null; }
+    synchronized void finish(Request request) {
+        if (active == request) {
+            active = null;
+            request.release(request.cancelled.get() ? "cancelled" : "no_wav_submitted");
+        }
+    }
 
     synchronized void stopManual(String profile) {
         requests.removeIf(request -> request.kind == Kind.MANUAL_EXTERIOR
@@ -114,7 +137,11 @@ final class AvasPlaybackQueue {
     }
 
     synchronized void retainAutomaticProfiles(Set<String> enabled) {
-        requests.removeIf(request -> request.automatic() && !enabled.contains(request.profile));
+        requests.removeIf(request -> {
+            if (!request.automatic() || (enabled.contains(request.profile) && !request.cancelled.get())) return false;
+            request.release("profile_disabled");
+            return true;
+        });
         if (active != null && active.automatic() && !enabled.contains(active.profile)) {
             active.cancelled.set(true);
         }
@@ -133,7 +160,8 @@ final class AvasPlaybackQueue {
         if (active != null && !active.cancelled.get() && active.profile.equals(profile)
                 && active.automatic()) return "automatic_playing";
         for (Request request : requests) {
-            if (request.automatic() && request.profile.equals(profile)) return "automatic_queued";
+            if (request.automatic() && !request.cancelled.get() && request.profile.equals(profile))
+                return "automatic_queued";
         }
         return "idle";
     }
@@ -151,6 +179,7 @@ final class AvasPlaybackQueue {
 
     synchronized void close() {
         closed = true;
+        for (Request request : requests) request.release("queue_closed");
         requests.clear();
         if (active != null) active.cancelled.set(true);
         notifyAll();

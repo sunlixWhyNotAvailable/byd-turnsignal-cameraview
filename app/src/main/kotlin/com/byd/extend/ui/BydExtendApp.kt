@@ -691,7 +691,12 @@ private fun FormScope.AvasIntegration(
                             }) {
                                 Column(Modifier.fillMaxWidth().alpha(if (profile.enabled) 1f else .45f),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                if (profile.id == AvasProfileIds.POWER_OFF
+                                if (profile.id == AvasProfileIds.LOCK || profile.id == AvasProfileIds.UNLOCK) {
+                                    SwitchLine(strings.resource(com.byd.extend.R.string.avas_once_per_power_cycle), "",
+                                        profile.oncePerPowerCycle, {
+                                            send(profile.id, AvasActionKind.SetOncePerPowerCycle, boolean = it)
+                                        }, colors, enabled = profile.enabled)
+                                } else if (profile.id == AvasProfileIds.POWER_OFF
                                     || profile.id == AvasProfileIds.POWER_ON) {
                                     SwitchLine(strings.text("Пропускати одночасний звук\nвідкриття/закриття",
                                         "Skip simultaneous lock/unlock sound",

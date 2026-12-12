@@ -191,7 +191,7 @@ final class AvasAudioPlayer implements AutoCloseable {
 
     void play(File wav, int volume, BooleanSupplier cancelled,
             AvasAudioDiagnostics.Context diagnostics, AvasPlaybackQueue.Kind kind,
-            IntSupplier currentVolume) throws Exception {
+            AvasLockCycle.Reservation reservation, IntSupplier currentVolume) throws Exception {
         AvasWav.Header header = AvasWav.read(wav);
         int initialVolume = clamp(volume);
         long ticket = generation.incrementAndGet();
@@ -333,7 +333,7 @@ final class AvasAudioPlayer implements AutoCloseable {
                     int wanted = (int) Math.min(pcm.length, remaining);
                     readFully(input, pcm, wanted);
                     int written = write(output, pcm, scaled, wanted, header.frameSize, ticket,
-                            cancelled, currentVolume, initialVolume, exteriorGain, "wav", session);
+                            cancelled, currentVolume, initialVolume, exteriorGain, "wav", session, reservation);
                     fileFrames += written / header.frameSize;
                     framesWritten += written / header.frameSize;
                     remaining -= written;
@@ -933,7 +933,8 @@ final class AvasAudioPlayer implements AutoCloseable {
 
     /** Standard cabin media output: no OEM route writes or changes to shared stream volume. */
     void playInterior(File wav, int volume, BooleanSupplier cancelled,
-            AvasAudioDiagnostics.Context diagnostics, IntSupplier currentVolume) throws Exception {
+            AvasAudioDiagnostics.Context diagnostics, AvasLockCycle.Reservation reservation,
+            IntSupplier currentVolume) throws Exception {
         AvasWav.Header header = AvasWav.read(wav);
         int initialVolume = clamp(volume);
         long ticket = generation.incrementAndGet();
@@ -991,7 +992,7 @@ final class AvasAudioPlayer implements AutoCloseable {
                     int wanted = (int) Math.min(pcm.length, remaining);
                     readFully(input, pcm, wanted);
                     int written = write(output, pcm, scaled, wanted, header.frameSize, ticket,
-                            cancelled, currentVolume, initialVolume, null, "wav", session);
+                            cancelled, currentVolume, initialVolume, null, "wav", session, reservation);
                     framesWritten += written / header.frameSize;
                     remaining -= written;
                     if (written < wanted) break;
@@ -1276,6 +1277,14 @@ final class AvasAudioPlayer implements AutoCloseable {
             long ticket, BooleanSupplier externalCancellation, IntSupplier currentVolume,
             int initialVolume, ExteriorGain exteriorGain, String phase, SessionDiagnostics diagnostics)
             throws Exception {
+        return write(output, pcm, scaled, length, frameSize, ticket, externalCancellation,
+                currentVolume, initialVolume, exteriorGain, phase, diagnostics, null);
+    }
+
+    private int write(AudioTrack output, byte[] pcm, byte[] scaled, int length, int frameSize,
+            long ticket, BooleanSupplier externalCancellation, IntSupplier currentVolume,
+            int initialVolume, ExteriorGain exteriorGain, String phase, SessionDiagnostics diagnostics,
+            AvasLockCycle.Reservation reservation) throws Exception {
         return AvasPcmTransfer.write(length, frameSize,
                 () -> cancelled(ticket, externalCancellation), new AvasPcmTransfer.Output() {
             @Override public void awaitReady() throws Exception {
@@ -1297,10 +1306,10 @@ final class AvasAudioPlayer implements AutoCloseable {
                     AvasWav.scalePcm16(pcm, offset, scaled, 0, writable, volume);
                     transfer = () -> output.write(scaled, 0, writable, AudioTrack.WRITE_NON_BLOCKING);
                 }
-                return "wav".equals(phase) && !diagnostics.firstWavWrite
-                        ? cueGate.writeEventStart(() -> cancelled(ticket, externalCancellation),
-                                () -> exteriorGain != null && exteriorPaused(), transfer)
-                        : transfer.getAsInt();
+                if (!"wav".equals(phase) || diagnostics.firstWavWrite) return transfer.getAsInt();
+                return cueGate.writeEventStart(() -> cancelled(ticket, externalCancellation),
+                        () -> exteriorGain != null && exteriorPaused(),
+                        reservation == null ? transfer : () -> reservation.writeFirstWav(transfer, frameSize));
             }
             @Override public void written(int offset, int count) {
                 if (exteriorGain != null && "wav".equals(phase)) {

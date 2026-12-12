@@ -71,4 +71,5 @@
     <string name="avas_only_when_locking_powered_off">Only when locking the powered-off vehicle</string>
     <string name="avas_internal_speaker">Only through the cabin speaker</string>
     <string name="avas_random_selected_output_hint">Only for this automation. Start plays the selected file through the selected speaker.</string>
+    <string name="avas_once_per_power_cycle">Once per vehicle power cycle</string>
 </resources>

@@ -3142,7 +3142,7 @@ public final class CameraProbeActivity extends ComponentActivity
                     selectedName, assets, profile.volume, avasPlayback(profile.id),
                     profile.selectedAssetId.isEmpty() ? null : profile.selectedAssetId,
                     profile.skipConcurrentLockUnlock, profile.onlyWhenLockingPoweredOff,
-                    profile.internalSpeaker));
+                    profile.internalSpeaker, profile.oncePerPowerCycle));
         }
         String importing = preferences == null ? null
                 : preferences.getString(PREF_AVAS_IMPORT_PROFILE, null);
@@ -3259,6 +3259,7 @@ public final class CameraProbeActivity extends ComponentActivity
             Boolean skipConcurrentLockUnlock = null;
             Boolean onlyWhenLockingPoweredOff = null;
             Boolean internalSpeaker = null;
+            Boolean oncePerPowerCycle = null;
             if (kind == AvasActionKind.SetEnabled && action.getBooleanValue() != null) {
                 enabled = action.getBooleanValue();
                 if (!enabled) stopAvasListAudition(avasAudition.getSessionId());
@@ -3268,6 +3269,9 @@ public final class CameraProbeActivity extends ComponentActivity
                 volume = Math.max(0, Math.min(100, action.getIntValue()));
             } else if (kind == AvasActionKind.SetInternalSpeaker && action.getBooleanValue() != null) {
                 internalSpeaker = action.getBooleanValue();
+            } else if (kind == AvasActionKind.SetOncePerPowerCycle && action.getBooleanValue() != null
+                    && ("lock".equals(profileId) || "unlock".equals(profileId))) {
+                oncePerPowerCycle = action.getBooleanValue();
             } else if (kind == AvasActionKind.SetSkipConcurrentLockUnlock
                     && action.getBooleanValue() != null) {
                 skipConcurrentLockUnlock = action.getBooleanValue();
@@ -3280,7 +3284,7 @@ public final class CameraProbeActivity extends ComponentActivity
                 return;
             }
             avasLibrary.updateProfileSettings(profileId, enabled, random, volume, selected,
-                    skipConcurrentLockUnlock, onlyWhenLockingPoweredOff, internalSpeaker);
+                    skipConcurrentLockUnlock, onlyWhenLockingPoweredOff, internalSpeaker, oncePerPowerCycle);
             CameraHelperService.configureAvas(this);
         } catch (RuntimeException invalid) {
             if (action.getKind() == AvasActionKind.StartAudition) {

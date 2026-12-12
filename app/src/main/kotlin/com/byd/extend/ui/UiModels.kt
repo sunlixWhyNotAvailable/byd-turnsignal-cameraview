@@ -500,7 +500,8 @@ object AvasProfileIds {
 
 enum class AvasPlaybackUiState { Idle, ManualQueued, ManualPlaying, AutomaticPlaying, AutomaticQueued }
 enum class AvasActionKind {
-    SetEnabled, SetRandom, SetSkipConcurrentLockUnlock, SetOnlyWhenLockingPoweredOff, SetInternalSpeaker, SelectAsset, SetVolume, ImportFiles, StartManual, StopManual,
+    SetEnabled, SetRandom, SetSkipConcurrentLockUnlock, SetOnlyWhenLockingPoweredOff, SetInternalSpeaker,
+    SetOncePerPowerCycle, SelectAsset, SetVolume, ImportFiles, StartManual, StopManual,
     DeleteAsset, StartAudition, StopAudition, SetNoiseSuppression, SetEchoCancellation,
     SetEnginePack, SetEngineExterior, SetEngineInterior, SetEngineExteriorVolume, SetEngineInteriorVolume,
     SetEngineNavigationPriority, SetEngineButtonOnly, SetEngineSoundInPark,
@@ -538,6 +539,7 @@ data class AvasProfileUiState @JvmOverloads constructor(
     val skipConcurrentLockUnlock: Boolean = true,
     val onlyWhenLockingPoweredOff: Boolean = false,
     val internalSpeaker: Boolean = false,
+    val oncePerPowerCycle: Boolean = false,
 ) {
     val hasReadySelection: Boolean get() = selectedAssetId != null &&
         assets.any { it.id == selectedAssetId && it.ready }

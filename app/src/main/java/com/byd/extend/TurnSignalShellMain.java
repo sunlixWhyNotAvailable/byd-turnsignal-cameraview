@@ -225,7 +225,7 @@ public final class TurnSignalShellMain {
             String avasError = "";
             try {
                 createdAvas = new AvasRuntime(
-                        shellContext(context), appUid, this::forwardAvasEvent);
+                        shellContext(context), appUid, this::forwardAvasEvent, this::emit);
             } catch (Throwable error) {
                 avasError = summary(error);
             }

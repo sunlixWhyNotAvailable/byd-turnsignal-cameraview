@@ -55,19 +55,54 @@ public final class AvasProfileOutputTest {
         }
     }
 
-    @Test public void oldConfigurationsKeepExteriorOutput() throws Exception {
-        for (int version = 1; version <= 4; version++) {
+    @Test public void oldConfigurationsKeepTheirOutputAndDefaultToUnlimitedPlayback() throws Exception {
+        for (int version = 1; version <= 5; version++) {
             JSONObject legacy = new JSONObject(AvasConfig.empty().toJson()).put("version", version);
             if (version < 3) legacy.remove("engine");
             for (int i = 0; i < 4; i++) {
                 JSONObject profile = legacy.getJSONArray("profiles").getJSONObject(i);
-                profile.remove("internalSpeaker");
+                profile.remove("oncePerPowerCycle");
+                if (version < 5) profile.remove("internalSpeaker");
+                else profile.put("internalSpeaker", i == 0);
                 if (version < 4) profile.remove("onlyWhenLockingPoweredOff");
                 if (version < 2) profile.remove("skipConcurrentLockUnlock");
             }
             AvasConfig restored = AvasConfig.parse(legacy.toString());
-            for (AvasConfig.Profile profile : restored.profiles) assertFalse(profile.internalSpeaker);
+            for (AvasConfig.Profile profile : restored.profiles) {
+                assertFalse(profile.oncePerPowerCycle);
+                assertEquals(version == 5 && profile.id.equals("lock"), profile.internalSpeaker);
+            }
         }
+    }
+
+    @Test public void independentCycleLimitsSurviveProfileChangesAndRoundTrip() throws Exception {
+        for (String id : new String[]{"lock", "unlock"}) {
+            AvasConfig config = AvasConfig.empty();
+            assertFalse(config.profile(id).oncePerPowerCycle);
+            AvasConfig.Profile limited = config.profile(id).withCycleLimit(true)
+                    .withSettings(true, false, 20, "")
+                    .withSettings(true, true, 30, "", false)
+                    .withInternalSpeaker(true).withAssets(Collections.emptyList(), "")
+                    .withSettings(false, true, 47, "", false, false);
+            String json = config.withProfile(limited).toJson();
+            assertEquals(6, new JSONObject(json).getInt("version"));
+            for (AvasConfig.Profile saved : AvasConfig.parse(json).profiles)
+                assertEquals(saved.id, saved.id.equals(id), saved.oncePerPowerCycle);
+            assertTrue(limited.internalSpeaker);
+            assertFalse(limited.withCycleLimit(false).oncePerPowerCycle);
+        }
+    }
+
+    @Test public void cycleLimitRequiresBooleanAndOnlyAppliesToLocks() throws Exception {
+        JSONObject json = new JSONObject(AvasConfig.empty().toJson());
+        JSONObject profile = json.getJSONArray("profiles").getJSONObject(0);
+        profile.put("oncePerPowerCycle", "true");
+        assertThrows(IllegalArgumentException.class, () -> AvasConfig.parse(json.toString()));
+        profile.remove("oncePerPowerCycle");
+        assertThrows(IllegalArgumentException.class, () -> AvasConfig.parse(json.toString()));
+        for (String id : new String[]{"power_on", "power_off"})
+            assertThrows(IllegalArgumentException.class, () -> AvasConfig.empty().profile(id).withCycleLimit(true));
+        assertEquals("protocol_mismatch", TurnSignalShellProtocol.compatibilityError(66, BuildConfig.VERSION_CODE));
     }
 
     @Test public void currentSchemaRequiresBooleanRouteWithoutWeakeningAllowlist() throws Exception {

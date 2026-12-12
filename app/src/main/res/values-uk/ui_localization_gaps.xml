@@ -71,4 +71,5 @@
     <string name="avas_only_when_locking_powered_off">Тільки при замиканні вимкненого авто</string>
     <string name="avas_internal_speaker">Тільки у внутрішній динамік кабіни</string>
     <string name="avas_random_selected_output_hint">Лише для цієї автоматизації. «Старт» відтворює вибраний файл через обраний динамік.</string>
+    <string name="avas_once_per_power_cycle">Один раз за цикл увімкнення авто</string>
 </resources>

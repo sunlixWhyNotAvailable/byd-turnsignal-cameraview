@@ -42,6 +42,7 @@ final class AvasTelemetryController implements AutoCloseable {
         default void onCameraPowerState(
                 CameraSourceDemand.PowerGate.Snapshot state, boolean baseline) {}
         void onSuppressed(String profile, String powerProfile, long deltaMs);
+        default void onLockReplacedByPowerOff() {}
         void log(String kind, Object... fields);
     }
     static final class ReadResult {
@@ -455,6 +456,7 @@ final class AvasTelemetryController implements AutoCloseable {
             return;
         }
         logLatchChange(pendingBefore, source);
+        if (policy.lockReplacedByPowerOff()) sink.onLockReplacedByPowerOff();
         for (String profile : profiles) sink.onProfile(profile);
         if (policy.wasEventSuppressed()) sink.onSuppressed(policy.suppressedProfile(),
                 policy.suppressionPowerProfile(), policy.suppressionDeltaMs());

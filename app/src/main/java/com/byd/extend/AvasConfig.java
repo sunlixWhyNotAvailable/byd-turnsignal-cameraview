@@ -16,7 +16,7 @@ public final class AvasConfig {
     public static final List<String> PROFILE_IDS = Collections.unmodifiableList(Arrays.asList(
             "lock", "unlock", "power_off", "power_on"));
     private static final int MAX_JSON_LENGTH = 1_048_576;
-    private static final int VERSION = 5;
+    private static final int VERSION = 6;
 
     public final List<Profile> profiles;
     public final Engine engine;
@@ -89,6 +89,7 @@ public final class AvasConfig {
                         .put("random", profile.random)
                         .put("volume", profile.volume)
                         .put("internalSpeaker", profile.internalSpeaker)
+                        .put("oncePerPowerCycle", profile.oncePerPowerCycle)
                         .put("selectedAssetId", profile.selectedAssetId)
                         .put("skipConcurrentLockUnlock", profile.skipConcurrentLockUnlock)
                         .put("onlyWhenLockingPoweredOff", profile.onlyWhenLockingPoweredOff)
@@ -138,9 +139,13 @@ public final class AvasConfig {
                 } else if (version == 4) {
                     requireKeys(value, "id", "enabled", "random", "volume",
                             "selectedAssetId", "skipConcurrentLockUnlock", "onlyWhenLockingPoweredOff", "assets");
-                } else {
+                } else if (version == 5) {
                     requireKeys(value, "id", "enabled", "random", "volume", "internalSpeaker",
                             "selectedAssetId", "skipConcurrentLockUnlock", "onlyWhenLockingPoweredOff", "assets");
+                } else {
+                    requireKeys(value, "id", "enabled", "random", "volume", "internalSpeaker",
+                            "selectedAssetId", "skipConcurrentLockUnlock", "onlyWhenLockingPoweredOff",
+                            "oncePerPowerCycle", "assets");
                 }
                 JSONArray assetValues = value.getJSONArray("assets");
                 List<Asset> assets = new ArrayList<>();
@@ -154,7 +159,8 @@ public final class AvasConfig {
                         value.getString("selectedAssetId"), assets,
                         version == 1 || strictBoolean(value.get("skipConcurrentLockUnlock")),
                         version >= 4 && strictBoolean(value.get("onlyWhenLockingPoweredOff")),
-                        version >= 5 && strictBoolean(value.get("internalSpeaker"))));
+                        version >= 5 && strictBoolean(value.get("internalSpeaker")),
+                        version >= 6 && strictBoolean(value.get("oncePerPowerCycle"))));
             }
             Engine engine = version >= 3
                     ? parseEngine(root.getJSONObject("engine")) : Engine.defaults();
@@ -283,6 +289,7 @@ public final class AvasConfig {
         public final boolean skipConcurrentLockUnlock;
         public final boolean onlyWhenLockingPoweredOff;
         public final boolean internalSpeaker;
+        public final boolean oncePerPowerCycle;
 
         public Profile(String id, boolean enabled, boolean random, int volume,
                 String selectedAssetId, List<Asset> assets) {
@@ -304,7 +311,16 @@ public final class AvasConfig {
         public Profile(String id, boolean enabled, boolean random, int volume,
                 String selectedAssetId, List<Asset> assets, boolean skipConcurrentLockUnlock,
                 boolean onlyWhenLockingPoweredOff, boolean internalSpeaker) {
+            this(id, enabled, random, volume, selectedAssetId, assets,
+                    skipConcurrentLockUnlock, onlyWhenLockingPoweredOff, internalSpeaker, false);
+        }
+
+        private Profile(String id, boolean enabled, boolean random, int volume,
+                String selectedAssetId, List<Asset> assets, boolean skipConcurrentLockUnlock,
+                boolean onlyWhenLockingPoweredOff, boolean internalSpeaker, boolean oncePerPowerCycle) {
             if (!PROFILE_IDS.contains(id)) throw new IllegalArgumentException("invalid profile id");
+            if (oncePerPowerCycle && !"lock".equals(id) && !"unlock".equals(id))
+                throw new IllegalArgumentException("cycle limit is only valid for lock and unlock");
             if (onlyWhenLockingPoweredOff && !"power_off".equals(id))
                 throw new IllegalArgumentException("lock-triggered power-off is only valid for power_off");
             if (volume < 0 || volume > 100) throw new IllegalArgumentException("invalid volume");
@@ -330,34 +346,39 @@ public final class AvasConfig {
             this.onlyWhenLockingPoweredOff = onlyWhenLockingPoweredOff;
             this.skipConcurrentLockUnlock = skipConcurrentLockUnlock && !onlyWhenLockingPoweredOff;
             this.internalSpeaker = internalSpeaker;
+            this.oncePerPowerCycle = oncePerPowerCycle;
         }
 
         public Profile withSettings(boolean enabled, boolean random, int volume,
                 String selectedAssetId) {
-            return new Profile(id, enabled, random, volume, selectedAssetId, assets,
-                    skipConcurrentLockUnlock, onlyWhenLockingPoweredOff, internalSpeaker);
+            return withSettings(enabled, random, volume, selectedAssetId, skipConcurrentLockUnlock);
         }
 
         public Profile withSettings(boolean enabled, boolean random, int volume,
                 String selectedAssetId, boolean skipConcurrentLockUnlock) {
-            return new Profile(id, enabled, random, volume, selectedAssetId, assets,
-                    skipConcurrentLockUnlock, onlyWhenLockingPoweredOff, internalSpeaker);
+            return withSettings(enabled, random, volume, selectedAssetId,
+                    skipConcurrentLockUnlock, onlyWhenLockingPoweredOff);
         }
 
         public Profile withSettings(boolean enabled, boolean random, int volume,
                 String selectedAssetId, boolean skipConcurrentLockUnlock, boolean onlyWhenLockingPoweredOff) {
             return new Profile(id, enabled, random, volume, selectedAssetId, assets,
-                    skipConcurrentLockUnlock, onlyWhenLockingPoweredOff, internalSpeaker);
+                    skipConcurrentLockUnlock, onlyWhenLockingPoweredOff, internalSpeaker, oncePerPowerCycle);
         }
 
         public Profile withAssets(List<Asset> assets, String selectedAssetId) {
             return new Profile(id, enabled, random, volume, selectedAssetId, assets,
-                    skipConcurrentLockUnlock, onlyWhenLockingPoweredOff, internalSpeaker);
+                    skipConcurrentLockUnlock, onlyWhenLockingPoweredOff, internalSpeaker, oncePerPowerCycle);
         }
 
         public Profile withInternalSpeaker(boolean internalSpeaker) {
             return new Profile(id, enabled, random, volume, selectedAssetId, assets,
-                    skipConcurrentLockUnlock, onlyWhenLockingPoweredOff, internalSpeaker);
+                    skipConcurrentLockUnlock, onlyWhenLockingPoweredOff, internalSpeaker, oncePerPowerCycle);
+        }
+
+        public Profile withCycleLimit(boolean enabledForCycle) {
+            return new Profile(id, enabled, random, volume, selectedAssetId, assets,
+                    skipConcurrentLockUnlock, onlyWhenLockingPoweredOff, internalSpeaker, enabledForCycle);
         }
     }
 

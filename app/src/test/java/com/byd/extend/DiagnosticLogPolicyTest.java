@@ -19,6 +19,14 @@ public class DiagnosticLogPolicyTest {
     }
     @After public void restore() { DiagnosticLogPolicy.configure(previous); }
 
+    @Test public void avasCycleDecisionsSurviveWithoutDetailedLogs() {
+        DiagnosticLogPolicy.configure(false);
+        for (String kind : new String[]{"avas_cycle_started", "avas_cycle_consumed",
+                "avas_cycle_skipped", "avas_cycle_released", "avas_cycle_storage_error"}) {
+            assertTrue(kind, DiagnosticLogPolicy.shouldPersist(kind));
+        }
+    }
+
     @Test public void chargeSummariesAndErrorsRemainOrdinaryButSamplesRequireExtendedMode() {
         for (boolean extended : new boolean[]{false, true, false}) {
             DiagnosticLogPolicy.configure(extended);
