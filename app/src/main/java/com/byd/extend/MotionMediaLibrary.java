@@ -591,26 +591,31 @@ public final class MotionMediaLibrary {
         for (MotionMediaIndex.Record row : index.records()) {
             if (!MotionMediaIndex.RECORDING.equals(row.status)) continue;
             MotionStorage.Volume volume = byId.get(row.volumeId);
-            if (volume == null || !volume.mounted || MotionMediaLease.isHeld(leaseDirectory, row.uri)) continue;
+            if (volume == null || !volume.mounted) continue;
             Uri finalUri = Uri.parse(row.uri);
             String inspectionUri = row.uri;
             if (row.stagingUri != null && "file".equals(finalUri.getScheme())
                     && !new File(finalUri.getPath()).isFile()) inspectionUri = row.stagingUri;
-            MediaFacts facts = inspect(inspectionUri);
-            try {
-                if (facts != null && facts.hasVideo
-                        && storage.recoverInterrupted(volume, Uri.parse(row.uri), row.stagingUri)) {
-                    long bytes = sizeOf(Uri.parse(row.uri));
-                    index.update(row.uri, MotionMediaIndex.INTERRUPTED, facts.durationMs, Math.max(0, bytes));
-                    changed++;
-                } else if (storage.discardUnplayableInterrupted(volume, Uri.parse(row.uri), row.stagingUri)) {
+            try (MotionMediaLease lease = MotionMediaLease.acquire(leaseDirectory, row.uri)) {
+                MotionMediaIndex.Record latest = index.find(row.uri);
+                if (latest == null || !MotionMediaIndex.RECORDING.equals(latest.status)
+                        || !row.segmentId.equals(latest.segmentId)) continue;
+                MediaFacts facts = inspect(inspectionUri);
+                if (facts.hasVideo) {
+                    if (!storage.recoverInterrupted(volume, finalUri, row.stagingUri))
+                        throw new IOException("Interrupted segment publication declined");
+                    if (index.update(row.uri, MotionMediaIndex.INTERRUPTED, facts.durationMs,
+                            Math.max(0, sizeOf(finalUri)))) changed++;
+                } else if (!latest.protectedFile && storage.discardUnplayableInterrupted(volume, finalUri, row.stagingUri)) {
                     index.remove(row.uri);
                     if (thumbnailStore != null)
-                        thumbnailStore.removeForRecord(row, storage.mediaStoreId(volume, Uri.parse(row.uri)));
+                        thumbnailStore.removeForRecord(row, storage.mediaStoreId(volume, finalUri));
                     changed++;
                 }
-            } catch (IOException | RuntimeException ignored) {
-                // Keep the index row for a later retry; volume ejection and permission loss are transient.
+            } catch (MotionMediaLease.Busy busy) {
+                // Still recording.
+            } catch (IOException | RuntimeException failure) {
+                mediaError("recover_indexed", row.segmentId, inspectionUri, failure);
             }
         }
 
@@ -618,16 +623,18 @@ public final class MotionMediaLibrary {
             if (!volume.mounted) continue;
             List<MotionStorage.OwnedMedia> media;
             try { media = storage.ownedMedia(volume); }
-            catch (IOException unavailable) { continue; }
+            catch (IOException unavailable) { mediaError("scan", volume.id, null, unavailable); continue; }
             for (MotionStorage.OwnedMedia item : media) {
                 String uri = item.uri.toString();
                 if (index.find(uri) != null) continue;
                 if (item.pending) {
-                    if (System.currentTimeMillis() - item.recordedAtMs < 60_000L
-                            || MotionMediaLease.isHeld(leaseDirectory, uri)) continue;
-                    MediaFacts facts = inspect(uri);
-                    try {
-                        if (facts != null && facts.hasVideo && storage.recoverInterrupted(volume, item.uri, null)) {
+                    if (System.currentTimeMillis() - item.recordedAtMs < 60_000L) continue;
+                    try (MotionMediaLease lease = MotionMediaLease.acquire(leaseDirectory, uri)) {
+                        if (index.find(uri) != null) continue;
+                        MediaFacts facts = inspect(uri);
+                        if (facts.hasVideo) {
+                            if (!storage.recoverInterrupted(volume, item.uri, null))
+                                throw new IOException("Pending publication declined");
                             MotionMediaIndex.Record recovered = new MotionMediaIndex.Record(uri, volume.id,
                                     item.name, item.name == null ? uri : item.name, item.recordedAtMs,
                                     0, item.width, item.height, MotionMediaIndex.INTERRUPTED);
@@ -636,8 +643,10 @@ public final class MotionMediaLibrary {
                             index.put(recovered);
                             changed++;
                         } else if (storage.discardUnplayableInterrupted(volume, item.uri, null)) changed++;
-                    } catch (IOException | RuntimeException ignored) {
-                        // Retain uncertain pending media for a later scan rather than deleting it.
+                    } catch (MotionMediaLease.Busy busy) {
+                        // A writer acquired the pending file after the scan.
+                    } catch (IOException | RuntimeException failure) {
+                        mediaError("recover_pending", item.name, uri, failure);
                     }
                     continue;
                 }
@@ -647,7 +656,7 @@ public final class MotionMediaLibrary {
                 record.durationMs = item.durationMs;
                 record.sizeBytes = item.sizeBytes;
                 try { index.put(record); changed++; }
-                catch (IOException ignored) { }
+                catch (IOException failure) { mediaError("index_completed", segmentId, uri, failure); }
             }
         }
         if (thumbnailStore != null) thumbnailStore.scanAvailable();
@@ -907,16 +916,12 @@ public final class MotionMediaLibrary {
                 skipped++;
                 continue;
             }
-            if (MotionMediaLease.isHeld(leaseDirectory, current.uri)) {
-                skipped++;
-                continue;
-            }
             MotionStorage.Volume volume = storage.findVolume(current.volumeId);
             if (volume == null || !volume.mounted || volume.readOnly) {
                 failed++;
                 continue;
             }
-            try {
+            try (MotionMediaLease lease = MotionMediaLease.acquire(leaseDirectory, current.uri)) {
                 MotionStorage.MediaStoreOwnership ownership =
                         storage.inspectMediaStoreOwnership(volume, entry.contentUri);
                 if (ownership == MotionStorage.MediaStoreOwnership.OTHER) {
@@ -934,7 +939,7 @@ public final class MotionMediaLibrary {
                 MotionMediaIndex.Record latest = index.find(current.uri);
                 if (latest == null || MotionMediaIndex.RECORDING.equals(latest.status)
                         || latest.protectedFile || !latest.segmentId.equals(entry.segmentId)
-                        || MotionMediaLease.isHeld(leaseDirectory, latest.uri)) {
+                        || !volume.id.equals(latest.volumeId) || !latest.status.equals(current.status)) {
                     skipped++;
                     continue;
                 }
@@ -950,7 +955,10 @@ public final class MotionMediaLibrary {
                 if (thumbnailStore != null)
                     thumbnailStore.removeForRecord(latest, storage.mediaStoreId(volume, entry.contentUri));
                 deleted++;
+            } catch (MotionMediaLease.Busy busy) {
+                skipped++;
             } catch (IOException | RuntimeException e) {
+                mediaError("delete", current.segmentId, current.uri, e);
                 failed++;
             }
         }
@@ -999,11 +1007,11 @@ public final class MotionMediaLibrary {
 
     /** Deletes only oldest indexed, complete, unprotected own clips until this segment's byte budget fits. */
     StorageDecision prepareOwnSpace(String volumeId, MotionConfig config, long requiredBytes) {
-        return prepareOwnSpace(volumeId, config, requiredBytes, -1, 0);
+        return prepareOwnSpace(volumeId, config, requiredBytes, null, 0);
     }
 
     StorageDecision prepareOwnSpace(String volumeId, MotionConfig config, long requiredBytes,
-            long baseOwnBytes, long activeBytes) {
+            Uri activeUri, long activeBytes) {
         if (!storage.hasMotionStoragePermission())
             return new StorageDecision(false, -1, -1, "motion_storage_permission_denied");
         MotionConfig actual = config == null ? MotionConfig.read(context) : config;
@@ -1016,16 +1024,15 @@ public final class MotionMediaLibrary {
         long needed = Math.max(0, requiredBytes);
         java.util.HashSet<String> attempted = new java.util.HashSet<>();
         boolean deletionFailed = false;
+        long previousAllowance = -1;
         while (true) {
             MotionStorage.Volume currentVolume = storage.findVolume(volumeId);
             if (currentVolume == null || !currentVolume.mounted || currentVolume.readOnly)
                 return new StorageDecision(false, -1, -1, "motion_volume_not_writable");
             if (currentVolume.totalBytes <= 0 || currentVolume.freeBytes < 0)
                 return new StorageDecision(false, -1, -1, "motion_free_space_unavailable");
-            long own = storage.queryOwnedBytes(currentVolume);
+            long own = storage.queryOwnedBytes(currentVolume, activeUri, activeBytes);
             if (own < 0) return new StorageDecision(false, -1, -1, "motion_archive_accounting_unavailable");
-            if (baseOwnBytes >= 0 && activeBytes > 0)
-                own = Math.max(own, Math.min(Math.max(0, currentVolume.totalBytes), baseOwnBytes + activeBytes));
             long oem = storage.queryRecorderBytes(currentVolume);
             Long oemLimit = storage.oemLimitBytes(actual, currentVolume);
             if (oem < 0 && oemLimit != null)
@@ -1037,11 +1044,14 @@ public final class MotionMediaLibrary {
             if (parts.allowance >= needed)
                 return new StorageDecision(true, own, parts.allowance, null);
 
+            if (parts.allowance <= previousAllowance)
+                return new StorageDecision(false, own, parts.allowance, "motion_archive_retention_no_progress");
+
             MotionMediaIndex.Record candidate = null;
             for (MotionMediaIndex.Record record : index.records()) {
                 if (!currentVolume.id.equals(record.volumeId) || !MotionMediaIndex.COMPLETE.equals(record.status)
                         || record.protectedFile || attempted.contains(record.uri)
-                        || MotionMediaLease.isHeld(leaseDirectory, record.uri)) continue;
+                        || (activeUri != null && record.uri.equals(activeUri.toString()))) continue;
                 Uri uri = Uri.parse(record.uri);
                 if (!storage.isOwnedMedia(currentVolume, uri)) continue;
                 if (candidate == null || record.recordedAtMs < candidate.recordedAtMs) candidate = record;
@@ -1053,43 +1063,28 @@ public final class MotionMediaLibrary {
                         storageFailureReason(currentVolume, actual, own, parts.allowance, needed));
             }
             attempted.add(candidate.uri);
-            if (storage.deleteOwned(currentVolume, Uri.parse(candidate.uri)) != 1) {
-                deletionFailed = true;
-                continue;
-            }
-            try {
-                index.remove(candidate.uri);
+            try (MotionMediaLease lease = MotionMediaLease.acquire(leaseDirectory, candidate.uri)) {
+                MotionMediaIndex.Record latest = index.find(candidate.uri);
+                Uri target = Uri.parse(candidate.uri);
+                if (latest == null || !candidate.segmentId.equals(latest.segmentId)
+                        || !currentVolume.id.equals(latest.volumeId) || latest.protectedFile
+                        || !MotionMediaIndex.COMPLETE.equals(latest.status)
+                        || !storage.isKnownOwnedMedia(currentVolume, target)) continue;
+                if (storage.deleteOwned(currentVolume, target) != 1) {
+                    deletionFailed = true;
+                    continue;
+                }
+                previousAllowance = parts.allowance;
+                if (!index.remove(latest.uri)) throw new IOException("Deleted segment missing from index");
                 if (thumbnailStore != null)
-                    thumbnailStore.removeForRecord(candidate, storage.mediaStoreId(currentVolume,
-                            Uri.parse(candidate.uri)));
-            } catch (IOException failure) {
+                    thumbnailStore.removeForRecord(latest, storage.mediaStoreId(currentVolume, target));
+            } catch (MotionMediaLease.Busy busy) {
+                // An active reader or writer owns the clip. Try another eligible segment.
+            } catch (IOException | RuntimeException failure) {
+                mediaError("retention", candidate.segmentId, candidate.uri, failure);
                 return new StorageDecision(false, own, parts.allowance, "motion_archive_index_update_failed");
             }
         }
-    }
-
-    /** Remaining policy allowance for an active segment, including its bytes if MediaStore metadata lags. */
-    long currentOwnGrowthAllowance(String volumeId, MotionConfig config, long baseOwnBytes, long activeBytes) {
-        MotionConfig actual = config == null ? MotionConfig.read(context) : config;
-        MotionStorage.Volume volume = storage.findVolume(volumeId);
-        if (volume == null || !volume.mounted || volume.readOnly || volume.totalBytes < 0 || volume.freeBytes < 0)
-            return -1;
-        long own = storage.queryOwnedBytes(volume);
-        if (own < 0) return -1;
-        if (baseOwnBytes >= 0 && activeBytes > 0)
-            own = Math.max(own, Math.min(volume.totalBytes, baseOwnBytes + activeBytes));
-        long oem = storage.queryRecorderBytes(volume);
-        Long oemLimit = storage.oemLimitBytes(actual, volume);
-        if (oem < 0) {
-            if (oemLimit != null) return -1;
-            oem = 0;
-        }
-        String selectedId = selectedVolumeId(actual.primarySd);
-        MotionStoragePolicy.Parts parts = MotionStoragePolicy.calculate(volume.totalBytes, volume.freeBytes,
-                own, limitBytes(volume, actual), canRecordHere(volume, actual, selectedId),
-                keepFreeBytes(volume, actual), Math.max(0, oem),
-                oemLimit);
-        return parts.allowance;
     }
 
     private static String storageFailureReason(MotionStorage.Volume volume, MotionConfig config,
@@ -1144,29 +1139,42 @@ public final class MotionMediaLibrary {
         return config.primarySd && volume.primary;
     }
 
-    private MediaFacts inspect(String uriValue) {
+    private static void mediaError(String operation, String id, String uri, Throwable cause) {
+        DiagnosticLogPolicy.print("MOTION event=motion_archive_failed operation=" + operation
+                + " segment=" + (id != null && !id.equals(uri) ? id : "unknown")
+                + " error=" + MotionVideoRecorder.mp4FailureDiagnostic(cause, uri));
+    }
+
+    // Only a successful inspection can establish that the file has no video track.
+    private MediaFacts inspect(String uriValue) throws IOException {
         MediaExtractor extractor = new MediaExtractor();
         try {
             Uri uri = Uri.parse(uriValue);
-            if ("file".equals(uri.getScheme())) extractor.setDataSource(uri.getPath());
-            else try (ParcelFileDescriptor descriptor = storage.openMediaFileDescriptor(uri, "r")) {
-                if (descriptor == null) return null;
+            try (ParcelFileDescriptor descriptor = "file".equals(uri.getScheme())
+                    ? ParcelFileDescriptor.open(new File(uri.getPath()), ParcelFileDescriptor.MODE_READ_ONLY)
+                    : storage.openMediaFileDescriptor(uri, "r")) {
+                if (descriptor == null) throw new IOException("Missing Motion media descriptor");
+                if (descriptor.getStatSize() == 0) return new MediaFacts(false, 0);
                 extractor.setDataSource(descriptor.getFileDescriptor());
             }
             boolean video = false;
             long duration = 0;
-            for (int i = 0; i < extractor.getTrackCount(); i++) {
+            int trackCount = extractor.getTrackCount();
+            if (trackCount <= 0) throw new IOException("Nonempty MP4 has no readable track table");
+            for (int i = 0; i < trackCount; i++) {
                 android.media.MediaFormat format = extractor.getTrackFormat(i);
                 String mime = format.getString(android.media.MediaFormat.KEY_MIME);
-                if (mime != null && mime.startsWith("video/")) video = true;
+                if (mime == null || mime.isEmpty()) throw new IOException("Missing track MIME type");
+                if (mime.startsWith("video/")) video = true;
                 if (format.containsKey(android.media.MediaFormat.KEY_DURATION))
                     duration = Math.max(duration, format.getLong(android.media.MediaFormat.KEY_DURATION) / 1000L);
             }
             return new MediaFacts(video, duration);
-        } catch (IOException | RuntimeException invalid) {
-            return null;
+        } catch (IOException | RuntimeException failure) {
+            throw new IOException("Cannot inspect interrupted MP4", failure);
         } finally {
-            extractor.release();
+            try { extractor.release(); }
+            catch (RuntimeException cleanup) { mediaError("extractor_release", null, uriValue, cleanup); }
         }
     }
 

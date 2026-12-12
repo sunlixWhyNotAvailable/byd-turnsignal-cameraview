@@ -47,14 +47,14 @@ class CameraViewingController private constructor(private val context: Context) 
             || key == com.byd.extend.MotionConfig.CELLULAR_SCREEN_OFF_PREF)
             execute("cellular_setting") {
                 MotionRuntime.settingsChanged(context)
-                accept(ensureClient().request("configure", presentationPayload().put("enabled", CameraChargeSettings.isRemoteViewingEnabled(context))))
+                accept(ensureClient().command("configure", presentationPayload().put("enabled", CameraChargeSettings.isRemoteViewingEnabled(context))))
                 refresh()
             }
         if (key == AppLanguage.KEY || key == "ui_dark_theme" || key == RemoteCameraView.PREFERENCE_KEY
             || key == RemoteCameraView.MIRROR_CABIN_PREFERENCE_KEY
             || key == ViewerQuality.PREFERENCE_KEY || key == RemoteCameraView.INITIAL_VIEW_PREFERENCE_KEY) execute("viewer_presentation") {
             refresh()
-            client?.let { accept(it.request("configure", presentationPayload()
+            client?.let { accept(it.command("configure", presentationPayload()
                 .put("enabled", CameraChargeSettings.isRemoteViewingEnabled(context)))) }
         }
     }
@@ -234,7 +234,7 @@ class CameraViewingController private constructor(private val context: Context) 
                 check(preferences.edit().putString("draft_${method}_name", name).commit())
                 refresh()
             }
-            accept(ensureClient().request(if (wasLocked) "reconnect" else "authorize",
+            accept(ensureClient().command(if (wasLocked) "reconnect" else "authorize",
                 JSONObject().put("transport", method).put("profile", payload)
                     .put("extendedLogs", extendedLogsEnabled())))
             // A successful request acknowledges applying this draft, not provider readiness.
@@ -254,10 +254,10 @@ class CameraViewingController private constructor(private val context: Context) 
         if (!desired && !preferences.getBoolean("helper_provisioned", false)) return
         try {
             val connected = ensureClient(desired)
-            accept(connected.request("configure", presentationPayload().put("enabled", desired)))
+            accept(connected.command("configure", presentationPayload().put("enabled", desired)))
             if (desired) prepareBackend(connected)
         } catch (failure: Exception) {
-            if (attempt < 2) main.postDelayed({ execute("config_retry") {
+            if (attempt < 2 && failure !is PendingViewingRequest) main.postDelayed({ execute("config_retry") {
                 deliverEnabled(generation, attempt + 1)
             } }, if (attempt == 0) 1_000L else 3_000L)
             throw failure
@@ -290,6 +290,7 @@ class CameraViewingController private constructor(private val context: Context) 
         try {
             connected.ensureConnected()
             apn3StatusRevision = -1L
+            pendingRequest = 0L
             connected.setListener(observer)
             val profiles = JSONArray()
             for (method in METHODS) {
@@ -304,7 +305,7 @@ class CameraViewingController private constructor(private val context: Context) 
                 } finally { key.fill(0); migration.values.forEach { it.fill(0) } }
             }
             client = connected
-            accept(connected.request("provision", presentationPayload().put("profiles", profiles)
+            accept(connected.command("provision", presentationPayload().put("profiles", profiles)
                 .put("enabled", restoreEnabled)))
             check(preferences.edit().putBoolean("helper_provisioned", true).commit())
             initialAttachRecoveryPending = false
@@ -328,7 +329,7 @@ class CameraViewingController private constructor(private val context: Context) 
         backend.execute {
             val failure = runCatching {
                 connected.prepareCameraBackend()
-                connected.request("reconfigured", JSONObject().put("restartVideo", reset)
+                connected.command("reconfigured", JSONObject().put("restartVideo", reset)
                     .put("extendedLogs", extendedLogsEnabled()))
             }.exceptionOrNull()
             execute("backend_result") {
@@ -345,9 +346,30 @@ class CameraViewingController private constructor(private val context: Context) 
         }
     }
 
+    private var pendingRequest = 0L
+
+    private fun CameraViewingShellClient.command(operation: String, payload: JSONObject): JSONObject {
+        val mustStop = operation == "shutdown" || (operation == "configure" && payload.opt("enabled") == false)
+        if (pendingRequest != 0L && !mustStop) {
+            accept(snapshot())
+            check(pendingRequest == 0L) { "viewing_request_pending id=$pendingRequest" }
+        }
+        val result = request(operation, payload)
+        val pending = result.optLong("pendingRequestId")
+        if (pending == 0L) return result
+        pendingRequest = pending
+        val failure = PendingViewingRequest(pending)
+        try { accept(snapshot()) } catch (read: Exception) { failure.addSuppressed(read) }
+        throw failure
+    }
+
+    private class PendingViewingRequest(id: Long) : IllegalStateException("viewing_request_outcome_unknown id=$id")
+
     private fun accept(snapshot: JSONObject) {
         val revision = snapshot.optLong("snapshotRevision", -1L)
         // Command replies can overtake queued callbacks from the same helper.
+        if (revision >= 0 && revision < apn3StatusRevision) return
+        if (snapshot.optLong("completedRequestId") >= pendingRequest) pendingRequest = 0L
         if (snapshot.has("apn3Status") && revision >= 0 && revision >= apn3StatusRevision) {
             apn3Status = snapshot.getString("apn3Status")
             apn3StatusRevision = revision
@@ -396,7 +418,7 @@ class CameraViewingController private constructor(private val context: Context) 
         runtimeActive = false
         initialAttachRecoveryPending = false
         try { (client ?: if (preferences.getBoolean("helper_provisioned", false)) ensureClient(false) else null)
-            ?.request("shutdown", JSONObject()) }
+            ?.command("shutdown", JSONObject()) }
         finally { client?.close(); client = null; main.post(onComplete) }
     }
     fun workerReconfigured() = execute("worker_reconfigured") {
@@ -412,7 +434,7 @@ class CameraViewingController private constructor(private val context: Context) 
         }
     }
     fun authorizationOpened(request: Long) = execute("authorization_opened") {
-        client?.let { accept(it.request("authorization_opened", JSONObject().put("transport", selected()).put("request", request))) }
+        client?.let { accept(it.command("authorization_opened", JSONObject().put("transport", selected()).put("request", request))) }
     }
     fun diagnosticSettingsChanged() = execute("diagnostic_settings") {
         val current = client
@@ -420,8 +442,8 @@ class CameraViewingController private constructor(private val context: Context) 
         try { target.configureDiagnosticsIfConnected(extendedLogsEnabled()) }
         finally { if (target !== current) target.close() }
     }
-    fun revoke() = execute("revoke") { accept(ensureClient().request("revoke", JSONObject().put("transport", selected()))) }
-    fun cancel() = execute("cancel") { accept(ensureClient().request("cancel", JSONObject().put("transport", selected()))) }
+    fun revoke() = execute("revoke") { accept(ensureClient().command("revoke", JSONObject().put("transport", selected()))) }
+    fun cancel() = execute("cancel") { accept(ensureClient().command("cancel", JSONObject().put("transport", selected()))) }
 
     private fun execute(operation: String = "state_update", method: String? = null, action: () -> Unit) {
         owner.execute {

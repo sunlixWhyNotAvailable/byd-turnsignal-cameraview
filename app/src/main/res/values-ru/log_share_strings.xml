@@ -38,4 +38,8 @@
     <string name="log_share_ready">Архив готов</string>
     <string name="log_share_saved">Архив сохранён</string>
     <string name="log_share_stop">Остановить</string>
+    <string name="log_share_partial">Неполный Logcat</string>
+    <string name="log_share_partial_body">Не удалось добавить весь постоянный Logcat в архив. Ничего не отправлено. Повторите экспорт или сохраните неполный архив.</string>
+    <string name="log_share_repeat">Повторить</string>
+    <string name="log_share_partial_size">Logcat  %1$d / %2$s байт</string>
 </resources>

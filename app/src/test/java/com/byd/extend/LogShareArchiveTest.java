@@ -34,45 +34,33 @@ public class LogShareArchiveTest {
         byte[] recorded = "recorded line\n".getBytes(StandardCharsets.UTF_8);
         Files.write(log.toPath(), recorded);
         final String entryName = "system/logcat-continuous.txt";
-        for (String state : new String[]{"included", "missing", "error"}) {
+        for (String state : new String[]{"included", "partial", "error", "missing"}) {
             if (state.equals("missing")) {
                 assertEquals(1, new ContinuousLogcatRecorder(logs, "boot", "test", null).clearStored());
             }
-            // A real ENOTDIR must retain its diagnostic, even when the same file was just cleared.
-            String path = state.equals("error") ? "./status.txt/logcat.txt" : "./logcat.txt";
-            File archive = DiagnosticLogExporter.export(cache, DiagnosticLogExporter.snapshot(), identity, command -> {
-                if (!command.contains(ContinuousLogcatRecorder.LOG_PATH)) {
-                    throw new UnsupportedOperationException("Android system collector unavailable on host");
+            File archive;
+            try (DiagnosticLogExporter.LogcatSnapshot source =
+                    new DiagnosticLogExporter.LogcatSnapshot(state.equals("error") ? logs : log)) {
+                if (state.equals("included")) Files.write(log.toPath(), recorded, java.nio.file.StandardOpenOption.APPEND);
+                if (state.equals("partial")) Files.write(log.toPath(), recorded);
+                archive = DiagnosticLogExporter.export(cache, DiagnosticLogExporter.snapshot(), identity,
+                        null, null, 123456789L, null, source);
+                assertEquals(state.equals("partial") || state.equals("error"), source.failure() != null);
+                if (state.equals("partial")) {
+                    assertEquals(2L * recorded.length, source.expectedBytes());
+                    assertEquals(recorded.length, source.archivedBytes());
                 }
-                try {
-                    Process process = new ProcessBuilder("sh").directory(logs).redirectErrorStream(true).start();
-                    try (OutputStream script = process.getOutputStream()) {
-                        script.write(command.replace(ContinuousLogcatRecorder.LOG_PATH, path)
-                                .getBytes(StandardCharsets.UTF_8));
-                    }
-                    String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-                    int exit = process.waitFor();
-                    return exit == 0 ? DiagnosticLogExporter.CommandResult.success(output)
-                            : DiagnosticLogExporter.CommandResult.failure(output, null, exit);
-                } catch (IOException error) {
-                    throw new UncheckedIOException(error);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    throw new IllegalStateException(interrupted);
-                }
-            }, 123456789L);
+            }
             try (ZipFile zip = new ZipFile(archive)) {
                 org.json.JSONArray sources = new JSONObject(new String(entry(archive, "manifest.json"),
                         StandardCharsets.UTF_8)).getJSONArray("sources");
-                JSONObject record = null;
-                for (int i = 0; i < sources.length(); i++) {
-                    if (entryName.equals(sources.getJSONObject(i).getString("entry"))) record = sources.getJSONObject(i);
-                }
-                assertNotNull(record);
+                JSONObject record = sources.getJSONObject(sources.length() - 1);
+                assertEquals(entryName, record.getString("entry"));
                 assertEquals(record.toString(), state, record.getString("status"));
-                if (state.equals("included")) assertArrayEquals(recorded, entry(archive, entryName));
-                else assertNull(zip.getEntry(entryName));
-                if (state.equals("error")) assertTrue(record.toString(), record.getString("error").contains("Not a directory"));
+                if (state.equals("included") || state.equals("partial")) assertArrayEquals(recorded, entry(archive, entryName));
+                if (state.equals("missing")) assertNull(zip.getEntry(entryName));
+                if (state.equals("partial")) assertEquals(recorded.length, record.getLong("dropped_tail_bytes"));
+                if (state.equals("error") || state.equals("partial")) assertFalse(record.getString("error").isEmpty());
                 else assertTrue(record.isNull("error"));
             }
         }

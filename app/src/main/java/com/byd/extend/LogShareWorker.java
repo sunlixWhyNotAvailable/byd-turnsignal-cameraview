@@ -47,10 +47,17 @@ public final class LogShareWorker {
             }, () -> new File(dir, "cancel").exists());
             File snapshot = new File(dir, "snapshot.zip");
             File archive;
+            Exception logcatFailure = null;
             if (shell) {
-                archive = DiagnosticLogExporter.export(dir, new DiagnosticLogExporter.Snapshot(snapshot),
-                        DiagnosticLogExporter.deviceIdentity(), this::textCommand, this::streamCommand,
-                        state.getLong("created_at"), control);
+                try (DiagnosticLogExporter.LogcatSnapshot logcat = new DiagnosticLogExporter.LogcatSnapshot(
+                        new File(ContinuousLogcatRecorder.LOG_PATH))) {
+                    archive = DiagnosticLogExporter.export(dir, new DiagnosticLogExporter.Snapshot(snapshot),
+                            DiagnosticLogExporter.deviceIdentity(), this::textCommand, this::streamCommand,
+                            state.getLong("created_at"), control, logcat);
+                    logcatFailure = logcat.failure();
+                    if (logcatFailure != null) state.put("logcat_expected", logcat.expectedBytes())
+                            .put("logcat_archived", logcat.archivedBytes());
+                }
                 File target = new File(dir, "archive.zip");
                 if (!archive.renameTo(target)) throw new IOException("Cannot publish prepared log archive");
                 archive = target;
@@ -60,6 +67,11 @@ public final class LogShareWorker {
             }
             CompatibilityBundleExporter.checkCancelled(control);
             state.put("bytes", archive.length()).put("total", archive.length()).put("path", "");
+            if (logcatFailure != null) {
+                state.put("detail", LogShareFiles.diagnostic(dir, "read_continuous_logcat", logcatFailure));
+                save("partial");
+                return;
+            }
             if (!"developer".equals(state.getString("destination"))) { save("ready"); return; }
             if (archive.length() >= SentryLogUploader.MAX_ZIP_BYTES) { save("oversized"); return; }
             SentryLogUploader.validate(archive);

@@ -45,6 +45,9 @@ public final class CameraChargePolicy {
     private final int restoredLowCauses;
     private final IOException restoreFailure;
     private IOException writeFailure;
+    private boolean pendingWrite;
+    private long nextRetryNanos;
+    private long writeAttempt;
     private long voltageRecoverySince = -1L;
     private long voltageRecoveryLastSample = -1L;
 
@@ -141,7 +144,9 @@ public final class CameraChargePolicy {
             return state();
         }
         socPercent = value;
+        long before = writeAttempt;
         if (socEnabled) evaluateSoc(value);
+        retryPending(before);
         return state();
     }
 
@@ -173,7 +178,9 @@ public final class CameraChargePolicy {
             return state();
         }
         voltageVolts[source] = value;
+        long before = writeAttempt;
         if (source == voltageSource) evaluateVoltage(value, voltageSampleElapsedMs[source]);
+        retryPending(before);
         return state();
     }
 
@@ -259,14 +266,28 @@ public final class CameraChargePolicy {
         int next = low ? lowCauses | cause : lowCauses & ~cause;
         if (next == lowCauses) return;
         lowCauses = next;
+        persistCauses(false);
+    }
+
+    private void retryPending(long before) {
+        if (pendingWrite && before == writeAttempt
+                && (nextRetryNanos == 0 || System.nanoTime() - nextRetryNanos >= 0)) persistCauses(true);
+    }
+
+    private void persistCauses(boolean retry) {
+        writeAttempt++;
         try {
             writeLatch(latchFile, lowCauses);
+            pendingWrite = false;
+            nextRetryNanos = 0;
             latchPersistenceHealthy = true;
             writeFailure = null;
             if (persistenceEvents != null) persistenceEvents.accept("latch_write", null);
         } catch (IOException failure) {
             latchPersistenceHealthy = false;
             writeFailure = failure;
+            pendingWrite = true;
+            nextRetryNanos = retry ? System.nanoTime() + 5_000_000_000L : 0;
             // Keep a confirmed low latched in memory; never roll it back to an allow state.
             if (persistenceEvents != null) persistenceEvents.accept("latch_write", failure);
         }

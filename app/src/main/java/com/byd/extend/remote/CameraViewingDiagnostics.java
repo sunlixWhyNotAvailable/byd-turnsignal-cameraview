@@ -39,19 +39,26 @@ public final class CameraViewingDiagnostics {
 
     public static String describe(Throwable failure, String... secrets) {
         StringBuilder result = new StringBuilder();
-        append(result, failure, "", Collections.newSetFromMap(new IdentityHashMap<>()), secrets);
+        append(result, failure, "", Collections.newSetFromMap(new IdentityHashMap<>()), false, secrets);
+        return result.toString();
+    }
+
+    /** Parsers can echo entire JSON documents and providers can echo private document names. */
+    public static String describePrivateDocument(Throwable failure) {
+        StringBuilder result = new StringBuilder();
+        append(result, failure, "", Collections.newSetFromMap(new IdentityHashMap<>()), true, new String[0]);
         return result.toString();
     }
 
     private static void append(StringBuilder result, Throwable failure, String prefix,
-            Set<Throwable> seen, String[] secrets) {
+            Set<Throwable> seen, boolean privateDocument, String[] secrets) {
         if (failure == null) return;
         result.append(prefix).append(failure.getClass().getName());
         if (!seen.add(failure)) { result.append(" [cycle]\n"); return; }
-        result.append(": ").append(safeText(failure.getMessage(), secrets)).append('\n');
+        result.append(": ").append(privateDocument ? "[private document]" : safeText(failure.getMessage(), secrets)).append('\n');
         for (StackTraceElement frame : failure.getStackTrace()) result.append("  at ").append(frame).append('\n');
-        for (Throwable suppressed : failure.getSuppressed()) append(result, suppressed, "Suppressed: ", seen, secrets);
-        append(result, failure.getCause(), "Caused by: ", seen, secrets);
+        for (Throwable suppressed : failure.getSuppressed()) append(result, suppressed, "Suppressed: ", seen, privateDocument, secrets);
+        append(result, failure.getCause(), "Caused by: ", seen, privateDocument, secrets);
     }
 
     public static void failure(String stage, String provider, Throwable failure, String... secrets) {

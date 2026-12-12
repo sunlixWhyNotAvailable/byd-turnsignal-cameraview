@@ -17,6 +17,33 @@ import java.nio.file.Files;
 import java.util.List;
 
 public final class MotionMediaIndexTest {
+    @Test public void failedMarkerWriteDoesNotAcknowledgeTheRetryFromMemory() throws Exception {
+        File root = Files.createTempDirectory("motion-index-retry-").toFile();
+        File file = new File(root, "library.json");
+        MotionMediaIndex index = new MotionMediaIndex(file);
+        MotionMediaIndex.Record clip = new MotionMediaIndex.Record(
+                "content://media/external_primary/video/media/45", "external_primary",
+                "Motion_retry.mp4", "segment-45", 5_000L, 1_000L, 1920, 1080, MotionMediaIndex.RECORDING);
+        index.put(clip);
+        MotionMediaIndex.Marker marker = new MotionMediaIndex.Marker("yellow", 1500L, 5500L, 1800L, 5800L, 1);
+        File temp = new File(root, "library.json.tmp");
+        Files.createDirectory(temp.toPath());
+        org.junit.Assert.assertThrows(java.io.IOException.class, () -> index.upsertMarker(clip.uri, marker));
+        assertTrue(index.find(clip.uri).markers.isEmpty());
+        Files.delete(temp.toPath());
+        assertTrue(index.upsertMarker(clip.uri, marker));
+        assertEquals(1, new MotionMediaIndex(file).find(clip.uri).markers.size());
+    }
+
+    @Test public void competingLeaseCannotUnlockAnExistingSegment() throws Exception {
+        File directory = Files.createTempDirectory("motion-lease-").toFile();
+        try (MotionMediaLease first = MotionMediaLease.acquire(directory, "clip")) {
+            org.junit.Assert.assertThrows(MotionMediaLease.Busy.class, () -> MotionMediaLease.acquire(directory, "clip"));
+            assertTrue(MotionMediaLease.isHeld(directory, "clip"));
+        }
+        assertFalse(MotionMediaLease.isHeld(directory, "clip"));
+    }
+
     @Test public void interruptedClipKeepsOnlyCapturedMarkerIntervalsAcrossReopen() throws Exception {
         File directory = Files.createTempDirectory("motion-index-interrupted-").toFile();
         File file = new File(directory, "library.json");

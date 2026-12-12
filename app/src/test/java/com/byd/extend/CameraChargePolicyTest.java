@@ -187,6 +187,19 @@ public class CameraChargePolicyTest {
                 Files.createTempDirectory("camera-charge-state-").toFile(), 20, 124);
     }
 
+    @Test public void unchangedLowReadingPersistsTheLockAfterAWriteFailure() throws Exception {
+        File root = Files.createTempDirectory("charge-retry-").toFile();
+        CameraChargePolicy policy = new CameraChargePolicy(root, 20, 124);
+        File temp = new File(root, "camera-charge.json.tmp");
+        Files.createDirectory(temp.toPath());
+        assertTrue(policy.updateSoc(18).isBlocked());
+        assertNotNull(policy.writeFailure());
+        Files.delete(temp.toPath());
+        assertTrue(policy.updateSoc(18).isBlocked());
+        assertNull(policy.writeFailure());
+        assertTrue(new CameraChargePolicy(root, 20, 124).snapshot().isBlocked());
+    }
+
     @Test public void actualRestoreAndWriteFailuresRetainTheirCausesThroughRecovery() throws Exception {
         File root = Files.createTempDirectory("charge-diagnostic-").toFile();
         Files.write(new File(root, "camera-charge.json").toPath(),

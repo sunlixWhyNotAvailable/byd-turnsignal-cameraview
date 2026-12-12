@@ -1,5 +1,5 @@
 (() => {
-  const WEB_REVISION = 22;
+  const WEB_REVISION = 23;
   const REVISION_HEADER = 'X-Byd-Viewer-Revision';
   const app = document.getElementById('app');
   // Keep the video on page composition only for desktop Firefox; mobile keeps its existing path.
@@ -160,7 +160,7 @@
       mirrorApplyState: null, sensitivityApplyState: null, error: null, errorRef: null },
     lastKnownModes: { tabletEnabled: null, recordingEnabled: null },
     lastKnownSettings: { mirrorCabin: null, recordingSensitivity: null },
-    modePending: null, modeError: null, settingPending: new Set(), mirrorWait: null,
+    modePending: null, modeError: null, settingPending: new Map(), mirrorWait: null,
     archiveRevision: 0, archiveSelectionActive: false, settingError: null, settingErrorRef: null, modesOpen: false
   };
   const cameraLabels = Object.fromEntries(cameras.map((key) => [key, text[key]]));
@@ -175,6 +175,8 @@
   let modeQueue = Promise.resolve();
   let modeWriteGeneration = 0;
   let settingWriteGeneration = 0;
+  let settingWrites = Promise.resolve();
+  let refreshAfterPoll = false;
   let statusRequestGeneration = 0;
   let statusPollInFlight = false;
   let lastStatusPoll = 0;
@@ -440,6 +442,8 @@
     state.modePending = null;
     state.modeError = null;
     state.settingPending.clear();
+    settingWrites = Promise.resolve();
+    refreshAfterPoll = false;
     clearMirrorWait();
     state.settingError = null;
     state.settingErrorRef = null;
@@ -570,21 +574,21 @@
     }
     for (const button of panel.querySelectorAll('button[data-setting="recordingMode"]')) {
       const known = Number.isInteger(state.settings.recordingMode);
-      button.setAttribute('aria-pressed', String(known && Number(button.dataset.value) === state.settings.recordingMode));
+      button.setAttribute('aria-pressed', String(known && Number(button.dataset.value) === (state.settingPending.get('recordingMode') ?? state.settings.recordingMode)));
       button.disabled = !state.authenticated || state.replaced || ['ended', 'replaced'].includes(state.status)
         || state.settings.available !== true || !known || state.settingPending.has('recordingMode');
     }
     for (const setting of ['viewingQuality', 'initialView']) {
       const input = panel.querySelector(`select[data-setting="${setting}"]`);
       if (!input) continue;
-      const value = state.settings[setting];
+      const value = state.settingPending.get(setting) ?? state.settings[setting];
       input.disabled = !state.authenticated || state.replaced || state.settings.available !== true
         || !Number.isInteger(value) || state.settingPending.has(setting);
       if (Number.isInteger(value)) input.value = String(value);
     }
     const mirror = panel.querySelector('[data-setting="mirrorCabin"]');
     if (mirror) {
-      const value = state.settings.mirrorCabin
+      const value = state.settingPending.get('mirrorCabin') ?? state.settings.mirrorCabin
         ?? (state.settings.available === false ? state.lastKnownSettings.mirrorCabin : null);
       const known = typeof value === 'boolean';
       mirror.checked = known && value;
@@ -599,7 +603,7 @@
       && state.settings.recordingSensitivity >= 0 && state.settings.recordingSensitivity <= 2;
     for (const button of panel.querySelectorAll('button[data-setting="recordingSensitivity"]')) {
       button.setAttribute('aria-pressed', String(sensitivityKnown
-        && Number(button.dataset.value) === state.settings.recordingSensitivity));
+        && Number(button.dataset.value) === (state.settingPending.get('recordingSensitivity') ?? state.settings.recordingSensitivity)));
       button.disabled = !state.authenticated || state.replaced || ['ended', 'replaced'].includes(state.status)
         || state.settings.available !== true || !sensitivityKnown || state.settingPending.has('recordingSensitivity');
     }
@@ -677,13 +681,18 @@
       updateModePanel();
       return;
     }
-    state.settingPending.add(setting);
+    state.settingPending.set(setting, value);
     state.settingError = null;
     state.settingErrorRef = null;
     const generation = settingWriteGeneration;
     ++statusRequestGeneration;
     updateModePanel();
-    let refresh = false;
+    settingWrites = settingWrites.then(() => writeSetting(generation, setting, value));
+    return settingWrites;
+  }
+
+  async function writeSetting(generation, setting, value) {
+    if (generation !== settingWriteGeneration || !state.authenticated || state.replaced) return;
     try {
       const result = await post('/settings', { setting, value });
       if (generation !== settingWriteGeneration || !state.authenticated) return;
@@ -696,7 +705,6 @@
       }
       else {
         state.settingError = 'settings_state_unavailable';
-        refresh = true;
       }
     } catch (failure) {
       if (generation !== settingWriteGeneration) return;
@@ -708,16 +716,18 @@
         state.settingError = failure.body?.settings?.error || failure.body?.settings?.errorRef
           || failure.body?.status || 'request_failed';
         state.settingErrorRef = failure.body?.errorRef || failure.body?.settings?.errorRef || null;
-        refresh = true;
       }
     } finally {
       if (generation === settingWriteGeneration) {
         state.settingPending.delete(setting);
         ++statusRequestGeneration;
         updateModePanel();
+        if (!state.settingPending.size && state.authenticated && !state.replaced) {
+          if (statusPollInFlight) refreshAfterPoll = true;
+          else void pollStatus();
+        }
       }
     }
-    if (refresh && state.authenticated && !state.replaced) await pollStatus();
   }
 
   function connectionLabel() {
@@ -1974,7 +1984,13 @@
       applyBatterySnapshot(null);
       if (failure.statusCode === 401) handleUnauthorized(failure);
       else console.warn('Camera viewer status poll failed', failure);
-    } finally { statusPollInFlight = false; }
+    } finally {
+      statusPollInFlight = false;
+      if (refreshAfterPoll) {
+        refreshAfterPoll = false;
+        if (!state.settingPending.size) void pollStatus();
+      }
+    }
   }
 
   async function endSession() {

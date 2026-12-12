@@ -203,7 +203,8 @@ internal fun FormScope.MotionIntegrationScreen(
         store.write(next)
         library = next
         true
-    } catch (_: Exception) {
+    } catch (failure: Exception) {
+        store.report("save_library", failure)
         Toast.makeText(context, strings.motionText(R.string.motion_save_error), Toast.LENGTH_LONG).show()
         false
     }
@@ -214,8 +215,15 @@ internal fun FormScope.MotionIntegrationScreen(
                 val image = withContext(Dispatchers.IO) { store.import(uri) }
                 draft = MotionTemplate("", strings.motionText(R.string.motion_own), image)
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) {
-                Toast.makeText(context, strings.motionText(R.string.motion_import_error), Toast.LENGTH_LONG).show()
+            catch (failure: Exception) {
+                val stage = when (failure) {
+                    is MotionTemplateStore.ImageDecodeFailure -> "decode_image"
+                    is MotionTemplateStore.ImageTooLarge -> "image_over_32_mib"
+                    else -> "read_image"
+                }
+                store.report(stage, failure)
+                Toast.makeText(context, strings.motionText(if (stage == "read_image") R.string.motion_image_read_error
+                    else R.string.motion_import_error), Toast.LENGTH_LONG).show()
             } finally { importing = false }
         }
     }
@@ -312,9 +320,11 @@ internal fun FormScope.MotionIntegrationScreen(
                     Column(Modifier.weight(.45f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(strings.motionText(R.string.motion_active), color = colors.text, fontSize = 16.sp,
                             fontWeight = FontWeight.SemiBold)
+                        if (library.readOnly) Text(strings.motionText(R.string.motion_library_read_only),
+                            color = colors.text, fontSize = 14.sp)
                         Text(templateName(library.active(), strings), color = colors.muted, fontSize = 14.sp)
                         ActionButton(strings.motionText(R.string.motion_edit), Icons.Outlined.Edit, colors,
-                            Modifier.fillMaxWidth(), enabled = enabled) { draft = library.active().let { it.copy(name = templateName(it, strings)) } }
+                            Modifier.fillMaxWidth(), enabled = enabled && !library.readOnly) { draft = library.active().let { it.copy(name = templateName(it, strings)) } }
                         ActionButton(strings.motionText(R.string.motion_show), Icons.Outlined.PlayArrow, colors,
                             Modifier.fillMaxWidth(), enabled = enabled) { MotionFullscreenActivity.show(context) }
                     ActionButton(strings.motionText(R.string.motion_bases), Icons.Outlined.Palette, colors,
@@ -322,10 +332,11 @@ internal fun FormScope.MotionIntegrationScreen(
                     ActionButton(strings.motionText(R.string.motion_saved), Icons.Outlined.Visibility, colors,
                         Modifier.fillMaxWidth(), enabled = enabled) { dialog = 2 }
                     ActionButton(strings.motionText(if (importing) R.string.motion_importing else R.string.motion_import),
-                        palette = colors, modifier = Modifier.fillMaxWidth(), enabled = enabled && !importing) {
+                        palette = colors, modifier = Modifier.fillMaxWidth(), enabled = enabled && !library.readOnly && !importing) {
                         try { picker.launch(arrayOf("image/png", "image/jpeg", "image/webp")) }
-                        catch (_: android.content.ActivityNotFoundException) {
-                            Toast.makeText(context, strings.motionText(R.string.motion_import_error), Toast.LENGTH_LONG).show()
+                        catch (failure: RuntimeException) {
+                            store.report("open_picker", failure)
+                            Toast.makeText(context, strings.motionText(R.string.motion_picker_error), Toast.LENGTH_LONG).show()
                         }
                     }
                     Text(strings.motionText(R.string.motion_import_hint), color = colors.muted, fontSize = 13.sp)
@@ -362,7 +373,7 @@ internal fun FormScope.MotionIntegrationScreen(
             val remaining = library.delete(it.id)
             if (persist(remaining)) store.discardUnused(it.background, remaining)
         })
-    if (enabled) draft?.let { initial ->
+    if (enabled && !library.readOnly) draft?.let { initial ->
         MotionEditor(initial, store, colors, strings, onChange = { draft = it }, onClose = {
             store.discardUnused(initial.background, library); draft = null
         },
@@ -421,7 +432,9 @@ private fun MotionLibraryDialog(base: Boolean, library: MotionTemplates, store: 
                     Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                         MotionTemplateCanvas(selected, store, strings, Modifier.fillMaxSize())
                     }
-                    if (deleting) {
+                    if (library.readOnly) {
+                        Text(strings.motionText(R.string.motion_library_read_only), color = palette.text, fontSize = 14.sp)
+                    } else if (deleting) {
                         Text(strings.motionText(R.string.motion_delete_confirm), color = palette.text, fontSize = 14.sp)
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             ActionButton(strings.motionText(R.string.motion_delete), palette = palette, destructive = true,

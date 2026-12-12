@@ -56,6 +56,7 @@ public final class ViewerAccess {
     /** Called on the runtime owner thread at the point of global viewer takeover. */
     public synchronized boolean commitAdmission(String candidate, long now) {
         if (revoked) return false;
+        if (equal(session, candidate) && now - lastSeen >= IDLE_MS) return false;
         if (!equal(session, candidate)) {
             if (!equal(pendingSession, candidate)) return false;
             if (session != null) rememberReplacement(session);
@@ -70,10 +71,13 @@ public final class ViewerAccess {
         if (equal(pendingSession, candidate)) pendingSession = null;
     }
 
-    public synchronized boolean accepts(String candidate, long now) {
-        if (revoked || session == null || !equal(session, candidate)) return false;
+    enum Renewal { ACCEPTED, DENIED, EXPIRED }
+
+    synchronized Renewal renew(String candidate, long now) {
+        if (revoked || !equal(session, candidate)) return Renewal.DENIED;
+        if (expire(now)) return Renewal.EXPIRED;
         lastSeen = now;
-        return true;
+        return Renewal.ACCEPTED;
     }
 
     /** Missing HTTP requests mean an abandoned viewer, not permission to keep parked cameras alive. */

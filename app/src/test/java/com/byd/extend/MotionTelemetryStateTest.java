@@ -5,7 +5,7 @@ import static org.junit.Assert.*;
 
 public class MotionTelemetryStateTest {
     @Test public void invalidationRequiresFreshPowerAndLockBaseline() throws Exception {
-        MotionConfig config = MotionConfig.parse("{\"warning\":true}");
+        MotionConfig config = MotionConfig.parse("{\"warning\":true,\"warningWithRecording\":false}");
         MotionTelemetryState state = new MotionTelemetryState();
 
         state.power(0, true);
@@ -26,7 +26,7 @@ public class MotionTelemetryStateTest {
     }
 
     @Test public void offModeNeedsOnlyPowerAndInvalidLockPreservesIt() throws Exception {
-        MotionConfig off = MotionConfig.parse("{\"warning\":true,\"lock\":0}");
+        MotionConfig off = MotionConfig.parse("{\"warning\":true,\"warningWithRecording\":false,\"lock\":0}");
         MotionTelemetryState state = new MotionTelemetryState();
 
         state.power(0, true);
@@ -42,7 +42,7 @@ public class MotionTelemetryStateTest {
     }
 
     @Test public void lockedModeRequiresBothBaselinesAndCurrentLockedState() throws Exception {
-        MotionConfig locked = MotionConfig.parse("{\"warning\":true,\"lock\":1}");
+        MotionConfig locked = MotionConfig.parse("{\"warning\":true,\"warningWithRecording\":false,\"lock\":1}");
         MotionTelemetryState state = new MotionTelemetryState();
 
         state.power(0, true);

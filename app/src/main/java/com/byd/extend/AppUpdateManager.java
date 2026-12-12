@@ -128,11 +128,11 @@ final class AppUpdateManager {
 
     File downloadAndVerify(Context context, UpdateInfo info, ProgressListener listener)
             throws Exception {
-        return downloadAndVerify(context, info, listener, new android.os.CancellationSignal());
+        return downloadAndVerify(context, info, listener, new android.os.CancellationSignal(), Runnable::run);
     }
 
     File downloadAndVerify(Context context, UpdateInfo info, ProgressListener listener,
-            android.os.CancellationSignal cancellation) throws Exception {
+            android.os.CancellationSignal cancellation, java.util.concurrent.Executor cleanupQueue) throws Exception {
         cancellation.throwIfCanceled();
         requireTrustedApkDownloadUrl(info.downloadUrl);
         File downloadDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
@@ -163,20 +163,29 @@ final class AppUpdateManager {
         long downloadId = manager.enqueue(request);
         File staged = new File(new File(context.getFilesDir(), "updates"), fileName);
         boolean completed = false;
+        java.util.concurrent.atomic.AtomicBoolean cleanupClaimed = new java.util.concurrent.atomic.AtomicBoolean();
         Throwable primaryFailure = null;
         try {
-            cancellation.setOnCancelListener(() -> {
-                RuntimeException error = cleanupDownload(manager, downloadId, downloaded, staged);
-                if (error != null) {
-                    android.util.Log.w("AppUpdateManager", "cancel download removal failed", error);
-                    AvasRecoveryJournal.event(context, "update_cleanup_failed", "operation", "cancel_remove",
-                            "version", info.version, "error", CellularRecovery.diagnosticDetail(error, "operation=cancel_remove"));
-                }
-            });
             pollDownload(manager, downloadId, listener, cancellation);
             stageDownloadedApk(context, downloaded, fileName, cancellation);
             cancellation.throwIfCanceled();
             validateDownloadedApk(context, staged);
+            cancellation.throwIfCanceled();
+            // The caller can still cancel before the main thread accepts completion.
+            // Queue that cleanup ahead of any retry reusing the same APK path.
+            Thread worker = Thread.currentThread();
+            cancellation.setOnCancelListener(() -> {
+                if (Thread.currentThread() == worker) return; // already cancelled, handled in finally
+                if (!cleanupClaimed.compareAndSet(false, true)) return;
+                cleanupQueue.execute(() -> {
+                    RuntimeException error = cleanupDownload(manager, downloadId, downloaded, staged);
+                    if (error != null) {
+                        android.util.Log.w("AppUpdateManager", "cancel download removal failed", error);
+                        AvasRecoveryJournal.event(context, "update_cleanup_failed", "operation", "cancel_remove",
+                                "version", info.version, "error", CellularRecovery.diagnosticDetail(error, "operation=cancel_remove"));
+                    }
+                });
+            });
             cancellation.throwIfCanceled();
             completed = true;
             return staged;
@@ -186,7 +195,7 @@ final class AppUpdateManager {
         } finally {
             // Keep cancellation live until the runtime accepts completion on the main thread.
             if (!completed) cancellation.setOnCancelListener(null);
-            if (!completed || cancellation.isCanceled()) {
+            if (!completed && cleanupClaimed.compareAndSet(false, true)) {
                 RuntimeException cleanupFailure = cleanupDownload(manager, downloadId, downloaded, staged);
                 if (cleanupFailure != null) {
                     if (primaryFailure != null) primaryFailure.addSuppressed(cleanupFailure);
@@ -201,7 +210,10 @@ final class AppUpdateManager {
         try { manager.remove(downloadId); }
         catch (RuntimeException error) { failure = error; }
         for (File file : files) {
-            try { file.delete(); }
+            try {
+                if (file.exists() && !file.delete() && file.exists())
+                    throw new IllegalStateException("Cannot remove cancelled update " + file.getName());
+            }
             catch (RuntimeException error) {
                 if (failure == null) failure = error;
                 else failure.addSuppressed(error);
@@ -210,7 +222,7 @@ final class AppUpdateManager {
         return failure;
     }
 
-    void install(Context context, UpdateInfo info, File file) throws Exception {
+    Intent prepareInstall(Context context, UpdateInfo info, File file) throws Exception {
         requireTrustedApkDownloadUrl(info.downloadUrl);
         validateDownloadedApk(context, file);
         Uri uri = FileProvider.getUriForFile(
@@ -219,7 +231,7 @@ final class AppUpdateManager {
                 .setDataAndType(uri, APK_MIME)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        context.startActivity(intent);
+        return intent;
     }
 
     static boolean isNewerVersion(String remote, String local) {
@@ -435,9 +447,9 @@ final class AppUpdateManager {
     private static void pollDownload(
             DownloadManager manager, long downloadId, ProgressListener listener,
             android.os.CancellationSignal cancellation) throws Exception {
-        long startedAt = System.currentTimeMillis();
+        long startedAt = android.os.SystemClock.elapsedRealtime();
         int lastProgress = -1;
-        while (System.currentTimeMillis() - startedAt <= DOWNLOAD_TIMEOUT_MS) {
+        while (android.os.SystemClock.elapsedRealtime() - startedAt <= DOWNLOAD_TIMEOUT_MS) {
             cancellation.throwIfCanceled();
             try (Cursor cursor = manager.query(
                     new DownloadManager.Query().setFilterById(downloadId))) {

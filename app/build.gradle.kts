@@ -45,8 +45,8 @@ android {
         applicationId = "com.byd.extend"
         minSdk = 26
         targetSdk = 29
-        versionCode = 140
-        versionName = "1.14.0"
+        versionCode = 141
+        versionName = "1.14.1"
         ndk { abiFilters += nativeAbis }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_static" } }
         buildConfigField(
@@ -184,6 +184,20 @@ androidComponents.onVariants(androidComponents.selector().withBuildType("perform
         dependsOn(viewerAssets)
         inputs.file(viewerAssets.map { it.file("camera-view/viewer.js") })
         systemProperty("cameraViewerAssets", viewerAssets.get().asFile.absolutePath)
+    }
+    // Keep Robolectric's Android 14 resource table out of the long-lived test worker.
+    val media3Test = "com.byd.extend.remote.Media3HlsPlaybackTest"
+    val media3Playback = tasks.register<Test>("testPerformanceMedia3") {
+        dependsOn("compilePerformanceUnitTestJavaWithJavac", viewerAssets)
+        val suite = tasks.named<Test>("testPerformanceUnitTest").get()
+        testClassesDirs = suite.testClassesDirs
+        classpath = suite.classpath
+        systemProperties(suite.systemProperties)
+        filter.includeTestsMatching(media3Test)
+    }
+    tasks.withType<Test>().matching { it.name == "testPerformanceUnitTest" }.configureEach {
+        dependsOn(media3Playback)
+        filter.excludeTestsMatching(media3Test)
     }
     val verifyCameraViewerRevision = tasks.register<Test>("verifyCameraViewerRevision") {
         description = "Checks the packaged viewer script against the compiled server revision."

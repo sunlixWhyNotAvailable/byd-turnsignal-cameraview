@@ -263,7 +263,7 @@ public final class UpdateHintRuntime implements Application.ActivityLifecycleCal
             Exception failure = null;
             try {
                 file = manager.downloadAndVerify(context, info,
-                        value -> main.post(() -> updateDownloadProgress(attempt, value)), attempt);
+                        value -> main.post(() -> updateDownloadProgress(attempt, value)), attempt, downloads);
             } catch (Exception error) {
                 failure = error;
                 if (!(error instanceof android.os.OperationCanceledException && attempt.isCanceled()
@@ -272,8 +272,6 @@ public final class UpdateHintRuntime implements Application.ActivityLifecycleCal
             }
             File downloaded = file;
             Exception error = failure;
-            // Finish worker-side cleanup before a retry can reuse the APK path.
-            if (attempt.isCanceled() && downloaded != null) downloaded.delete();
             main.post(() -> finishDownload(attempt, downloaded, error));
         });
         return true;
@@ -297,44 +295,61 @@ public final class UpdateHintRuntime implements Application.ActivityLifecycleCal
         notifyDownloadListener(cancelled);
         return true;
     }
-    boolean installReady(Context launcher) {
-        autoInstallResultId = null; // A manual install during RSA supersedes the deferred offer.
-        DownloadSnapshot current;
+    void installReady(CameraProbeActivity activity) {
+        autoInstallResultId = null;
+        LocalAdbClient.AUTHORIZATION.removeListener(authorizationChanged);
+        prepareInstall(activity);
+    }
+
+    private void prepareInstall(CameraProbeActivity activity) {
+        DownloadSnapshot selected;
+        CancellationSignal attempt;
         synchronized (downloadLock) {
-            current = downloadOperation;
-            if (current == null || current.phase != DownloadPhase.READY || current.file == null) {
-                return false;
-            }
-            downloadOperation = current.withPhase(DownloadPhase.INSTALLING, null, false);
-            current = downloadOperation;
+            if (shutdown || downloadOperation == null || downloadOperation.phase != DownloadPhase.READY
+                    || downloadOperation.file == null) return;
+            selected = downloadOperation.withPhase(DownloadPhase.INSTALLING, null, false);
+            downloadOperation = selected;
+            attempt = downloadCancellation;
         }
-        notifyDownloadListener(current);
-        try {
-            manager.install(launcher, current.info, current.file);
-            synchronized (downloadLock) {
-                if (downloadOperation != null
-                        && downloadOperation.info.resultId.equals(current.info.resultId)) {
-                    downloadOperation = downloadOperation.withPhase(
-                            DownloadPhase.READY, null, false);
-                    current = downloadOperation;
-                }
+        notifyDownloadListener(selected);
+        WeakReference<CameraProbeActivity> owner = new WeakReference<>(activity);
+        boolean automatic = activity == null;
+        downloads.execute(() -> {
+            try {
+                Intent intent = manager.prepareInstall(context, selected.info, selected.file);
+                main.post(() -> finishInstall(selected, attempt, owner, automatic, intent, null));
+            } catch (Exception error) {
+                main.post(() -> finishInstall(selected, attempt, owner, automatic, null, error));
             }
-            notifyDownloadListener(current);
-            return true;
-        } catch (Exception error) {
-            updateFailure("install_failed", "update_install", current.info, error);
-            synchronized (downloadLock) {
-                if (downloadOperation != null
-                        && downloadOperation.info.resultId.equals(current.info.resultId)) {
-                    downloadOperation = downloadOperation.withPhase(DownloadPhase.READY,
+        });
+    }
+
+    private void finishInstall(DownloadSnapshot selected, CancellationSignal attempt,
+            WeakReference<CameraProbeActivity> owner, boolean automatic, Intent intent, Exception error) {
+        DownloadSnapshot current = downloadOperation();
+        if (current == null || current.phase != DownloadPhase.INSTALLING || downloadCancellation != attempt
+                || !current.info.resultId.equals(selected.info.resultId)) return;
+        boolean defer = !shutdown && LocalAdbClient.AUTHORIZATION.pending();
+        if (error == null && !shutdown && !defer) {
+            try {
+                CameraProbeActivity activity = owner.get();
+                if (automatic) context.startActivity(intent);
+                else if (activity != null && current.dialogVisible)
+                    activity.launchValidatedUpdate(intent, selected.info.version);
+            } catch (Exception launchError) { error = launchError; }
+        }
+        if (error != null) updateFailure("install_failed", "update_install", selected.info, error);
+        synchronized (downloadLock) {
+            if (downloadOperation == null || downloadCancellation != attempt
+                    || downloadOperation.phase != DownloadPhase.INSTALLING) return;
+            current = error == null ? downloadOperation.withPhase(DownloadPhase.READY, null, false)
+                    : downloadOperation.withPhase(DownloadPhase.READY,
                             CellularRecovery.diagnosticDetail(error, "operation=update_install"),
                             true).withFailure(AppUpdateManager.failureOf(error));
-                    current = downloadOperation;
-                }
-            }
-            notifyDownloadListener(current);
-            return false;
+            downloadOperation = current;
         }
+        notifyDownloadListener(current);
+        if (automatic && defer && error == null) autoInstall(selected.info.resultId);
     }
 
     /** Main thread: offer the installer once per finished download, like HUD, with or without UI. */
@@ -362,7 +377,7 @@ public final class UpdateHintRuntime implements Application.ActivityLifecycleCal
         }
         diagnostic("install_auto", "version=" + current.info.version
                 + " dialog_visible=" + current.dialogVisible);
-        installReady(context);
+        prepareInstall(null);
     }
 
     boolean enabled() { return preferences.getBoolean(PREF_ENABLED, true); }

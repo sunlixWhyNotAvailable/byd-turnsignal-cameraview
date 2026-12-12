@@ -152,7 +152,8 @@ final class AvasEngineRuntime implements AutoCloseable {
                 saveChoice.accept(choice);
                 savedChoice = choice;
             } catch (RuntimeException failure) {
-                log("avas_engine_choice_error", "operation", "save", "error", failure.toString());
+                log("avas_engine_choice_error", "operation", "save", "session", current == null ? 0 : current.id,
+                        "error", com.byd.extend.remote.CameraViewingDiagnostics.describe(failure));
             }
         }
     }
@@ -408,9 +409,9 @@ final class AvasEngineRuntime implements AutoCloseable {
             }
         } catch (Exception problem) {
             if (!session.cancelled && !closed) {
-                failure = problem.toString();
-                log("avas_engine_error", "pack", session.pack, "phase", state,
-                        "error", android.util.Log.getStackTraceString(problem));
+                failure = com.byd.extend.remote.CameraViewingDiagnostics.safeText(problem.toString());
+                log("avas_engine_error", "session", session.id, "pack", session.pack, "phase", state,
+                        "error", com.byd.extend.remote.CameraViewingDiagnostics.describe(problem));
             }
         } finally {
             if (startCueStarted && !startCueEnded) {
@@ -425,8 +426,8 @@ final class AvasEngineRuntime implements AutoCloseable {
                 log("avas_engine_cancel", "source", closed ? "shutdown" : "session",
                         "pack", session.pack);
             }
-            failure = closeOutput(interior, failure);
-            failure = closeOutput(exterior, failure);
+            failure = closeOutput(session, "interior", interior, failure);
+            failure = closeOutput(session, "exterior", exterior, failure);
             synchronized (this) {
                 synchronized (cueGate) {
                     // Finish first, then reconcile and possibly begin one replacement cue while
@@ -478,12 +479,13 @@ final class AvasEngineRuntime implements AutoCloseable {
         }
     }
 
-    private String closeOutput(AvasAudioPlayer.EngineOutput output, String failure) {
+    private String closeOutput(Session session, String route, AvasAudioPlayer.EngineOutput output, String failure) {
         if (output == null) return failure;
         try { output.close(); }
         catch (Exception problem) {
-            log("avas_engine_cleanup_error", "error", problem.toString());
-            if (failure.isEmpty()) return problem.toString();
+            log("avas_engine_cleanup_error", "session", session.id, "route", route, "secondary", !failure.isEmpty(),
+                    "error", com.byd.extend.remote.CameraViewingDiagnostics.describe(problem));
+            if (failure.isEmpty()) return com.byd.extend.remote.CameraViewingDiagnostics.safeText(problem.toString());
         }
         return failure;
     }
@@ -526,6 +528,7 @@ final class AvasEngineRuntime implements AutoCloseable {
     }
 
     private static final class Session {
+        final long id = System.nanoTime();
         final String pack;
         final boolean exterior;
         final boolean interior;

@@ -297,16 +297,27 @@ final class TurnSignalGuardRuntime {
         if (completed != null) completed.run();
     }
 
+    private boolean manualControlFresh(int payload) {
+        long now = SystemClock.elapsedRealtime();
+        long sample = telemetryController.manualSampleAt();
+        if (pollFresh(now, sample) && telemetryController.dataFresh(now)
+                && !telemetryController.controlPending()) return true;
+        emit("manual_turn_state_rejected", "reason",
+                telemetryController.controlPending() ? "control_reconciliation_pending" : "stale_poll",
+                "payload", payload, "poll_age_ms", sample == 0 ? "unknown" : now - sample);
+        return false;
+    }
+
     private void setManualTurnStateOnHandler(int payload) {
         long now = SystemClock.elapsedRealtime();
         String precheck = manualPrecheckReason(
                 payload, manualCommandPending, requestedEnabled, now,
-                telemetryController.dataFresh(now) ? now : 0);
+                telemetryController.manualSampleAt());
         if (precheck != null) {
             if ("stale_poll".equals(precheck)) {
                 emit("manual_turn_state_rejected", "reason", precheck,
                         "payload", payload,
-                        "poll_age_ms", lastPollAt == 0 ? "unknown" : now - lastPollAt,
+                        "poll_age_ms", telemetryController.manualSampleAt() == 0 ? "unknown" : now - telemetryController.manualSampleAt(),
                         "max_poll_gap_ms", MAX_POLL_GAP_MS);
             } else {
                 emit("manual_turn_state_rejected", "reason", precheck,
@@ -315,6 +326,7 @@ final class TurnSignalGuardRuntime {
             return;
         }
 
+        if (!manualControlFresh(payload)) return;
         ReadResult gear = read(GEAR);
         ReadResult blink = latestBlink < 0
                 ? new ReadResult(-1, null) : new ReadResult(0, latestBlink);
@@ -331,11 +343,13 @@ final class TurnSignalGuardRuntime {
             return;
         }
 
+        if (!manualControlFresh(payload)) return;
         if (hazardThanks.active()) {
             finishHazardThanks("manual_turn_state_" + manualActionName(payload),
                     "cancelled", "");
         }
         try {
+            if (!manualControlFresh(payload)) return;
             int status = writeTurnSignal(payload, "manual_" + manualActionName(payload));
             manualWriteId = lastWriteId;
             emit("manual_turn_state_requested", "action", manualActionName(payload),
@@ -1279,7 +1293,8 @@ final class TurnSignalGuardRuntime {
     }
 
     private void evaluateGuardDisableReset() {
-        if (telemetryController.reconciliationPending()) return;
+        if (telemetryController.controlPending()
+                || !telemetryController.dataFresh(SystemClock.elapsedRealtime())) return;
         if (hazardThanks.active() || !guardDisableResetPending || requestedEnabled
                 || !telemetryReady()
                 || !safeGuardDisableResetBlink(latestBlink)) {

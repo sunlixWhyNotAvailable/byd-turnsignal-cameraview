@@ -2341,10 +2341,8 @@ public final class CameraProbeActivity extends ComponentActivity
                             && current.phase == UpdateHintRuntime.DownloadPhase.READY
                             && current.dialogVisible
                             && current.info.resultId.equals(snapshot.info.resultId)
-                            && isForegroundUpdateOwner()
-                            && runtime.installReady(this)) {
-                        updateInstallerOpened = true;
-                        record("update_install_opened", "version", snapshot.info.version);
+                            && isForegroundUpdateOwner()) {
+                        runtime.installReady(this);
                     }
                 }, () -> UpdateHintRuntime.get(this).dismissDownloadOperation(),
                 status, snapshot.phase == UpdateHintRuntime.DownloadPhase.FAILED
@@ -2412,6 +2410,15 @@ public final class CameraProbeActivity extends ComponentActivity
                 availableVersion, historyWarning));
         UpdateHintRuntime.get(this).offerDecision("shown");
         return true;
+    }
+
+    void launchValidatedUpdate(Intent intent, String version) {
+        if (!isForegroundUpdateOwner() || shutdownRequested || adbAuthPending || adbAuthorizationStartScheduled
+                || pendingManualAdbEvent != null || startupOverlayPermissionFlow.foregroundAuthorizationInFlight()
+                || LocalAdbClient.AUTHORIZATION.pending()) return;
+        startActivity(intent);
+        updateInstallerOpened = true;
+        record("update_install_opened", "version", version);
     }
 
     private boolean isForegroundUpdateOwner() {

@@ -123,7 +123,8 @@ final class MotionMediaIndex {
     private static final int VERSION = 1;
     private static final Map<String, MotionMediaIndex> SHARED = new HashMap<>();
     private final File file;
-    private final ArrayList<Record> records = new ArrayList<>();
+    private ArrayList<Record> records = new ArrayList<>();
+    private boolean reloadBeforeWrite;
     private String legacyImportDigest;
     private FileTime loadedModified;
     private long loadedLength = -1;
@@ -171,7 +172,7 @@ final class MotionMediaIndex {
         }
         FileTime modified = Files.getLastModifiedTime(file.toPath());
         long length = Files.size(file.toPath());
-        if (modified.equals(loadedModified) && length == loadedLength) return;
+        if (!reloadBeforeWrite && modified.equals(loadedModified) && length == loadedLength) return;
 
         ArrayList<Record> previous = new ArrayList<>(records);
         String previousDigest = legacyImportDigest;
@@ -179,6 +180,7 @@ final class MotionMediaIndex {
         legacyImportDigest = null;
         try {
             load();
+            reloadBeforeWrite = false;
         } catch (IOException failure) {
             records.clear();
             records.addAll(previous);
@@ -187,11 +189,24 @@ final class MotionMediaIndex {
         }
     }
 
+    private void ensureCurrent() throws IOException {
+        if (reloadBeforeWrite) {
+            if (!file.isFile()) throw new IOException("Cannot reconcile Motion index after replacement");
+            reloadIfChanged();
+        }
+    }
+
+    private void replace(int index, Record value) throws IOException {
+        ArrayList<Record> next = new ArrayList<>(records);
+        if (index < 0) next.add(value);
+        else if (value == null) next.remove(index);
+        else next.set(index, value);
+        save(next, legacyImportDigest);
+    }
+
     synchronized void put(Record record) throws IOException {
-        int index = indexOf(record.uri);
-        if (index < 0) records.add(record.copy());
-        else records.set(index, record.copy());
-        save();
+        ensureCurrent();
+        replace(indexOf(record.uri), record.copy());
     }
 
     synchronized boolean addMarker(String uri, Marker marker) throws IOException {
@@ -199,9 +214,10 @@ final class MotionMediaIndex {
     }
 
     synchronized boolean upsertMarker(String uri, Marker marker) throws IOException {
+        ensureCurrent();
         int index = indexOf(uri);
         if (index < 0) return false;
-        Record record = records.get(index);
+        Record record = records.get(index).copy();
         for (int i = 0; i < record.markers.size(); i++) {
             Marker existing = record.markers.get(i);
             if (existing.eventId.equals(marker.eventId) && existing.level == marker.level) {
@@ -209,31 +225,33 @@ final class MotionMediaIndex {
                 if (merged.endElapsedRealtimeMs == existing.endElapsedRealtimeMs
                         && merged.elapsedRealtimeMs == existing.elapsedRealtimeMs) return true;
                 record.markers.set(i, merged);
-                save();
+                replace(index, record);
                 return true;
             }
         }
         record.markers.add(marker);
         record.markers.sort(java.util.Comparator.comparingLong(item -> item.elapsedRealtimeMs));
-        save();
+        replace(index, record);
         return true;
     }
 
     synchronized boolean update(String uri, String status, long durationMs, long sizeBytes) throws IOException {
+        ensureCurrent();
         int index = indexOf(uri);
         if (index < 0) return false;
-        Record record = records.get(index);
+        Record record = records.get(index).copy();
         record.status = status;
         record.durationMs = Math.max(0, durationMs);
         record.sizeBytes = Math.max(0, sizeBytes);
-        save();
+        replace(index, record);
         return true;
     }
 
     synchronized boolean finishRecording(String uri, String status, long durationMs, long sizeBytes) throws IOException {
+        ensureCurrent();
         int index = indexOf(uri);
         if (index < 0) return false;
-        Record record = records.get(index);
+        Record record = records.get(index).copy();
         long start = record.startElapsedRealtimeMs;
         long end = start + Math.max(0, durationMs);
         ArrayList<Marker> captured = new ArrayList<>();
@@ -247,14 +265,18 @@ final class MotionMediaIndex {
         }
         record.markers.clear();
         record.markers.addAll(captured);
-        return update(uri, status, durationMs, sizeBytes);
+        record.status = status;
+        record.durationMs = Math.max(0, durationMs);
+        record.sizeBytes = Math.max(0, sizeBytes);
+        replace(index, record);
+        return true;
     }
 
     synchronized boolean remove(String uri) throws IOException {
+        ensureCurrent();
         int index = indexOf(uri);
         if (index < 0) return false;
-        records.remove(index);
-        save();
+        replace(index, null);
         return true;
     }
 
@@ -265,16 +287,19 @@ final class MotionMediaIndex {
     /** Merges validated legacy rows without replacing worker-owned state or losing markers. */
     synchronized void mergeLegacyRecords(List<Record> imported, String digest,
             boolean fullyResolved) throws IOException {
+        ensureCurrent();
+        ArrayList<Record> next = new ArrayList<>(records.size());
+        for (Record record : records) next.add(record.copy());
         boolean changed = false;
         for (Record incoming : imported) {
             if (incoming == null || incoming.uri == null || incoming.uri.isEmpty()) continue;
-            int index = indexOf(incoming.uri);
+            int index = indexOf(next, incoming.uri);
             if (index < 0) {
-                records.add(incoming.copy());
+                next.add(incoming.copy());
                 changed = true;
                 continue;
             }
-            Record existing = records.get(index);
+            Record existing = next.get(index);
             if (existing.cameraOrder == null && incoming.cameraOrder != null) {
                 existing.cameraOrder = copyCameraOrder(incoming.cameraOrder);
                 changed = true;
@@ -300,10 +325,9 @@ final class MotionMediaIndex {
             existing.markers.sort(java.util.Comparator.comparingLong(item -> item.elapsedRealtimeMs));
         }
         if (fullyResolved && digest != null && !digest.equals(legacyImportDigest)) {
-            legacyImportDigest = digest;
             changed = true;
         }
-        if (changed) save();
+        if (changed) save(next, fullyResolved && digest != null ? digest : legacyImportDigest);
     }
 
     static List<Record> parseLegacySnapshot(InputStream input, int maxBytes) throws IOException {
@@ -334,7 +358,9 @@ final class MotionMediaIndex {
         return output.toByteArray();
     }
 
-    private int indexOf(String uri) {
+    private int indexOf(String uri) { return indexOf(records, uri); }
+
+    private static int indexOf(List<Record> records, String uri) {
         for (int i = 0; i < records.size(); i++) {
             if (records.get(i).uri.equals(uri)) return i;
         }
@@ -378,14 +404,14 @@ final class MotionMediaIndex {
         }
     }
 
-    private void save() throws IOException {
+    private void save(ArrayList<Record> next, String digest) throws IOException {
         JSONObject root = new JSONObject();
         JSONArray rows = new JSONArray();
         try {
-            for (Record record : records) rows.put(writeRecord(record));
+            for (Record record : next) rows.put(writeRecord(record));
             root.put("version", VERSION);
             root.put("records", rows);
-            if (legacyImportDigest != null) root.put("legacyImportDigest", legacyImportDigest);
+            if (digest != null) root.put("legacyImportDigest", digest);
         } catch (JSONException e) {
             throw new IOException("Cannot encode Motion index", e);
         }
@@ -399,14 +425,26 @@ final class MotionMediaIndex {
             output.write(bytes);
             output.getFD().sync();
         }
+        // A failed move can have an ambiguous outcome. Re-read any existing index before
+        // the next mutation, including a duplicate-marker fast path.
         try {
-            Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE);
-        } catch (AtomicMoveNotSupportedException e) {
-            Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            try {
+                Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException failure) {
+            reloadBeforeWrite = loadedModified != null || file.isFile();
+            throw failure;
         }
+        // The move committed the data. If reading the stamp fails, reload before any idempotent retry.
+        records = next;
+        legacyImportDigest = digest;
+        reloadBeforeWrite = true;
         loadedModified = Files.getLastModifiedTime(file.toPath());
         loadedLength = Files.size(file.toPath());
+        reloadBeforeWrite = false;
     }
 
     private static JSONObject writeRecord(Record record) throws JSONException {

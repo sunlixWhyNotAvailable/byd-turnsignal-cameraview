@@ -90,6 +90,7 @@ final class TurnSignalTelemetryController implements AutoCloseable {
     private final Map<String, String> lastDiagnostics = new HashMap<>();
     private final TurnSignalTelemetryHistory history = new TurnSignalTelemetryHistory();
     private final TurnSignalReconciliation reconciliation = new TurnSignalReconciliation();
+    private long manualSampleAt;
     private volatile ArrivalState arrivals = new ArrivalState();
     private volatile long generation;
     private Subscription subscription;
@@ -152,6 +153,14 @@ final class TurnSignalTelemetryController implements AutoCloseable {
     boolean subscriptionHealthy() { return subscribed && seeded; }
 
     boolean reconciliationPending() { return reconciliation.pending(); }
+
+    long manualSampleAt() { return seeded ? manualSampleAt : 0; }
+
+    boolean controlPending() {
+        ArrivalState pending = arrivals;
+        return reconciliation.pending() || pending.stalk.get() != pending.appliedStalk
+                || pending.blink.get() != pending.appliedBlink;
+    }
 
     TurnSignalTelemetryHistory.Operation beginOperation(String name, long queued) {
         TurnSignalTelemetryHistory.Operation result = history.started(name, queued, clock.now(), android.os.Debug.threadCpuTimeNanos());
@@ -441,6 +450,8 @@ final class TurnSignalTelemetryController implements AutoCloseable {
             }
             return;
         }
+        // An unrelated callback cannot refresh the GET or replace its blink observation.
+        manualSampleAt = apply[0] && apply[2] ? readStartedAt : 0;
         boolean controlMismatch = seeded && source == Source.RECONCILE
                 && ((apply[0] && read.stalk != old.stalk)
                         || (apply[2] && read.blink != old.blink));
@@ -488,6 +499,7 @@ final class TurnSignalTelemetryController implements AutoCloseable {
     private void resetBaseline() {
         reconciliation.clear();
         seeded = false;
+        manualSampleAt = 0;
         lastGetAt = Long.MIN_VALUE;
         resetBaselineValues();
     }

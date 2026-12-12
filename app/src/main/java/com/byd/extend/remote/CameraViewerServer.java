@@ -155,10 +155,19 @@ public final class CameraViewerServer implements AutoCloseable {
             String current = access.current();
             if (current != null && access.expire(now())) expired = current;
         }
-        if (expired == null) return;
+        if (expired != null) disconnectExpired(expired, null);
+    }
+
+    private boolean renewSession(String session, Socket except) {
+        ViewerAccess.Renewal result = access.renew(session, now());
+        if (result == ViewerAccess.Renewal.EXPIRED) disconnectExpired(session, except);
+        return result == ViewerAccess.Renewal.ACCEPTED;
+    }
+
+    private void disconnectExpired(String expired, Socket except) {
         logHttpSnapshot("heartbeat_timeout");
         closePlayback(expired);
-        closeSessionSockets(expired, null);
+        closeSessionSockets(expired, except);
         try { stream.disconnected(expired, "origin=heartbeat_timeout"); }
         catch (RuntimeException failure) {
             CameraViewingDiagnostics.failure("viewer_expired_cleanup", "shared", failure);
@@ -631,6 +640,7 @@ public final class CameraViewerServer implements AutoCloseable {
             return;
         }
 
+        expireSession();
         String previous = access.current();
         String session = access.reserveAdmission(request.session);
         if (session == null) {
@@ -718,7 +728,7 @@ public final class CameraViewerServer implements AutoCloseable {
     }
 
     private boolean authorized(String session, Socket socket, Reply reply) throws IOException {
-        if (!access.accepts(session, now())) {
+        if (!renewSession(session, socket)) {
             json(socket, reply, 401, access.wasReplaced(session) ? "replaced" : "unauthorized", null);
             return false;
         }
@@ -1021,7 +1031,7 @@ public final class CameraViewerServer implements AutoCloseable {
     }
 
     private boolean transferCurrent(String session, Socket except) {
-        if (!access.accepts(session, now())) return false;
+        if (!renewSession(session, except)) return false;
         if (stream.current(session)) return true;
         supersede(session, except);
         return false;

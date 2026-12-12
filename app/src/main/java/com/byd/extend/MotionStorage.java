@@ -88,14 +88,13 @@ public final class MotionStorage {
         public final ParcelFileDescriptor descriptor;
         public final File temporaryFile;
         public final Uri recoveryUri;
-        public final long baseOwnBytes;
         public final long initialOwnAllowanceBytes;
         private final File destinationFile;
         private final boolean pendingMediaStore;
 
         Output(Uri uri, String volumeId, String displayName, ParcelFileDescriptor descriptor,
                 File temporaryFile, File destinationFile, boolean pendingMediaStore,
-                long baseOwnBytes, long initialOwnAllowanceBytes) {
+                long initialOwnAllowanceBytes) {
             this.uri = uri;
             this.volumeId = volumeId;
             this.displayName = displayName;
@@ -104,7 +103,6 @@ public final class MotionStorage {
             this.recoveryUri = temporaryFile == null ? null : Uri.fromFile(temporaryFile);
             this.destinationFile = destinationFile;
             this.pendingMediaStore = pendingMediaStore;
-            this.baseOwnBytes = baseOwnBytes;
             this.initialOwnAllowanceBytes = initialOwnAllowanceBytes;
         }
     }
@@ -218,22 +216,35 @@ public final class MotionStorage {
     }
 
     long queryOwnedBytes(Volume volume) {
+        return queryOwnedBytes(volume, null, 0);
+    }
+
+    long queryOwnedBytes(Volume volume, Uri active, long activeBytes) {
         if (!volume.mounted) return -1;
         if (Build.VERSION.SDK_INT < 29) {
             if (!oemMediaPermissionGranted()) return -1;
-            return scanMotionDirectory(volume, false);
+            long published = scanMotionDirectory(volume, false); // Legacy output is still under .pending.
+            return published < 0 ? -1 : Math.addExact(published, Math.max(0, activeBytes));
         }
         if (shellMediaContext != null && !oemMediaPermissionGranted()) return -1;
         if (volume.mediaStoreName == null) return -1;
         Uri collection = MediaStore.Video.Media.getContentUri(volume.mediaStoreName);
-        String[] columns = {MediaStore.MediaColumns.SIZE};
+        long activeId = active == null ? -1 : MotionMediaIndex.mediaStoreId(active.toString());
+        if (active != null && activeId <= 0) return -1;
+        String[] columns = {MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns._ID};
         try (Cursor cursor = mediaProvider.query(collection, columns, ownedMediaSelection(),
                 ownedMediaArgs(), null)) {
             long total = 0;
             if (cursor == null) return -1;
             int size = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE);
-            while (cursor.moveToNext()) total += Math.max(0, cursor.getLong(size));
-            return total;
+            int id = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID);
+            long current = Math.max(0, activeBytes);
+            while (cursor.moveToNext()) {
+                long bytes = Math.max(0, cursor.getLong(size));
+                if (activeId > 0 && cursor.getLong(id) == activeId) current = Math.max(current, bytes);
+                else total = Math.addExact(total, bytes);
+            }
+            return Math.addExact(total, current);
         } catch (SecurityException e) {
             Log.w(TAG, "own_bytes_permission_denied volume=" + volume.id, e);
             return -1;
@@ -826,16 +837,14 @@ public final class MotionStorage {
                     throw new IOException("motion_free_space_unavailable");
                 if (queryOwnedBytes(volume) < 0)
                     throw new IOException("motion_archive_accounting_unavailable");
-                long baseOwnBytes = -1;
                 long ownAllowance = Long.MAX_VALUE;
                 if (library != null) {
                     MotionMediaLibrary.StorageDecision own = library.prepareOwnSpace(
                             volume.id, config, requiredOwnGrowthBytes);
                     if (!own.allowed) throw new IOException(own.reason);
-                    baseOwnBytes = own.ownBytes;
                     ownAllowance = own.allowanceBytes;
                 }
-                return createOutput(volume, displayName, baseOwnBytes, ownAllowance);
+                return createOutput(volume, displayName, ownAllowance);
             } catch (IOException e) {
                 Log.w(TAG, "segment_volume_failed volume=" + volume.id + " reason=" + e.getMessage());
                 failure = e;
@@ -954,8 +963,7 @@ public final class MotionStorage {
 
     boolean isMediaStoreUriForVolume(Volume volume, Uri uri) { return isVolumeMediaUri(volume, uri); }
 
-    private Output createOutput(Volume volume, String displayName, long baseOwnBytes,
-            long initialOwnAllowanceBytes) throws IOException {
+    private Output createOutput(Volume volume, String displayName, long initialOwnAllowanceBytes) throws IOException {
         if (!volume.mounted || volume.readOnly) throw new IOException("Volume is not writable");
         if (Build.VERSION.SDK_INT >= 29) {
             if (volume.mediaStoreName == null) throw new IOException("MediaStore volume is not available");
@@ -973,7 +981,7 @@ public final class MotionStorage {
                 descriptor = mediaProvider.openFileDescriptor(uri, "rw");
                 if (descriptor == null) throw new IOException("MediaStore item cannot be opened");
                 return new Output(uri, volume.id, displayName, descriptor, null, null, true,
-                        baseOwnBytes, initialOwnAllowanceBytes);
+                        initialOwnAllowanceBytes);
             } catch (IOException | RuntimeException failure) {
                 if (descriptor != null) {
                     try { descriptor.close(); }
@@ -1002,7 +1010,7 @@ public final class MotionStorage {
         }
         File temporary = File.createTempFile(".mo", ".tmp", temporaryDirectory);
         return new Output(Uri.fromFile(destination), volume.id, displayName, null, temporary, destination, false,
-                baseOwnBytes, initialOwnAllowanceBytes);
+                initialOwnAllowanceBytes);
     }
 
     private boolean hasWritePermission() {

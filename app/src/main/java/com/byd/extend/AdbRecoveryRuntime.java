@@ -77,6 +77,10 @@ public final class AdbRecoveryRuntime implements AutoCloseable {
     private volatile long discoveryGeneration;
     private AdbAuthorizationSession.RecoveryOperation operation;
     private volatile AdbRecoverySnapshot.Stage lastPrerequisite;
+    // A persisted bit alone cannot prove ownership after a restart or failed commit.
+    private long tlsEnableCycle = -1L;
+    private int tlsEnableBoot = -1;
+    private boolean tlsCleanupPending;
     private volatile long registrationCycle = -1L;
     private String lastWifiDiagnostic = "";
     private final Runnable authorizationListener = () -> {
@@ -222,7 +226,28 @@ public final class AdbRecoveryRuntime implements AutoCloseable {
         } finally { operation = null; }
     }
 
+    private void clearTlsOwnership(String stage) {
+        tlsEnableCycle = -1;
+        tlsEnableBoot = -1;
+        tlsCleanupPending = true;
+        try {
+            if (!state.edit().putBoolean(TLS_OWNED, false).commit())
+                throw new IOException("SharedPreferences.commit returned false");
+            tlsCleanupPending = false;
+        } catch (IOException | RuntimeException error) {
+            failure("adb_tls_ownership_clear_failed", stage, error, "cycle", coordinator.snapshot().cycleId());
+        }
+    }
+
+    private boolean ownsCurrentTls() {
+        return tlsEnableCycle >= 0 && tlsEnableCycle == coordinator.snapshot().cycleId()
+                && tlsEnableBoot >= 0 && tlsEnableBoot == readGlobal(Settings.Global.BOOT_COUNT)
+                && state.getBoolean(TLS_OWNED, false);
+    }
+
     private void recoverAdmitted(Reason reason) {
+        if (tlsCleanupPending || (state.getBoolean(TLS_OWNED, false) && !ownsCurrentTls()))
+            clearTlsOwnership("reconcile_stale_ownership");
         boolean wasReady = coordinator.snapshot().authenticated5555();
         if (wasReady && !AdbRecoveryPolicy.shouldRevalidateReady(reason)
                 && !(state.getBoolean(TLS_OWNED, false)
@@ -378,7 +403,7 @@ public final class AdbRecoveryRuntime implements AutoCloseable {
 
     private void finishClassicRecovery(boolean preserveReady, Reason revalidationReason) {
         if (deferForPrerequisite()) return;
-        boolean tlsOwned = state.getBoolean(TLS_OWNED, false);
+        boolean tlsOwned = ownsCurrentTls();
         if (AppPermissionProvisioner.hasWriteSecureSettings(context)) {
             SettingResult adbEnabled = ensureGlobalSetting(ADB_ENABLED, 1, false);
             if (!adbEnabled.verified) {
@@ -407,7 +432,7 @@ public final class AdbRecoveryRuntime implements AutoCloseable {
                 }
             }
             if (tlsOwned) {
-                if (!AdbRecoveryPolicy.mayCleanupOwnedTls(tlsOwned, adbEnabled.verified, true)) {
+                if (!AdbRecoveryPolicy.mayCleanupOwnedTls(ownsCurrentTls(), adbEnabled.verified, true)) {
                     blocked("owned_tls_cleanup_failed");
                     return;
                 }
@@ -418,7 +443,7 @@ public final class AdbRecoveryRuntime implements AutoCloseable {
                     blocked("owned_tls_cleanup_failed");
                     return;
                 }
-                state.edit().putBoolean(TLS_OWNED, false).commit();
+                clearTlsOwnership("after_wireless_cleanup");
                 coordinator.stage(AdbRecoverySnapshot.Stage.VERIFYING_5555);
                 publish();
                 if (freshClassicProof() != AdbRecoveryPolicy.Proof.AVAILABLE) {
@@ -466,16 +491,22 @@ public final class AdbRecoveryRuntime implements AutoCloseable {
             return false;
         }
         if (before == 0 && !state.edit().putBoolean(TLS_OWNED, true).commit()) {
+            clearTlsOwnership("rollback_ownership");
             blocked("tls_ownership_persist_failed");
             return false;
         }
         if (AdbRecoveryPolicy.shouldWriteWifiOne(manual, before)) {
             boolean written = requestGlobalOne(ADB_WIFI_ENABLED);
+            if (written && before == 0) {
+                tlsCleanupPending = false;
+                tlsEnableCycle = coordinator.snapshot().cycleId();
+                tlsEnableBoot = readGlobal(Settings.Global.BOOT_COUNT);
+            }
             log.log(manual ? "adb_wifi_manual_request" : "adb_wifi_auto_request",
                     "before", before, "write_ok", written,
                     "readback", readGlobal(ADB_WIFI_ENABLED));
             if (!written && before == 0) {
-                state.edit().putBoolean(TLS_OWNED, false).commit();
+                clearTlsOwnership("wireless_enable_failed");
                 blocked("adb_wifi_write_failed");
                 return false;
             }
@@ -802,6 +833,7 @@ public final class AdbRecoveryRuntime implements AutoCloseable {
     }
 
     private void applyDisabled() {
+        if (tlsCleanupPending || state.getBoolean(TLS_OWNED, false)) clearTlsOwnership("recovery_disabled");
         oem.cancel(this, "disabled", false);
         oemAttempt = null;
         cancelConsentRetry();

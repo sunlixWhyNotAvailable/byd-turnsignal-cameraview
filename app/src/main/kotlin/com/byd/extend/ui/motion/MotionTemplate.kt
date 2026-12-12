@@ -26,9 +26,12 @@ internal data class MotionText(
     fun resized(leftEdge: Boolean, delta: Float): MotionText {
         val right = (x + width).coerceIn(.2f, 1f)
         return if (leftEdge) {
-            val left = (x + delta).coerceIn(0f, right - .2f)
-            copy(x = left, width = right - left)
-        } else copy(width = (width + delta).coerceIn(.2f, 1f - x))
+            val left = (x + delta).coerceIn(0f, (right - .2f).coerceAtLeast(0f))
+            copy(x = left, width = (right - left).coerceAtLeast(.2f))
+        } else {
+            val left = x.coerceIn(0f, 1f - .2f)
+            copy(x = left, width = (width + delta).coerceIn(.2f, (1f - left).coerceAtLeast(.2f)))
+        }
     }
 }
 
@@ -73,6 +76,7 @@ internal data class MotionTemplate(
 internal data class MotionTemplates(
     val saved: List<MotionTemplate> = emptyList(),
     val activeId: String = "base:lens",
+    val readOnly: Boolean = false,
 ) {
     fun active(): MotionTemplate = (MotionTemplate.bases() + saved).firstOrNull { it.id == activeId }
         ?: MotionTemplate.bases().first()

@@ -189,4 +189,7 @@
     <string name="cameras_apn3_check_error">"APN3 服务不可用。"</string>
     <string name="cameras_apn3_check_pending">"正在检查 APN3 服务是否可用..."</string>
     <string name="motion_only_with_recording">仅在启用“视频录制”时开启</string>
+    <string name="motion_library_read_only">部分模板无法读取。原始数据已保留，编辑已禁用。</string>
+    <string name="motion_picker_error">无法打开文件选择器。</string>
+    <string name="motion_image_read_error">无法读取文件。请检查图片访问权限。</string>
 </resources>

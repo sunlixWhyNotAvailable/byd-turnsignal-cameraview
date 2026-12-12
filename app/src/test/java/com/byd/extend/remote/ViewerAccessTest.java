@@ -24,7 +24,7 @@ public class ViewerAccessTest {
         assertTrue(access.beginAuthentication(null, 31_000L));
         assertFalse(access.beginAuthentication(session, 31_001L));
         assertTrue(access.expire(31_001L));
-        assertFalse(access.accepts(session, 31_002L));
+        assertEquals(ViewerAccess.Renewal.DENIED, access.renew(session, 31_002L));
     }
 
     @Test public void replacedAndRevokedCookiesCannotBypassThrottleOrPrivateProof() {
@@ -77,25 +77,41 @@ public class ViewerAccessTest {
         assertTrue(access.commitAdmission(first, 1_000L));
         assertTrue(access.occupied());
         assertFalse(access.authenticate("incorrect", null));
-        assertTrue(access.accepts(first, 1_002L));
+        assertEquals(ViewerAccess.Renewal.ACCEPTED, access.renew(first, 1_002L));
         assertEquals(first, access.reserveAdmission(first));
         assertTrue(access.commitAdmission(first, 1_003L));
-        assertTrue(access.accepts(first, 1_004L));
+        assertEquals(ViewerAccess.Renewal.ACCEPTED, access.renew(first, 1_004L));
 
         assertTrue(access.authenticate("viewer password", null));
         String second = access.reserveAdmission(null);
         assertNotNull(second);
         assertFalse(first.equals(second));
-        assertTrue(access.accepts(first, 1_005L));
-        assertFalse(access.accepts(second, 1_005L));
+        assertEquals(ViewerAccess.Renewal.ACCEPTED, access.renew(first, 1_005L));
+        assertEquals(ViewerAccess.Renewal.DENIED, access.renew(second, 1_005L));
         assertTrue(access.commitAdmission(second, 1_005L));
         assertTrue(access.wasReplaced(first));
         assertFalse(access.release(first));
-        assertFalse(access.accepts(first, 1_006L));
-        assertTrue(access.accepts(second, 1_006L));
+        assertEquals(ViewerAccess.Renewal.DENIED, access.renew(first, 1_006L));
+        assertEquals(ViewerAccess.Renewal.ACCEPTED, access.renew(second, 1_006L));
         access.supersede(second);
         assertTrue(access.wasReplaced(second));
-        assertFalse(access.accepts(second, 1_007L));
+        assertEquals(ViewerAccess.Renewal.DENIED, access.renew(second, 1_007L));
+    }
+
+    @Test public void requestAtDeadlineOwnsCleanupOnceAndCannotRenewOrExpireAnotherViewer() {
+        ViewerAccess access = new ViewerAccess("", "proxy-proof");
+        String first = access.reserveAdmission(null);
+        assertTrue(access.commitAdmission(first, 1_000L));
+        assertEquals(ViewerAccess.Renewal.ACCEPTED, access.renew(first, 30_999L));
+        assertFalse(access.commitAdmission(first, 60_999L));
+        assertEquals(ViewerAccess.Renewal.EXPIRED, access.renew(first, 60_999L));
+        assertFalse(access.expire(61_000L));
+        assertEquals(ViewerAccess.Renewal.DENIED, access.renew(first, 61_001L));
+        String next = access.reserveAdmission(null);
+        assertTrue(access.commitAdmission(next, 61_002L));
+        assertEquals(ViewerAccess.Renewal.DENIED, access.renew(first, 91_002L));
+        assertEquals(next, access.current());
+        assertTrue(access.expire(91_002L));
     }
 
     @Test public void idleLeaseExpiresAndRevocationPreventsFutureAdmission() {
@@ -108,7 +124,7 @@ public class ViewerAccessTest {
         assertFalse(access.expire(34_999L));
         assertTrue(access.expire(35_000L));
         assertFalse(access.occupied());
-        assertFalse(access.accepts(session, 35_001L));
+        assertEquals(ViewerAccess.Renewal.DENIED, access.renew(session, 35_001L));
         assertTrue(access.authenticate("viewer password", null));
         String renewed = access.reserveAdmission(session);
         assertNotNull(renewed);
@@ -117,7 +133,7 @@ public class ViewerAccessTest {
 
         access.revoke();
         assertFalse(access.authenticate("viewer password", null));
-        assertFalse(access.accepts(renewed, 35_003L));
+        assertEquals(ViewerAccess.Renewal.DENIED, access.renew(renewed, 35_003L));
         assertNull(access.reserveAdmission(null));
         assertFalse(access.occupied());
     }
@@ -142,7 +158,7 @@ public class ViewerAccessTest {
         assertTrue(access.expire(31_000L));
         assertTrue(access.commitAdmission(latest, 31_001L));
         assertFalse(access.release(first));
-        assertTrue(access.accepts(latest, 31_002L));
+        assertEquals(ViewerAccess.Renewal.ACCEPTED, access.renew(latest, 31_002L));
         access.revoke();
         assertFalse(access.commitAdmission(latest, 31_003L));
     }

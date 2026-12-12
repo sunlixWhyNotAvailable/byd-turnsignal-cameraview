@@ -230,11 +230,11 @@ Assigned buttons can replace their original actions. Reset a binding to release 
 
 ### Cameras integration
 
-Open `BYD integrations → Cameras`. The three tabs are **Viewing**, **Tablet display**, and **Video recording**.
+Open **BYD integrations → Cameras**. The tabs appear in this order.
 
-- **Tablet display:** shows your chosen warning template when motion is detected while the vehicle is off, subject to the selected lock condition.
-- **Video recording:** saves Motion event videos with a configurable buffer before/after the event, optional audio, storage limits, and an archive.
-- **Viewing:** lets you connect from a phone or computer. It does **not** require tablet warnings or recording to be enabled.
+1. **Video recording** saves Motion events with a pre-event and post-event buffer, optional audio, storage limits and an archive. Choose **Off**, **Once** or **Always**. **Once** covers the next parking session or the current one if the vehicle is already off. It resets to **Off** when you switch the vehicle on again.
+2. **Tablet display** shows your selected warning when motion is detected with the vehicle off and the lock condition met. By default, video recording must also be enabled and permitted. To display warnings independently, turn off **Enable only while Video recording is active**.
+3. **Viewing** lets you connect from a phone or computer even when both other features are off.
 
 Tablet display and recording keep camera-related components active while parked and consume battery. Remote live viewing also consumes battery and data while connected. Do not assume consumption is identical to OEM Sentry.
 
@@ -250,7 +250,14 @@ Tablet display and recording keep camera-related components active while parked 
 | SOC | 10–90% in 1% steps | 20% |
 | 12V battery | 12.0–13.0V in 0.1V steps | 12.4V |
 
-At or below either valid limit, tablet warnings, Motion recording and remote viewing pause without changing their switches; an active recording is finalized. Driving cameras (reverse/blind zones/etc.) are not stopped by these limits. A confirmed low-charge stop persists until fresh valid readings exceed every triggered threshold; enabled features then resume under their normal conditions. If a reading is missing without an earlier confirmed low-charge stop, the app warns that protection for that reading is unavailable: continuing is your decision.
+You can disable the SOC and voltage limits independently. For voltage, select the 12 V battery (default), the 12 V supply or no voltage monitoring. Each source has its own threshold.
+
+When any enabled reading reaches or falls below its limit, Extend finishes the current clip and pauses recording, tablet warnings and remote viewing. Driving cameras and saved switches are unaffected. Each triggered limit must clear before normal operation resumes.
+
+- SOC must rise **above** the threshold.
+- Voltage must stay at least **0.2 V above** the threshold for at least **5 seconds**. At a 12.4 V threshold, recovery starts at 12.6 V. Invalid readings or a gap over 10 seconds restart the recovery window.
+
+A missing reading cannot clear a confirmed stop. If that limit has never triggered, Extend warns that protection for the missing reading is unavailable.
 
 </details>
 
@@ -375,7 +382,7 @@ The page uses the language and theme selected in Extend.
 
 - **Live:** choose Composition, Front, Rear, Left or Right. The output changes without deliberately closing and reopening the camera source. Live video has no audio and does not itself create recordings.
 - **Recordings:** select a date in the calendar and a recording. Use the event timeline, seek, playback speed and fullscreen controls. Red event markers take priority where they overlap yellow ones. Recorded audio plays when present. Only Extend recordings are included—not OEM Sentry. Older videos without saved camera order support Composition only. Opening the archive does not start live cameras.
-- **Car modes:** the desktop panel is on the right; on a phone, expand the collapsed panel. **Show on tablet** and **Record cameras** read/change the same saved switches as the app. They are not merely web-player settings: changing them affects the vehicle and remains in effect after you close the page. Enabling a switch does not bypass power/lock, permission or low-charge conditions. If required recording permissions are missing, grant them on the tablet first.
+- **Car modes** appear on the right on a computer and in an expandable panel on a phone. You can change the tablet warning, recording mode and sensitivity, cabin mirroring, video quality and initial view. The vehicle saves these settings. The initial view applies on the next connection. Power, lock, recording permissions and charge limits still apply. Grant any missing recording permissions on the tablet.
 - **Disconnect:** press **End session** or close the tab. Viewing-owned resources are released; recording or other camera consumers remain active if independently enabled.
 
 The examples below show the shared **Tailscale (Serve/Funnel) and zrok** page on a computer and a phone. They use the current web interface in the dark theme, with **illustrated camera frames and demonstration recordings**, not footage from a vehicle. The provider label shown is Tailscale; zrok has the same controls. VDO uses its own player instead.

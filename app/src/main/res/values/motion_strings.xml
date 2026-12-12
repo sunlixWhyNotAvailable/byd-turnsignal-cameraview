@@ -189,4 +189,7 @@
     <string name="cameras_apn3_check_error">"The APN3 service is unavailable."</string>
     <string name="cameras_apn3_check_pending">"Checking APN3 service availability..."</string>
     <string name="motion_only_with_recording">Enable only while Video recording is active</string>
+    <string name="motion_library_read_only">Some templates could not be read. The originals are preserved. Editing is disabled.</string>
+    <string name="motion_picker_error">Could not open the file picker.</string>
+    <string name="motion_image_read_error">Could not read the file. Check access to the image.</string>
 </resources>

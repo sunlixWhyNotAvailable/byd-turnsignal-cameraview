@@ -46,7 +46,11 @@ final class LogShareFiles {
     }
     static boolean active(String phase) { return preparing(phase) || phase.equals("uploading"); }
     static boolean needsArchive(String phase) {
-        return active(phase) || phase.equals("oversized") || phase.equals("ready");
+        return active(phase) || available(phase);
+    }
+
+    static boolean available(String phase) {
+        return phase.equals("ready") || phase.equals("oversized") || phase.equals("partial");
     }
 
     static boolean holdsSaveRetry(JSONObject state) {
@@ -74,7 +78,7 @@ final class LogShareFiles {
         if (state.optLong("save_retry_expires_at") > 0 && now >= state.optLong("save_retry_expires_at"))
             throw new IOException("Prepared save archive retry has expired");
         String phase = state.optString("phase");
-        if (!phase.equals("ready") && !phase.equals("save_failed") && !phase.equals("save_fallback"))
+        if (!phase.equals("ready") && !phase.equals("partial") && !phase.equals("save_failed") && !phase.equals("save_fallback"))
             throw new IOException("Save is not awaiting a user action: " + phase);
         try { state.put("phase", "copying").put("path", "").put("detail", ""); }
         catch (org.json.JSONException error) { throw new IOException("Cannot begin archive save", error); }

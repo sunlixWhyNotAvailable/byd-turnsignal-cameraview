@@ -105,9 +105,7 @@ final class DiagnosticLogExporter {
                     "tail -c 1048576 /data/local/tmp/bydextend_avas_keepalive_boot.log 2>/dev/null"),
             new CollectorSpec(
                     "system/logcat-continuous-status.txt",
-                    "cat " + ContinuousLogcatRecorder.STATUS_PATH + " 2>/dev/null"),
-            new CollectorSpec(
-                    "system/logcat-continuous.txt", ContinuousLogcatRecorder.SIZE_COMMAND, true)
+                    "cat " + ContinuousLogcatRecorder.STATUS_PATH + " 2>/dev/null")
     };
 
     private DiagnosticLogExporter() {}
@@ -223,6 +221,14 @@ final class DiagnosticLogExporter {
     static File export(File cacheDirectory, Snapshot snapshot, Identity identity,
             CommandRunner commandRunner, StreamCommandRunner streamCommandRunner,
             long createdAtMillis, CompatibilityBundleExporter.ExportControl control) throws IOException {
+        return export(cacheDirectory, snapshot, identity, commandRunner, streamCommandRunner,
+                createdAtMillis, control, null);
+    }
+
+    static File export(File cacheDirectory, Snapshot snapshot, Identity identity,
+            CommandRunner commandRunner, StreamCommandRunner streamCommandRunner,
+            long createdAtMillis, CompatibilityBundleExporter.ExportControl control,
+            LogcatSnapshot logcat) throws IOException {
         ProgressTracker progress = new ProgressTracker(control);
         progress.stage("", -1);
         File outputDirectory = new File(cacheDirectory, ARCHIVE_DIRECTORY);
@@ -239,7 +245,7 @@ final class DiagnosticLogExporter {
         List<SourceRecord> records = new ArrayList<>();
         try {
             writeArchive(partial, snapshot, identity, commandRunner,
-                    streamCommandRunner, createdAtMillis, records, progress);
+                    streamCommandRunner, createdAtMillis, records, progress, logcat);
             progress.check();
             if (!partial.renameTo(finished)) {
                 throw new IOException("Unable to finish diagnostic archive atomically");
@@ -320,8 +326,9 @@ final class DiagnosticLogExporter {
             CommandRunner commandRunner,
             StreamCommandRunner streamCommandRunner,
             long createdAtMillis,
-            List<SourceRecord> records, ProgressTracker progress) throws IOException {
-        try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(partial))) {
+            List<SourceRecord> records, ProgressTracker progress, LogcatSnapshot logcat) throws IOException {
+        try (ZipOutputStream zip = new ZipOutputStream(
+                new java.io.BufferedOutputStream(new FileOutputStream(partial), 65536))) {
             writeAppLogs(zip, snapshot, records, progress);
 
             for (CollectorSpec collector : SYSTEM_COLLECTORS) {
@@ -332,39 +339,9 @@ final class DiagnosticLogExporter {
                     records.add(missing);
                     continue;
                 }
-                long bound = -1;
                 String command = collector.command;
                 progress.stage(collector.entry, -1);
-                if (command.equals(ContinuousLogcatRecorder.SIZE_COMMAND)) {
-                    SourceRecord probe = new SourceRecord("system", collector.entry, collector.entry, -1);
-                    try {
-                        CommandResult size = commandRunner.run(command);
-                        progress.check();
-                        if (size == null) throw new IOException("Logcat stat returned no result");
-                        if (!size.ok || ContinuousLogcatRecorder.MISSING_SIZE.equals(size.output.trim())) {
-                            if (!size.ok && !size.output.isEmpty()) {
-                                String diagnostic = (size.error == null ? "" : size.error + "\n") + size.output.trim();
-                                size = CommandResult.failure("", diagnostic, size.exitCode);
-                            }
-                            applyCollectorResult(probe, size, false);
-                            records.add(probe);
-                            continue;
-                        }
-                        bound = Long.parseLong(size.output.trim());
-                        command = ContinuousLogcatRecorder.snapshotCommand(bound);
-                    } catch (Exception error) {
-                        progress.check();
-                        probe.status = "error";
-                        java.io.StringWriter trace = new java.io.StringWriter();
-                        error.printStackTrace(new java.io.PrintWriter(trace));
-                        probe.error = trace.toString();
-                        records.add(probe);
-                        continue;
-                    }
-                    progress.stage(collector.entry, Math.addExact(progress.bytes, bound));
-                }
-                SourceRecord record = new SourceRecord(
-                        "system", collector.entry, collector.entry, bound);
+                SourceRecord record = new SourceRecord("system", collector.entry, collector.entry, -1);
                 records.add(record);
                 CommandResult result;
                 if (collector.streaming) {
@@ -385,10 +362,6 @@ final class DiagnosticLogExporter {
                     zip.closeEntry();
                     record.archivedBytes = output.count;
                     applyCollectorResult(record, result, output.count > 0);
-                    if (bound >= 0 && result.ok && output.count != bound) {
-                        record.status = "partial";
-                        record.error = "source_shrank";
-                    }
                     continue;
                 }
                 try {
@@ -412,6 +385,7 @@ final class DiagnosticLogExporter {
                 applyCollectorResult(record, result, output.length > 0);
             }
 
+            if (logcat != null) logcat.write(zip, records, progress);
             progress.check();
             progress.reporter.report(CompatibilityBundleExporter.Progress.Phase.ZIP,
                     "", 0, 0, progress.bytes, progress.total, true);
@@ -420,6 +394,74 @@ final class DiagnosticLogExporter {
             zip.putNextEntry(new ZipEntry(MANIFEST_ENTRY));
             zip.write(manifest);
             zip.closeEntry();
+        }
+    }
+
+    /** Opened by the shell worker before running any collectors. An append cannot move the bound. */
+    static final class LogcatSnapshot implements java.io.Closeable {
+        private static final String ENTRY = "system/logcat-continuous.txt";
+        private java.nio.channels.FileChannel channel;
+        private long size = -1;
+        private long archived;
+        private Exception failure;
+
+        LogcatSnapshot(File file) {
+            try {
+                channel = java.nio.channels.FileChannel.open(file.toPath(), java.nio.file.StandardOpenOption.READ);
+                size = channel.size();
+            } catch (java.nio.file.NoSuchFileException absent) {
+                if (channel != null) failure = absent;
+            } catch (IOException | SecurityException error) {
+                failure = error;
+            }
+        }
+
+        Exception failure() { return failure; }
+        long expectedBytes() { return size; }
+        long archivedBytes() { return archived; }
+
+        private void write(ZipOutputStream zip, List<SourceRecord> records, ProgressTracker progress)
+                throws IOException {
+            SourceRecord record = new SourceRecord("system", ENTRY, ENTRY, size);
+            records.add(record);
+            if (size >= 0) {
+                progress.stage(ENTRY, Math.addExact(progress.bytes, size));
+                zip.setLevel(java.util.zip.Deflater.BEST_SPEED);
+                zip.putNextEntry(new ZipEntry(ENTRY));
+                java.nio.ByteBuffer buffer = java.nio.ByteBuffer.allocate(64 * 1024);
+                CountingOutputStream out = new CountingOutputStream(zip, progress);
+                while (out.count < size) {
+                    progress.check();
+                    buffer.clear();
+                    buffer.limit((int) Math.min(buffer.capacity(), size - out.count));
+                    int n;
+                    try {
+                        n = channel.read(buffer);
+                        if (n <= 0) throw new java.io.EOFException("Logcat ended at " + out.count + " of " + size);
+                    } catch (IOException error) {
+                        progress.check();
+                        failure = error;
+                        break;
+                    }
+                    // Archive failures and cancellation must abort the entire export.
+                    out.write(buffer.array(), 0, n);
+                }
+                zip.closeEntry();
+                record.archivedBytes = out.count;
+                archived = out.count;
+                record.droppedBytes = size - archived;
+                record.status = "included";
+            }
+            if (failure != null) {
+                record.status = record.archivedBytes > 0 ? "partial" : "error";
+                java.io.StringWriter trace = new java.io.StringWriter();
+                failure.printStackTrace(new java.io.PrintWriter(trace));
+                record.error = trace.toString();
+            }
+        }
+
+        @Override public void close() throws IOException {
+            if (channel != null) channel.close();
         }
     }
 

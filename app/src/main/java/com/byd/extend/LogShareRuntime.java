@@ -77,7 +77,7 @@ public final class LogShareRuntime {
     }
     public synchronized boolean canPrepare() {
         return !loading && states.values().stream().noneMatch(s -> LogShareFiles.preparing(s.optString("phase"))
-                || s.optString("phase").equals("oversized"));
+                || s.optString("phase").equals("oversized") || s.optString("phase").equals("partial"));
     }
     public synchronized boolean canSend() { return canPrepare() && cooldownSeconds() == 0; }
     synchronized boolean active() { return states.values().stream().anyMatch(s -> LogShareFiles.active(s.optString("phase"))); }
@@ -165,7 +165,7 @@ public final class LogShareRuntime {
                     synchronized (this) { states.put(job.id, state); }
                 }
                 Job current = find(job.id);
-                if (current != null && (current.phase.equals("ready") || current.phase.equals("oversized"))
+                if (current != null && LogShareFiles.available(current.phase)
                         && !archive(job.id).isFile()) fetchArchive(current);
             } catch (Exception error) { failure(job.id, "status", error); }
         }
@@ -306,11 +306,19 @@ public final class LogShareRuntime {
         cleanupReleased();
         for (Job job : snapshots()) {
             if (job.id.equals(pendingDocumentId) || job.retryExpiresAt > 0) continue;
-            if (job.phase.equals("ready") || job.phase.equals("oversized")) setUi(job.id, "handled", false);
+            if (LogShareFiles.available(job.phase)) setUi(job.id, "handled", false);
         }
     }
     public void anotherApp(String id) { setUi(id, "share_requested", true); changed(); }
+    public synchronized void retryPartial(String id, String title) {
+        Job job = find(id);
+        if (job == null || !job.phase.equals("partial") || job.shareRequested) return;
+        finish(id, "cancelled", null, () -> begin(job.destination, job.comment, title));
+    }
     public void finish(String id, String phase, Throwable error) {
+        finish(id, phase, error, null);
+    }
+    private void finish(String id, String phase, Throwable error, Runnable after) {
         setUi(id, "local_action", true);
         jobs.execute(() -> {
             try {
@@ -322,6 +330,7 @@ public final class LogShareRuntime {
                 writeState(dir, state);
                 if (!phase.equals("shared")) archive(id).delete();
                 release(id);
+                if (after != null) main.post(after);
             } catch (Exception e) { failure(id, "finish", e); }
             finally { synchronized (this) { saves.remove(id); } scheduleRetryCleanup(); }
         });
@@ -512,6 +521,7 @@ public final class LogShareRuntime {
 
     public static final class Job {
         public final String id, title, comment, phase, detail, eventId, destination, path;
+        public final long logcatExpected, logcatArchived;
         public final long createdAt, startedAt, endedAt, bytes, total, retryExpiresAt;
         public final boolean active, preparing, hidden, handled, remote, systemLogs, shareRequested;
         Job(JSONObject state, JSONObject ui) {
@@ -521,6 +531,8 @@ public final class LogShareRuntime {
             destination = state.optString("destination"); path = state.optString("path");
             createdAt = state.optLong("created_at"); startedAt = state.optLong("started_at"); endedAt = state.optLong("ended_at");
             bytes = state.optLong("bytes"); total = state.optLong("total", -1);
+            logcatExpected = state.optLong("logcat_expected", -1);
+            logcatArchived = state.optLong("logcat_archived");
             retryExpiresAt = state.optLong("save_retry_expires_at");
             active = LogShareFiles.active(phase); preparing = LogShareFiles.preparing(phase);
             hidden = ui.optBoolean("hidden"); handled = ui.optBoolean("handled"); remote = ui.optBoolean("remote");

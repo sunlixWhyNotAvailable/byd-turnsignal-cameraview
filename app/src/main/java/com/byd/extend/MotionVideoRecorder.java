@@ -1154,7 +1154,7 @@ public final class MotionVideoRecorder implements AutoCloseable {
         long nextSize = saturatedAdd(currentSize, packetBytes);
         if (now - clip.lastStorageCheckMs >= 1_000L || nextSize > clip.storageWriteLimitBytes) {
             MotionMediaLibrary.StorageDecision decision = library.prepareOwnSpace(clip.output.volumeId,
-                    config, packetBytes, clip.output.baseOwnBytes, currentSize);
+                    config, packetBytes, clip.output.uri, currentSize);
             if (!decision.allowed) {
                 notifyState(decision.reason == null ? "motion_storage_allowance_unavailable" : decision.reason);
                 return false;
@@ -1306,7 +1306,7 @@ public final class MotionVideoRecorder implements AutoCloseable {
         if (secondary != primary) primary.addSuppressed(secondary);
     }
 
-    private static String mp4FailureDiagnostic(Throwable failure, String uri) {
+    static String mp4FailureDiagnostic(Throwable failure, String uri) {
         return MP4_URI.matcher(CameraViewingDiagnostics.describe(failure, uri))
                 .replaceAll("[URI redacted]").replace("\r", "\\r").replace("\n", "\\n");
     }
@@ -1382,18 +1382,31 @@ public final class MotionVideoRecorder implements AutoCloseable {
         persistCurrentEpisode(clip, true);
         logDiagnostic("mp4_finalize_begin", "volume=" + clip.output.volumeId
                 + " name=" + clip.output.displayName + " video_samples=" + clip.videoSamples);
+        RuntimeException stopFailure = null;
         boolean stopped = false;
         boolean prepareThumbnail = false;
         try {
             clip.muxer.stop();
             stopped = true;
         } catch (RuntimeException failure) {
+            stopFailure = failure;
             Log.w(TAG, "motion_muxer_stop_failed", failure);
             logDiagnostic("mp4_muxer_stop_failed", "name=" + clip.output.displayName
                     + " error=" + failure.getClass().getSimpleName());
         } finally {
-            try { clip.muxer.release(); } catch (RuntimeException ignored) { }
-            closeDescriptor(clip.output);
+            try { clip.muxer.release(); }
+            catch (RuntimeException cleanup) {
+                if (stopFailure != null) stopFailure.addSuppressed(cleanup);
+                logDiagnostic("mp4_muxer_release_failed", "clip_id=" + clip.record.segmentId
+                        + " error=" + mp4FailureDiagnostic(cleanup, clip.record.uri));
+            }
+            try {
+                if (clip.output.descriptor != null) clip.output.descriptor.close();
+            } catch (IOException cleanup) {
+                if (stopFailure != null) stopFailure.addSuppressed(cleanup);
+                logDiagnostic("mp4_descriptor_close_failed", "clip_id=" + clip.record.segmentId
+                        + " error=" + mp4FailureDiagnostic(cleanup, clip.record.uri));
+            }
         }
         try {
             if (stopped && clip.videoSamples > 0) {
@@ -1429,13 +1442,14 @@ public final class MotionVideoRecorder implements AutoCloseable {
                 index.remove(clip.record.uri);
                 logDiagnostic("mp4_finalize_discard", "volume=" + clip.output.volumeId
                         + " name=" + clip.output.displayName + " reason=no_video_samples");
-            } else if (checkup) {
-                throw new IOException("temporary recording muxer did not finish");
+            } else if (stopFailure != null) {
+                throw stopFailure;
             }
         } catch (IOException | RuntimeException failure) {
             Log.e(TAG, "motion_segment_publish_failed", failure);
             logDiagnostic("mp4_finalize_failed", "volume=" + clip.output.volumeId
-                    + " name=" + clip.output.displayName + " error=" + failure.getClass().getSimpleName());
+                    + " clip_id=" + clip.record.segmentId + " operation=" + (failure == stopFailure ? "stop" : "publish")
+                    + " error=" + mp4FailureDiagnostic(failure, clip.record.uri));
             notifyState("motion_publish_failed:" + failure.getClass().getSimpleName());
             scheduleOutputContinuation(clip.output.volumeId);
         } finally {
@@ -1451,7 +1465,10 @@ public final class MotionVideoRecorder implements AutoCloseable {
                 stopRequested = true;
                 stopReason = "manual_check_finished";
             }
-            try { clip.lease.close(); } catch (IOException ignored) { }
+            try { clip.lease.close(); } catch (IOException cleanup) {
+                logDiagnostic("mp4_lease_release_failed", "clip_id=" + clip.record.segmentId
+                        + " error=" + mp4FailureDiagnostic(cleanup, clip.record.uri));
+            }
             if (prepareThumbnail) library.prepareThumbnail(clip.record.uri);
         }
         if (!segmentBoundary) clearEventWindow();
@@ -1789,12 +1806,6 @@ public final class MotionVideoRecorder implements AutoCloseable {
     private static long saturatedAdd(long left, long right) {
         if (right > 0 && left > Long.MAX_VALUE - right) return Long.MAX_VALUE;
         return left + right;
-    }
-
-    private static void closeDescriptor(MotionStorage.Output output) {
-        if (output != null && output.descriptor != null) {
-            try { output.descriptor.close(); } catch (IOException ignored) { }
-        }
     }
 
     private static final Comparator<EncodedPacket> PACKET_ORDER = Comparator

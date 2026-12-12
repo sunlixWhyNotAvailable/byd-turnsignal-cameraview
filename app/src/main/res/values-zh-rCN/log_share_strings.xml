@@ -38,4 +38,8 @@
     <string name="log_share_ready">归档已准备好</string>
     <string name="log_share_saved">归档已保存</string>
     <string name="log_share_stop">停止</string>
+    <string name="log_share_partial">Logcat 不完整</string>
+    <string name="log_share_partial_body">归档中缺少部分或全部持续记录的 Logcat。尚未发送。请重试导出或保留不完整的归档。</string>
+    <string name="log_share_repeat">重试</string>
+    <string name="log_share_partial_size">Logcat  %1$d / %2$s 字节</string>
 </resources>

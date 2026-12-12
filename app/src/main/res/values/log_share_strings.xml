@@ -38,4 +38,8 @@
     <string name="log_share_ready">Archive ready</string>
     <string name="log_share_saved">Archive saved</string>
     <string name="log_share_stop">Stop</string>
+    <string name="log_share_partial">Incomplete Logcat</string>
+    <string name="log_share_partial_body">The archive is missing some or all of the continuous Logcat. Nothing was sent. Retry the export or keep the incomplete archive.</string>
+    <string name="log_share_repeat">Retry</string>
+    <string name="log_share_partial_size">Logcat  %1$d / %2$s bytes</string>
 </resources>

@@ -29,7 +29,6 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.FutureTask;
 
 public final class CameraShellMain {
     private static final long LOG_FLUSH_DELAY_MS = 250;
@@ -285,7 +284,7 @@ public final class CameraShellMain {
                         if (appWindows != null) appWindows.call(() -> {
                             appWindows.closeAll("controller_shutdown"); return null;
                         });
-                        runOnMain(() -> {
+                        runOnMain(false, () -> {
                             closeAll("controller_shutdown");
                             emit("camera_shell_shutdown", "reason", "controller_request");
                             return null;
@@ -385,7 +384,7 @@ public final class CameraShellMain {
                     int surfaceGeneration = data.readInt();
                     boolean visible = data.readInt() != 0;
                     if (!routeApp(cameraId, peer -> TurnSignalController.transactOverlayVisibility(
-                            peer, cameraId, requestId, surfaceGeneration, visible))) runOnMain(() -> {
+                            peer, cameraId, requestId, surfaceGeneration, visible))) runOnMain(visible, () -> {
                         overlay(cameraId).setVisible(requestId, surfaceGeneration, visible);
                         return null;
                     });
@@ -397,7 +396,7 @@ public final class CameraShellMain {
                     String reason = data.readString();
                     if (appWindows != null) appWindows.cancel(cameraId);
                     if (appWindows != null) appWindows.call(() -> { appWindows.close(cameraId, reason); return null; });
-                    runOnMain(() -> {
+                    runOnMain(false, () -> {
                         overlay(cameraId).close(reason);
                         return null;
                     });
@@ -630,7 +629,7 @@ public final class CameraShellMain {
                 }
                 if (code == CameraShellProtocol.TX_REVERSE_CLOSE) {
                     String reason = data.readString();
-                    runOnMain(() -> {
+                    runOnMain(false, () -> {
                         closeReverseOverlays(reason);
                         return null;
                     });
@@ -942,6 +941,10 @@ public final class CameraShellMain {
         }
 
         private <T> T runOnMain(java.util.concurrent.Callable<T> callable) throws Exception {
+            return runOnMain(true, callable);
+        }
+
+        private <T> T runOnMain(boolean cancellable, java.util.concurrent.Callable<T> callable) throws Exception {
             if (Looper.myLooper() == handler.getLooper()) {
                 if (windowOwnerPid == 0) return callable.call();
                 // A nested synchronous Binder call can arrive directly on the app UI thread.
@@ -949,7 +952,7 @@ public final class CameraShellMain {
                 try { return callable.call(); }
                 finally { Binder.restoreCallingIdentity(identity); }
             }
-            FutureTask<T> task = new FutureTask<>(() -> {
+            CameraRuntimeTask<T> task = new CameraRuntimeTask<>(0, "window", cancellable ? TimeUnit.SECONDS.toNanos(5) : 0L, () -> {
                 if (windowOwnerPid != 0) {
                     IBinder owner = callback;
                     if (owner == null || !owner.isBinderAlive())
@@ -963,7 +966,8 @@ public final class CameraShellMain {
             try {
                 return task.get(5, TimeUnit.SECONDS);
             } catch (java.util.concurrent.TimeoutException | InterruptedException error) {
-                if (windowOwnerPid != 0) task.cancel(false);
+                if (cancellable && task.cancelQueued()) handler.removeCallbacks(task);
+                if (error instanceof InterruptedException) Thread.currentThread().interrupt();
                 throw error;
             } catch (java.util.concurrent.ExecutionException error) {
                 Throwable cause = error.getCause();
@@ -975,10 +979,11 @@ public final class CameraShellMain {
 
         private <T> T runOnMain(String stage, int requestId, int target,
                 java.util.concurrent.Callable<T> callable) throws Exception {
-            if (!DiagnosticLogPolicy.extended()) return runOnMain(callable);
+            boolean cancellable = !stage.startsWith("hide") && !stage.startsWith("close");
+            if (!DiagnosticLogPolicy.extended()) return runOnMain(cancellable, callable);
             long revision = DiagnosticLogPolicy.revision();
             long queued = SystemClock.elapsedRealtimeNanos();
-            return runOnMain(() -> {
+            return runOnMain(cancellable, () -> {
                 long started = SystemClock.elapsedRealtimeNanos();
                 long cpu = android.os.Debug.threadCpuTimeNanos();
                 try { return callable.call(); }

@@ -49,7 +49,7 @@ final class LogShareShellHost {
             LogShareFiles.cancelPreparation(dir);
         } else if (action == ARCHIVE) {
             JSONObject state = status(dir);
-            if (!Set.of("ready", "oversized").contains(state.optString("phase"))) throw new IOException("Archive is not ready");
+            if (!LogShareFiles.available(state.optString("phase"))) throw new IOException("Archive is not ready");
             try (ParcelFileDescriptor fd = ParcelFileDescriptor.open(new File(dir, "archive.zip"), ParcelFileDescriptor.MODE_READ_ONLY)) {
                 reply.writeNoException();
                 fd.writeToParcel(reply, 0);

@@ -253,7 +253,36 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
     fun setListener(value: Consumer<JSONObject>?) { listener = value; value?.accept(snapshot()) }
     fun snapshot(): JSONObject = JSONObject(latest)
 
-    fun request(operation: String, payload: JSONObject): JSONObject = try { owner.submit<JSONObject> {
+    private val requestLock = Any()
+    private var submittedRequest = 0L
+    private var completedRequest = 0L
+
+    fun request(operation: String, payload: JSONObject): JSONObject {
+        val mustStop = operation == "shutdown" || (operation == "configure" && payload.opt("enabled") == false)
+        val id: Long
+        val task = synchronized(requestLock) {
+            id = ++submittedRequest
+            val limit = if (mustStop) 0L else TimeUnit.SECONDS.toNanos(30)
+            com.byd.extend.CameraRuntimeTask(id, operation, limit) {
+                performRequest(id, operation, payload)
+            }.also { owner.execute(it) }
+        }
+        try {
+            return task.get(30, TimeUnit.SECONDS)
+        } catch (failure: ExecutionException) {
+            throw (failure.cause as? RuntimeException ?: IllegalStateException("viewing_request_failed", failure.cause))
+        } catch (failure: Exception) {
+            if (failure is InterruptedException) Thread.currentThread().interrupt()
+            val cancelled = !mustStop && (task.cancelQueued() || task.isCancelled)
+            val outcome = if (cancelled) "not_started" else "outcome_unknown"
+            CameraViewingDiagnostics.failure("request_${operation}_${id}_$outcome", "shared", failure)
+            if (cancelled) throw IllegalStateException("viewing_request_not_started id=$id", failure)
+            // No automatic replay while the owner is still executing or owes a mandatory stop.
+            return JSONObject().put("pendingRequestId", id)
+        }
+    }
+
+    private fun performRequest(id: Long, operation: String, payload: JSONObject): JSONObject {
         check(!closed)
         check(!shutdownRequested || operation == "shutdown") { "viewing_shutting_down" }
         try { when (operation) {
@@ -326,16 +355,11 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
                 is IllegalArgumentException -> IllegalArgumentException(message)
                 else -> IllegalStateException(message)
             }
-        } finally { publish() }
-        snapshot()
-    }.get(30, TimeUnit.SECONDS)
-    } catch (failure: ExecutionException) {
-        throw (failure.cause as? RuntimeException ?: IllegalStateException("viewing_request_failed", failure.cause))
-    } catch (failure: TimeoutException) {
-        throw IllegalStateException("viewing_request_timeout", failure)
-    } catch (failure: InterruptedException) {
-        Thread.currentThread().interrupt()
-        throw IllegalStateException("viewing_request_interrupted", failure)
+        } finally {
+            completedRequest = id
+            publish()
+        }
+        return snapshot()
     }
 
     private fun profile(payload: JSONObject) = checkNotNull(profiles[payload.getString("transport")])
@@ -1227,6 +1251,7 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
             else -> "pending"
         }
         val snapshot = JSONObject().put("snapshotRevision", ++snapshotRevision)
+            .put("completedRequestId", completedRequest)
             .put("apn3Status", apn3.status()).put("enabled", enabled).put("interiorCameras", interiorCameras)
             .put("mirrorCabin", mirrorCabin).put("mirrorApplyState", reportedMirrorState)
             .put("qualityApplyError", viewer?.run?.encoder?.qualityErrorRef?.let { "quality_apply_failed" })

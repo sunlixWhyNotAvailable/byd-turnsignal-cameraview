@@ -81,7 +81,8 @@ internal fun LogShareUi(colors: UiPalette, strings: UiStrings) {
         }
     }
     val fallback = jobs.firstOrNull { it.phase == "save_fallback" && !it.hidden && it.id != downloadPermissionId }
-    val modalVisible = open || detailsId != null || fallback != null || jobs.any { it.phase == "oversized" && !it.shareRequested }
+    fun LogShareRuntime.Job.needsConfirmation() = phase == "oversized" || phase == "partial"
+    val modalVisible = open || detailsId != null || fallback != null || jobs.any { it.needsConfirmation() && !it.shareRequested }
     DisposableEffect(modalVisible) {
         runtime.setModalVisible(modalVisible)
         onDispose { runtime.setModalVisible(false) }
@@ -103,7 +104,7 @@ internal fun LogShareUi(colors: UiPalette, strings: UiStrings) {
     }
     val cooldown = now.let { runtime.cooldownSeconds() }
     val ready = jobs.firstOrNull { sessionReady && it.id != saveId && !it.handled && runtime.archiveReady(it.id) &&
-        (it.phase == "ready" || (it.phase == "oversized" && it.shareRequested)) }
+        (it.phase == "ready" || (it.needsConfirmation() && it.shareRequested)) }
     LaunchedEffect(ready?.id, resumed, fallback?.id) {
         if (ready != null && resumed && fallback == null) {
             try {
@@ -157,13 +158,13 @@ internal fun LogShareUi(colors: UiPalette, strings: UiStrings) {
                             ActionButton(strings.resource(R.string.log_share_retry_save), colors, Modifier.weight(1f)) { runtime.retrySave(job.id) }
                         ActionButton(strings.resource(R.string.log_share_details), colors, Modifier.width(105.dp)) { detailsId = job.id }
                         if (job.preparing) ActionButton(strings.resource(R.string.log_share_stop), colors, Modifier.width(105.dp)) { runtime.cancel(job.id) }
-                        else if (job.phase != "oversized") ActionButton(strings.resource(R.string.update_dialog_close), colors, Modifier.width(105.dp)) { runtime.hide(job.id) }
+                        else if (!job.needsConfirmation()) ActionButton(strings.resource(R.string.update_dialog_close), colors, Modifier.width(105.dp)) { runtime.hide(job.id) }
                     }
                 }
             } }
         }
     }
-    if (fallback != null && resumed && !open && detailsId == null && jobs.none { it.phase == "oversized" && !it.shareRequested }) {
+    if (fallback != null && resumed && !open && detailsId == null && jobs.none { it.needsConfirmation() && !it.shareRequested }) {
         val job = fallback
         ShareModal(560.dp, colors, { runtime.finish(job.id, "cancelled", null) }) {
             Heading(strings.resource(R.string.log_share_save_as), colors)
@@ -227,13 +228,21 @@ internal fun LogShareUi(colors: UiPalette, strings: UiStrings) {
             }
         }
     }
-    jobs.firstOrNull { it.phase == "oversized" && !it.shareRequested }?.let { job ->
-        if (!open && detailsId == null) ShareModal(560.dp, colors, { runtime.finish(job.id, "cancelled", null) }) {
-            Heading(strings.resource(R.string.log_share_limit_title), colors, true)
-            Text(strings.resource(R.string.log_share_limit_body, job.bytes / 1_000_000), color = colors.text, fontSize = 16.sp)
+    jobs.firstOrNull { it.needsConfirmation() && !it.shareRequested }?.let { job ->
+        val partial = job.phase == "partial"
+        if (!open && detailsId == null) ShareModal(if (partial) 640.dp else 560.dp, colors, { runtime.finish(job.id, "cancelled", null) }) {
+            Heading(strings.resource(if (partial) R.string.log_share_partial else R.string.log_share_limit_title), colors, true)
+            if (partial) Text(strings.resource(R.string.log_share_partial_size, job.logcatArchived,
+                job.logcatExpected.takeIf { it >= 0 }?.toString() ?: "—"), color = colors.text, fontSize = 16.sp)
+            Text(if (partial) strings.resource(R.string.log_share_partial_body)
+                else strings.resource(R.string.log_share_limit_body, job.bytes / 1_000_000), color = colors.text, fontSize = 16.sp)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
-                ActionButton(strings.resource(R.string.log_share_other_app), colors, Modifier.width(220.dp), primary = true,
-                    enabled = runtime.archiveReady(job.id)) { runtime.anotherApp(job.id) }
+                if (partial) ActionButton(strings.resource(R.string.log_share_repeat), colors, Modifier.weight(1f),
+                    primary = true, enabled = job.destination != "developer" || runtime.cooldownSeconds() == 0L) {
+                    runtime.retryPartial(job.id, titleFallback())
+                }
+                ActionButton(strings.resource(if (job.destination == "save") R.string.log_share_save_as else R.string.log_share_other_app),
+                    colors, Modifier.width(220.dp), primary = !partial, enabled = runtime.archiveReady(job.id)) { runtime.anotherApp(job.id) }
                 ActionButton(strings.resource(R.string.runtime_cancel), colors, Modifier.width(140.dp)) { runtime.finish(job.id, "cancelled", null) }
             }
         }
@@ -263,6 +272,7 @@ private fun phaseLabel(phase: String, destination: String) = when (phase) {
     "archiving" -> R.string.log_share_archiving
     "uploading" -> R.string.log_share_uploading
     "success" -> R.string.log_share_success
+    "partial" -> R.string.log_share_partial
     "oversized" -> R.string.log_share_oversized
     "cancelled" -> R.string.log_share_cancelled
     "shared" -> R.string.log_share_shared

@@ -156,12 +156,12 @@ final class MusicMetadataRuntime {
                         replaceSessions(controllers, "sessions_callback");
                     } catch (Throwable failure) {
                         cancelReceiverFallback("session_observation_error");
-                        setError("session_callback: " + summary(failure), "sessions_callback");
+                        setError("session_callback", failure, "sessions_callback");
                     }
                 });
             } catch (Throwable failure) {
                 cancelReceiverFallback("session_observation_error");
-                setError("session_callback: " + summary(failure), "sessions_callback");
+                setError("session_callback", failure, "sessions_callback");
             }
         };
         this.audioManager = audioManager;
@@ -279,7 +279,10 @@ final class MusicMetadataRuntime {
                 selected = new ComponentName(info.packageName, info.name);
             }
             return selected;
-        } catch (RuntimeException | PackageManager.NameNotFoundException ignored) { return null; }
+        } catch (RuntimeException | PackageManager.NameNotFoundException failure) {
+            logFailure("media_button_receiver", failure);
+            return null;
+        }
     }
 
     private boolean isLiveMediaProcess(String packageName, boolean requireForeground) {
@@ -295,7 +298,9 @@ final class MusicMetadataRuntime {
                 if (packageName.equals(process.processName)) return true;
                 if (process.pkgList != null && Arrays.asList(process.pkgList).contains(packageName)) return true;
             }
-        } catch (RuntimeException | PackageManager.NameNotFoundException ignored) {}
+        } catch (RuntimeException | PackageManager.NameNotFoundException failure) {
+            logFailure("live_media_process", failure);
+        }
         return false;
     }
 
@@ -388,7 +393,7 @@ final class MusicMetadataRuntime {
                     initialStates = receiverPlaybackStates(packageName);
                 } catch (Throwable failure) {
                     sessionObservationAvailable = false;
-                    setError("media_key_session_state: " + summary(failure), "media_key");
+                    setError("media_key_session_state", failure, "media_key");
                 }
             }
             PendingMediaKey selected = new PendingMediaKey(target, receiver, packageName, keyCode, downTime);
@@ -401,6 +406,7 @@ final class MusicMetadataRuntime {
             }
             return mediaKeyDecision(rawKeyCode, true, target == null ? "receiver" : "session");
         } catch (Throwable failure) {
+            logFailure("dispatch_media_key", failure);
             return mediaKeyDecision(rawKeyCode, false, "dispatch_error:" + summary(failure));
         }
     }
@@ -428,6 +434,7 @@ final class MusicMetadataRuntime {
                 dispatched = true;
             } else failure = "endpoint_unavailable";
         } catch (Throwable problem) {
+            logFailure("dispatch_pending_media_key", problem);
             failure = summary(problem);
         }
         if (repeats == 0 || !dispatched) emit("music_media_key_dispatch",
@@ -493,7 +500,7 @@ final class MusicMetadataRuntime {
             }
         } catch (Throwable failure) {
             cancelReceiverFallback("session_observation_error");
-            setError("media_key_session_observation: " + summary(failure), "media_key_fallback");
+            setError("media_key_session_observation", failure, "media_key_fallback");
             return;
         }
         if (attempt.policy.observeSessions(states)) {
@@ -573,7 +580,7 @@ final class MusicMetadataRuntime {
             replaceSessions(active, "media_key_fallback_check");
         } catch (Throwable failure) {
             cancelReceiverFallback("session_observation_error");
-            setError("media_key_fallback_refresh: " + summary(failure), "media_key_fallback");
+            setError("media_key_fallback_refresh", failure, "media_key_fallback");
             return;
         }
         if (receiverFallback != attempt) return;
@@ -701,7 +708,7 @@ final class MusicMetadataRuntime {
             return true;
         } catch (Throwable failure) {
             cancelReceiverFallback("session_observation_error");
-            setError("session_refresh: " + summary(failure), reason);
+            setError("session_refresh", failure, reason);
             return false;
         }
     }
@@ -765,7 +772,7 @@ final class MusicMetadataRuntime {
             schedulePublish(reason, true);
         } catch (Throwable failure) {
             stopObservers(reason + "_failed", false);
-            setError("observer_start: " + summary(failure), reason);
+            setError("observer_start", failure, reason);
         }
     }
 
@@ -782,7 +789,7 @@ final class MusicMetadataRuntime {
             try {
                 sessionManager.removeOnActiveSessionsChangedListener(sessionListener);
             } catch (Throwable failure) {
-                setError("observer_stop: " + summary(failure), reason);
+                setError("observer_stop", failure, reason);
             }
         }
         if (observersStarted) {
@@ -881,7 +888,7 @@ final class MusicMetadataRuntime {
         try {
             focusPackage = currentAudioFocusPackage();
         } catch (Throwable failure) {
-            setError("audio_focus: " + summary(failure), reason);
+            setError("audio_focus", failure, reason);
             artwork.update(null, null);
             return;
         }
@@ -916,7 +923,7 @@ final class MusicMetadataRuntime {
         try {
             snapshot = selected.snapshot();
         } catch (Throwable failure) {
-            setError("session_snapshot: " + summary(failure), reason);
+            setError("session_snapshot", failure, reason);
             return;
         }
         if (snapshot == null || snapshot.title.isEmpty() && snapshot.artist.isEmpty()) {
@@ -1000,7 +1007,7 @@ final class MusicMetadataRuntime {
             try {
                 snapshot = progressSession.snapshot();
             } catch (Throwable failure) {
-                setError("session_snapshot: " + summary(failure), request.reason);
+                setError("session_snapshot", failure, request.reason);
                 scheduleProgressRefresh(progressSession);
                 return;
             }
@@ -1033,6 +1040,7 @@ final class MusicMetadataRuntime {
                     writer.publish(requestToRun.snapshot, requestToRun.claimSource);
                 }
             } catch (Throwable error) {
+                logFailure("metadata_write", error);
                 failure = summary(error);
             }
             String result = failure;
@@ -1139,7 +1147,7 @@ final class MusicMetadataRuntime {
         try {
             snapshot = binding.snapshot();
         } catch (Throwable failure) {
-            setError("session_snapshot: " + summary(failure), "progress_refresh");
+            setError("session_snapshot", failure, "progress_refresh");
             scheduleProgressRefresh(binding);
             return;
         }
@@ -1194,7 +1202,8 @@ final class MusicMetadataRuntime {
             Snapshot actual = binding.snapshot();
             return expected.metadataFingerprint.equals(actual.metadataFingerprint)
                     && expected.playing == actual.playing;
-        } catch (Throwable ignored) {
+        } catch (Throwable failure) {
+            logFailure("compare_session_snapshot", failure);
             return false;
         }
     }
@@ -1225,9 +1234,20 @@ final class MusicMetadataRuntime {
                 }
             }
             return false;
-        } catch (Throwable ignored) {
+        } catch (Throwable failure) {
+            logFailure("package_process_lookup", failure);
             return true;
         }
+    }
+
+    private void logFailure(String operation, Throwable failure) {
+        emit("music_operation_error", "operation", operation, "diagnostic",
+                com.byd.extend.remote.CameraViewingDiagnostics.describe(failure));
+    }
+
+    private void setError(String operation, Throwable failure, String reason) {
+        logFailure(operation, failure);
+        setError(operation + ": " + summary(failure), reason);
     }
 
     private void setError(String value, String reason) {
@@ -1809,9 +1829,11 @@ final class MusicMetadataRuntime {
                     timelineSuccess, progressSuccess, failures.toString());
         }
 
-        private static void appendFailure(
+        private void appendFailure(
                 StringBuilder failures, String field, Throwable failure) {
             if (failures.length() > 0) failures.append("; ");
+            eventSink.accept("music_metadata_write_error", new Object[]{"field", field, "diagnostic",
+                    com.byd.extend.remote.CameraViewingDiagnostics.describe(failure)});
             failures.append(field).append(": ").append(summary(failure));
         }
 
@@ -1917,7 +1939,8 @@ final class MusicMetadataRuntime {
         private String emitFailure(String field, Throwable failure) {
             String value = summary(failure);
             eventSink.accept("music_metadata_cleanup_error", new Object[]{
-                    "field", field, "error", value});
+                    "field", field, "error", value, "diagnostic",
+                    com.byd.extend.remote.CameraViewingDiagnostics.describe(failure)});
             return field + ": " + value;
         }
 
@@ -1940,7 +1963,7 @@ final class MusicMetadataRuntime {
         while (root instanceof InvocationTargetException && root.getCause() != null) {
             root = root.getCause();
         }
-        String message = root.getMessage();
+        String message = com.byd.extend.remote.CameraViewingDiagnostics.safeText(root.getMessage());
         return root.getClass().getSimpleName()
                 + (message == null || message.isEmpty() ? "" : ": " + message);
     }

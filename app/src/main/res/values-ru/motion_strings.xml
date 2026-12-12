@@ -189,4 +189,7 @@
     <string name="cameras_apn3_check_error">"Служба APN3 недоступна."</string>
     <string name="cameras_apn3_check_pending">"Проверка доступности службы APN3..."</string>
     <string name="motion_only_with_recording">Включать только при активации «Записи видео»</string>
+    <string name="motion_library_read_only">Не все шаблоны удалось прочитать. Оригиналы сохранены. Редактирование отключено.</string>
+    <string name="motion_picker_error">Не удалось открыть окно выбора файла.</string>
+    <string name="motion_image_read_error">Не удалось прочитать файл. Проверьте доступ к изображению.</string>
 </resources>

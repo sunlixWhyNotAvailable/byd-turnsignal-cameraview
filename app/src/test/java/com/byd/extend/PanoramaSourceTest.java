@@ -63,16 +63,28 @@ public final class PanoramaSourceTest {
         assertFalse(PanoramaSource.select(Map.of("pano_apa_variant", 4, "apa", 1), Set.of(), Map.of()).shared());
     }
 
-    @Test public void indexedSizesRemainIndependentAndRestoreLegacyGeometryOnReset() {
+    @Test public void freshProcessUsesLegacyGeometryUntilFirstMeasurement() throws Exception {
+        try (java.net.URLClassLoader loader = new java.net.URLClassLoader(new java.net.URL[]{
+                PanoramaViewSizes.class.getProtectionDomain().getCodeSource().getLocation()}, null)) {
+            Class<?> fresh = loader.loadClass(PanoramaViewSizes.class.getName());
+            assertEquals(990, fresh.getMethod("height", int.class).invoke(null, 0));
+            assertEquals(1300, fresh.getMethod("height", int.class).invoke(null, 3));
+        }
+    }
+
+    @Test public void indexedSizesRetainLastGeometryWhenMeasurementsExpire() {
         try {
             PanoramaViewSizes.update(0, 800, 480);
             PanoramaViewSizes.update(2, 1280, 960);
             assertEquals(480, PanoramaViewSizes.height(0));
             assertEquals(960, PanoramaViewSizes.height(2));
-            assertEquals(1300, PanoramaViewSizes.height(3));
+            assertTrue(PanoramaViewSizes.measured(0) != 0);
             long[] sizes = PanoramaViewSizes.snapshot();
             PanoramaViewSizes.clear();
-            assertEquals(990, PanoramaViewSizes.height(0));
+            assertEquals(0L, PanoramaViewSizes.measured(0));
+            assertEquals(0L, PanoramaViewSizes.measured(2));
+            assertEquals(480, PanoramaViewSizes.height(0));
+            assertEquals(960, PanoramaViewSizes.height(2));
             PanoramaViewSizes.replace(sizes);
             assertEquals(1280, PanoramaViewSizes.width(2));
             assertThrows(IllegalArgumentException.class, () -> PanoramaViewSizes.replace(new long[]{42}));
