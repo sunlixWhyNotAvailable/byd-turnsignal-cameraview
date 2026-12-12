@@ -4,9 +4,9 @@
 
 ![BYD Extend icon](docs/images/byd-extend.png)
 
-BYD Extend adds configurable camera views, a rearview-mirror widget, turn-signal assistance, and optional music, weather, and exterior-audio integrations to compatible BYD vehicles.
+BYD Extend adds blind-zone, parking and reverse cameras, a rearview mirror, a distance widget and turn-signal assistance to compatible BYD vehicles. While parked, you can record motion events, display warnings on the tablet and view cameras from a phone or computer.
 
-**This is an independent companion app, not a replacement for the vehicle's safety systems. Unlike a read-only telemetry viewer, its enabled turn-signal functions can change the turn-signal state. Configure and test it only while parked.**
+**This independent app does not replace vehicle safety systems. The turn-signal guard and thank-you flash can operate the indicators. Configure and test features only while parked.**
 
 - **Compatibility:** primarily tested on the Chinese-market BYD Sea Lion 07 EV 2025 with DiLink 5.0. Features on other models and firmware, including instrument-cluster output, are not guaranteed.
 - **Download:** [latest GitHub release](https://github.com/sunlixWhyNotAvailable/byd-turnsignal-cameraview/releases/latest).
@@ -22,15 +22,19 @@ BYD Extend adds configurable camera views, a rearview-mirror widget, turn-signal
   - [Turn signals](#turn-signals)
   - [Blind-zone cameras](#blind-zone-cameras)
   - [Parking cameras](#parking-cameras)
+  - [Distance widget](#distance-widget)
   - [Reverse cameras](#reverse-cameras)
   - [Rearview mirror](#rearview-mirror)
+  - [Steering wheel buttons](#steering-wheel-buttons)
   - [Cameras integration](#cameras-integration)
 - [Remote camera viewing: setup and everyday use](#remote-camera-viewing-setup-and-everyday-use)
   - [What you need](#what-you-need)
+  - [Connectivity while parked](#connectivity-while-parked)
   - [Which method should I choose?](#which-method-should-i-choose)
   - [Using the Extend page (Tailscale and zrok)](#using-the-extend-page-tailscale-and-zrok)
   - [Access, passwords and safe use](#access-passwords-and-safe-use)
 - [Optional integrations](#optional-integrations)
+  - [Calls](#calls)
   - [Music, lighting, and weather](#music-lighting-and-weather)
   - [AVAS: event sounds, microphone, and engine simulation](#avas-event-sounds-microphone-and-engine-simulation)
 - [Presets and diagnostics](#presets-and-diagnostics)
@@ -52,7 +56,7 @@ The current APK requires ARM64 and Android 8.0 or newer for installation. Indivi
 3. Follow the background-work prompt: in DiLink settings, set `Disable background Apps -> BYD Extend` to `OFF`.
 4. For ADB-dependent features, enable local ADB using the method supported by your firmware, then accept Android's authorization prompt for BYD Extend. Use `Grant ADB` in Settings to provision the required access.
 5. Grant the requested permissions: camera access for camera views, display over other apps for widgets, location for weather, and microphone access for exterior speech. Steering-wheel actions and some integrations also need the app's Accessibility service; follow the permission status in Settings.
-6. Enable `Auto-start` if you want automatic startup and recovery. Configure only the features you need.
+6. Enable `Boot runtime service` if you want automatic startup and recovery. Configure only the features you need.
 7. Check each camera's source, orientation, placement, and calibration before relying on its view.
 
 **ADB recovery is not an initial unlock.** It requires an already authorized key and the necessary system permission. It cannot authorize a fresh installation while all ADB access is closed. Firmware updates and tablet resets can require setup again.
@@ -63,13 +67,15 @@ Here, **Yes** means authorized local ADB is needed to start/restart a privileged
 
 | Function | Is authorized ADB needed? |
 | --- | --- |
-| Turn-signal guard and manual turn-signal controls | **Yes**, to start/restart the vehicle-control helper. |
+| Turn-signal guard, manual controls and thank-you flash | **Yes** to start the vehicle-control helper. A steering wheel shortcut also requires Accessibility. |
 | Blind-zone, parking, reverse, and mirror camera output | **Yes**, to start/restart camera and vehicle-state helpers, including the normal in-app camera preview. This applies to tablet and instrument-cluster output. |
+| Distance widget | **Yes** to start the helper that receives ADAS and parking sensor data. |
 | Cameras integration: Motion warnings, recording and remote viewing | **Yes**, to start/restart the relevant helpers. Remote viewing also needs the vehicle's internet connection; the phone/PC viewer does not need ADB. Playing already saved local videos does not need a live camera source. |
 | Music metadata, visualization/lighting, and steering-wheel player routing | **Yes**, to start/restart the music helper. Player routing also needs Accessibility. |
 | AVAS event sounds, file audition, exterior microphone speech, and engine simulation | **Yes**, to start/restart the audio helper. Microphone speech additionally needs microphone permission and the app's connected Accessibility service. |
+| SOS and Help calls | **Yes** to start the helper. A connected Bluetooth phone and access to button events are also required. |
 | Weather retrieval and updating the stock weather card | **No** for routine updates on supported firmware. Location permission, internet, and access to the stock weather provider are required. Intercepting the stock weather Refresh button also needs Accessibility. |
-| Learning buttons and recognizing Single/Hold/Double | **No**, once Accessibility is enabled and connected. Executing the assigned camera, music, or audio action still has the requirements listed above. |
+| Steering wheel gestures | **No** for receiving events through an already connected Accessibility service. **Yes** to start the helper that replays a native action. The assigned function has its own requirements. |
 | Language/theme, editing saved settings, and camera-preset JSON import/export | **No** for local configuration and file operations. Applying them to a live camera or vehicle function still requires its working helper. |
 | Update checks/downloads and the Support dialog | **No**. Network access and Android's APK-install permission are needed where applicable; hint widgets need overlay permission. |
 | Automatic permission setup, including WRITE_SECURE_SETTINGS and Accessibility | **Yes**. An already granted permission is not the same as a currently available ADB connection. |
@@ -93,11 +99,13 @@ The interface supports English, Ukrainian, Simplified Chinese, and Russian, with
 
 ### Turn signals
 
-In `BYD integrations -> Turn signals`, configure the turn-signal guard using steering-angle, return-to-centre, delay, and speed settings. Manual left, right, hazard, and reset controls are also available.
+In **BYD integrations → Turn signals**, set the steering angle, return-to-centre range, delay and speed limit. Manual controls are in Debug when the guard is off and the selector is in P.
+
+Under **Thank-you flash**, assign a button, gesture and number of flashes. If an indicator is flashing, the sequence starts between flashes. Operating the stalk or hazard button cancels the sequence.
 
 This feature depends on valid vehicle telemetry and compatible BYD controls. It is not a lane-change assistant; always check the actual indicators and surroundings.
 
-Key screenshots are shown inline; detailed views are available in expandable sections. All images show the English dark-theme Preview with demonstration data; scrollable pages are stitched.
+The 1.14.1 examples use the English dark-theme Preview. Long pages combine several screenshots. Vehicle readings, contacts, recordings and check results are examples.
 
 ![BYD Extend turn-signal settings](docs/screenshots/en/turn-signals.png)
 
@@ -106,7 +114,7 @@ Key screenshots are shown inline; detailed views are available in expandable sec
 Configure the rear and front groups independently: enable the required views, choose their activation conditions, and adjust tablet or instrument-cluster placement.
 
 - Available conditions include turn signals, speed, steering angle, and blind-spot detection where the vehicle supplies those signals.
-- `Hold camera` can retain the corresponding view for **1–5 seconds** after a short turn signal; the default duration is three seconds.
+- `Keep camera visible` can retain the corresponding view for **1–5 seconds** after a short turn signal; the default duration is three seconds.
 - `Do not show while panorama is open` applies **only to tablet output**, not the instrument cluster.
 - Adjust image crop, correction strength, rotation, mirroring, dimensions, and border for each view.
 
@@ -162,15 +170,32 @@ Each camera has its own visual settings. These views supplement the stock camera
 
 </details>
 
+### Distance widget
+
+Open **Distance widget** and select the tablet or instrument cluster. **Always** keeps the widget visible. **Obstacles** displays it when an object enters a configured zone. Each display has its own position and appearance.
+
+Choose the upper limit in centimetres and the colour for each zone. Adjacent ranges share a boundary. **Calibration** adjusts the front, rear, left and right ADAS distances separately. Parking sensor readings remain unchanged.
+
+<details>
+<summary>Appearance, zones and adjustments</summary>
+
+![Distance zones and an example on the cluster](docs/screenshots/en/distance.png)
+
+![ADAS adjustments for the four directions](docs/screenshots/en/distance-calibration.png)
+
+</details>
+
 ### Reverse cameras
 
-Enable `Enhanced reverse view`, choose the composition elements, and arrange them in the preview. Elements have separate tablet/cluster placement and size settings; front-camera integration adds a corresponding front profile where enabled.
+In **Reverse cameras**, turn on **Enable reverse view**. Choose the elements of the composition and arrange them in the preview. Set sizes and positions separately for the tablet and cluster. Enable front camera integration to configure the front view as well.
 
 - Entering Reverse requests the rear views without waiting for the stock panorama window.
-- Optional `Switch cameras by gear` selects integrated front views in D and rear views in R. N and P retain the current selection during a session.
-- Gear selection is available only when at least one front-camera integration is enabled. Nonintegrated cameras retain their rear view.
+- **Switch cameras by gear** has four choices. **No** leaves switching to you. **Native only** changes the vehicle panorama, **Ours only** changes Extend views, and **Both** changes both. D selects the front view and R selects the rear.
+- **Native only** works without a front view configured in Extend. For **Ours only** or **Both**, enable front integration for at least one camera. Other Extend views stay rear-facing. Native panorama control depends on the firmware.
 - The selector widget and a learned steering-wheel button can switch an active composition manually. The button uses a single short press and does not open an inactive composition.
 - Background, camera, and selector-widget borders are configurable.
+
+For fullscreen cluster output, check **Settings → Camera output settings**. The reverse profile also has its own control for switching the cluster display on activation.
 
 ![BYD Extend reverse-camera composition](docs/screenshots/en/reverse-placement.png)
 
@@ -201,7 +226,7 @@ The independent mirror widget displays a rear camera on the tablet or a supporte
 
 Drag the visible widget to move it. Hold it for **one second** to hide it until the app is opened again. Taps inside the visible widget do not pass through to apps underneath. The widget is hidden while BYD Extend is in the foreground.
 
-Learn separate button actions for switching front/rear and showing/hiding the widget, with **Single, Hold, or Double** gestures. `Return when opening the app` controls whether a widget hidden by a button returns automatically. Panorama suppression applies only to tablet output.
+Learn separate button actions for switching front/rear and showing/hiding the widget, with **Single, Hold, or Double** gestures. `Restore when opening the app` controls whether a widget hidden by a button returns automatically. Panorama suppression applies only to tablet output.
 
 Assigned buttons can replace their original actions. Reset a binding to release it; recognition depends on which key events the firmware exposes.
 
@@ -228,27 +253,49 @@ Assigned buttons can replace their original actions. Reset a binding to release 
 
 </details>
 
+### Steering wheel buttons
+
+1. Open **Settings → Steering wheel buttons → Learn a button**.
+2. Press and release the button once, then confirm its code. This step is required.
+3. Try a double press and a long press. Select **Skip** if a gesture has no separate native action or the vehicle does not report it. A custom name is optional.
+4. Choose the button and gesture in the feature you want to control. The pencil repeats training. The bin removes training while keeping existing assignments.
+
+<details>
+<summary>Saved buttons and the first training step</summary>
+
+![Steering wheel button list](docs/screenshots/en/steering-keys.png)
+
+![Learning a short press](docs/screenshots/en/steering-training.png)
+
+</details>
+
 ### Cameras integration
 
 Open **BYD integrations → Cameras**. The tabs appear in this order.
 
 1. **Video recording** saves Motion events with a pre-event and post-event buffer, optional audio, storage limits and an archive. Choose **Off**, **Once** or **Always**. **Once** covers the next parking session or the current one if the vehicle is already off. It resets to **Off** when you switch the vehicle on again.
 2. **Tablet display** shows your selected warning when motion is detected with the vehicle off and the lock condition met. By default, video recording must also be enabled and permitted. To display warnings independently, turn off **Enable only while Video recording is active**.
-3. **Viewing** lets you connect from a phone or computer even when both other features are off.
+3. **Remote viewing** lets you connect from a phone or computer even when both other features are off.
 
 Tablet display and recording keep camera-related components active while parked and consume battery. Remote live viewing also consumes battery and data while connected. Do not assume consumption is identical to OEM Sentry.
 
-<details>
-<summary>Tablet display, recording and low-battery protection</summary>
+The **floating recording widget** appears only when both the vehicle and screen are on. Tap it to choose a mode or drag it to reposition it. Hold for one second to hide it until you reopen Extend. Hiding it preserves your recording mode.
 
-![Cameras — tablet warning and shared charge limits](docs/screenshots/en/cameras-tablet.png)
+Use **Check operation** with the vehicle on to check system access, camera frames and the detector. The app saves a three-second video and deletes it. This check does not wake the screen or display a warning. If the firmware lacks a compatible Motion detector, motion alerts and event recording are unavailable. You can still use remote viewing and manage the archive.
+
+<details>
+<summary>Recording, floating widget, tablet warnings and battery limits</summary>
 
 ![Cameras — recording, storage and archive](docs/screenshots/en/cameras-recording.png)
+
+![Recording mode menu on the floating widget](docs/screenshots/en/recording-widget.png)
+
+![Cameras — tablet warning and shared charge limits](docs/screenshots/en/cameras-tablet.png)
 
 | Shared charge limit | Range | Default |
 | --- | --- | --- |
 | SOC | 10–90% in 1% steps | 20% |
-| 12V battery | 12.0–13.0V in 0.1V steps | 12.4V |
+| 12 V battery or 12 V supply | 12.0–13.0 V in 0.1 V steps | 12.4 V |
 
 You can disable the SOC and voltage limits independently. For voltage, select the 12 V battery (default), the 12 V supply or no voltage monitoring. Each source has its own threshold.
 
@@ -261,6 +308,21 @@ A missing reading cannot clear a confirmed stop. If that limit has never trigger
 
 </details>
 
+<details>
+<summary>Recordings and playback on the tablet</summary>
+
+Open the archive under **Video recording** and select a date and storage location. Each thumbnail shows the duration and any yellow or red event counts. Tap to play a clip or hold to select multiple clips for deletion.
+
+![Motion calendar, filters and recordings](docs/screenshots/en/motion-archive.png)
+
+Choose the composition or an individual camera in the player. Older clips without a saved camera order support composition only. Red markers appear above yellow markers where they overlap.
+
+![Camera selection, event markers and playback speed](docs/screenshots/en/motion-player.png)
+
+Motion storage limits and automatic cleanup of the native recorder are separate settings. For the native recorder, Extend removes the oldest completed regular clips listed in its index. It leaves protected clips, emergency recordings, Sentry videos and unindexed files in place.
+
+</details>
+
 ## Remote camera viewing: setup and everyday use
 
 ### What you need
@@ -269,19 +331,29 @@ A missing reading cannot clear a confirmed stop. If that limit has never trigger
 
 - BYD Extend set up with authorized local ADB, working camera/helper access and the required permissions. A laptop does **not** have to remain connected.
 - Internet that remains available **after you leave the vehicle**: for example, the vehicle's own mobile connection or a Wi-Fi connection that stays in range. A hotspot on the phone you take away will not do.
-- Background operation allowed in DiLink. For unattended recovery, enable Extend's Auto-start and complete the background/ADB setup described above.
-- `Cameras → Viewing → Allow remote viewing` enabled, a configured provider, and charge above the shared limits.
+- Background operation allowed in DiLink. For unattended recovery, enable Extend's Boot runtime service and complete the background/ADB setup described above.
+- Turn on the switch in the **Cameras → Remote viewing** header. Configure a provider and check the battery and voltage limits.
 - Compatible camera firmware and a hardware H.264 encoder; there is no software-encoding fallback. A parked vehicle can be viewed only while its Android/network/helper path remains reachable. A link cannot wake a completely offline vehicle; recovery after deep sleep or reboot is not guaranteed on every firmware.
 
 **On your phone or computer:** internet and a current browser with video playback support. No Extend APK is needed there. Only **private Tailscale Serve** additionally requires a connected Tailscale client with permission to reach the vehicle.
 
 All three transports are embedded in Extend: do not install a second tunnel app on the car just for these instructions, open router ports, or set up a website/GitHub Pages. The viewing URL is an access address, not cloud storage. Traffic counts against the car's data allowance; provider availability and limits also apply.
 
+### Connectivity while parked
+
+Find cellular recovery under **Cameras → Remote viewing**. This setting applies to all viewing methods.
+
+- **Off** leaves connectivity to the vehicle. Choose this if the car already stays online while parked.
+- **APN2** wakes the tablet to restore connectivity. You can have the screen turn off automatically after recovery.
+- **APN3** on supported firmware routes IPv4 traffic without waking the tablet. It runs with the vehicle off when neither Wi-Fi nor APN2 is available. Extend returns to the regular Android connection when Wi-Fi or APN2 returns or you switch the vehicle on.
+
+The APN3 check confirms service availability. To check internet access, open the viewer after switching the vehicle off. Other apps that reroute traffic may interfere with APN3.
+
 ### Which method should I choose?
 
 | Method | Setup on the vehicle | Phone / computer | What you get |
 | --- | --- | --- | --- |
-| **VDO.Ninja** | Stream ID + viewer password; no provider account | Browser + password; no VPN | Easiest starting point. Live four-camera composition in the standard VDO player. **No** Extend page, individual-camera selector, archive or remote mode switches. |
+| **VDO.Ninja** | Stream ID and viewer password, no provider account | Browser and password, no VPN | Easiest setup. Live composition in the VDO player with automatic quality. No Extend page, individual camera selector, archive or mode controls. |
 | **Tailscale · Serve** | Tailscale account, approve the vehicle, MagicDNS + HTTPS | Tailscale connected to the same permitted private network, then browser | Extend's **Live / Recordings** page; access stays within your tailnet. |
 | **Tailscale · Funnel** | Same account, plus Funnel permission and viewer password | Browser + password; VPN not required | The same Extend page through a public HTTPS address. |
 | **zrok** | myzrok account token + connection name + viewer password | Browser + password; no VPN or zrok installation | The same Extend page through a public HTTPS address. |
@@ -295,7 +367,7 @@ The screenshots below are **Preview demonstrations**, not working vehicle links 
 
 **On the vehicle**
 
-1. Open `BYD integrations → Cameras → Viewing`; enable **Allow remote viewing** and select **VDO.Ninja**.
+1. Open **BYD integrations → Cameras → Remote viewing**, enable viewing and select **VDO.Ninja**. On the tablet, choose whether to include available interior cameras in the composition.
 2. Enter a **Stream ID**, or press **Generate ID**. You choose this ID in Extend; you do not need to copy an account/device ID from VDO. If reusing your own stream ID, paste only its value—not a complete VDO link. Your own ID may contain **1–64 Latin letters, digits or underscores**; no spaces/hyphens. It is case-sensitive.
 3. Enter a **Viewer password**: **1–49 Latin letters or digits**, case-sensitive; no spaces or punctuation. These are VDO's format limits, not a recommendation to use a short password. Use a long, unique password. [VDO password reference](https://docs.vdo.ninja/advanced-settings/setup-parameters/and-password).
 4. Press **Authorize**. For VDO this connects the saved stream configuration; there is no account sign-in page. Typing in a field alone does not authorize it.
@@ -323,7 +395,7 @@ The screenshots below are **Preview demonstrations**, not working vehicle links 
 
 **On the vehicle**
 
-1. Enable **Allow remote viewing**, select **Tailscale**, then **Private · Serve**.
+1. Enable **Remote viewing**, select **Tailscale**, then **Private · Serve**.
 2. Choose a neutral **Vehicle device name**, such as `byd-car`: **1–63 lowercase Latin letters, digits or hyphens**, no leading/trailing hyphen. This names the vehicle; it is not the ID/name of your phone or computer. **Do not copy an auth key, API key, IP address or device ID from Tailscale into this field.** Both Serve and Funnel use the browser approval in the next step, not a pasted token.
 3. Press **Authorize**. Complete sign-in and device approval on the Tailscale page opened in the browser. If your tailnet requires administrator approval, complete that too.
 4. Return to Extend and wait for the ready status and HTTPS link. **Browser approval alone is not confirmation that the tunnel is ready.**
@@ -362,7 +434,7 @@ Keep Tailscale connected on the phone/computer, open the copied link or scan the
 
 **On the vehicle**
 
-1. Enable **Allow remote viewing**, select **Zrok** and enter that **Account token**. Treat it as a secret: never send it to viewers or include it in screenshots.
+1. Enable **Remote viewing**, select **Zrok** and enter that **Account token**. Treat it as a secret: never send it to viewers or include it in screenshots.
 2. Choose a **Connection name**, for example `byd-car`: **1–63 lowercase Latin letters, digits or hyphens**, no hyphen at either end. This is your label for the connection, not another ID to copy from zrok.
 3. Set a separate, strong **Viewer password**. This is what you enter when opening the page; it is not your myzrok password or account token.
 4. Press **Authorize**. Extend registers the vehicle and prepares the viewing link. There is no second browser sign-in or separate “Start viewing” step.
@@ -380,9 +452,10 @@ Open the link in a phone/computer browser and enter the viewer password. No zrok
 
 The page uses the language and theme selected in Extend.
 
-- **Live:** choose Composition, Front, Rear, Left or Right. The output changes without deliberately closing and reopening the camera source. Live video has no audio and does not itself create recordings.
+- **Live** shows the full composition, exterior or interior cameras, or an individual available view. Switching changes the picture in the current stream. Watching live video is silent and does not start recording.
+- **Viewing quality** defaults to **Auto**. Extend starts at low quality and adapts to the connection. Try **Low** if the picture stalls. **Medium** and **High** need a steadier connection. **Initial view** chooses what you see on the next connection.
 - **Recordings:** select a date in the calendar and a recording. Use the event timeline, seek, playback speed and fullscreen controls. Red event markers take priority where they overlap yellow ones. Recorded audio plays when present. Only Extend recordings are included—not OEM Sentry. Older videos without saved camera order support Composition only. Opening the archive does not start live cameras.
-- **Car modes** appear on the right on a computer and in an expandable panel on a phone. You can change the tablet warning, recording mode and sensitivity, cabin mirroring, video quality and initial view. The vehicle saves these settings. The initial view applies on the next connection. Power, lock, recording permissions and charge limits still apply. Grant any missing recording permissions on the tablet.
+- **Car modes** appear on the right on a computer and in an expandable panel on a phone. You can change the tablet warning, recording mode and sensitivity, cabin mirroring, video quality and initial view. The vehicle saves these settings. Power, lock, recording permissions and charge limits still apply. Grant any missing recording permissions on the tablet.
 - **Disconnect:** press **End session** or close the tab. Viewing-owned resources are released; recording or other camera consumers remain active if independently enabled.
 
 The examples below show the shared **Tailscale (Serve/Funnel) and zrok** page on a computer and a phone. They use the current web interface in the dark theme, with **illustrated camera frames and demonstration recordings**, not footage from a vehicle. The provider label shown is Tailscale; zrok has the same controls. VDO uses its own player instead.
@@ -390,7 +463,7 @@ The examples below show the shared **Tailscale (Serve/Funnel) and zrok** page on
 <details>
 <summary>PC / laptop examples — Live and Recordings</summary>
 
-**Live:** camera selection, fullscreen and the vehicle-mode switches on the right.
+**Live** with camera selection and the car modes panel on the right.
 
 ![Desktop camera page: live composition with camera selection and vehicle-mode switches; demonstration data](docs/screenshots/en/viewer-desktop-live.png)
 
@@ -403,9 +476,11 @@ The examples below show the shared **Tailscale (Serve/Funnel) and zrok** page on
 <details>
 <summary>Phone examples — Live and Recordings</summary>
 
-The vehicle-mode panel starts collapsed. The archive scrolls vertically.
+On a phone, expand the car modes panel to change the settings saved on the tablet.
 
 ![Phone live camera page with collapsed vehicle-mode panel; demonstration data](docs/screenshots/en/viewer-phone-live.png)
+
+![Car modes expanded on a phone](docs/screenshots/en/viewer-phone-modes.png)
 
 ![Phone recording archive with calendar and video thumbnails; demonstration data](docs/screenshots/en/viewer-phone-archive.png)
 
@@ -417,7 +492,7 @@ One saved access/account is kept **per provider**, not per phone/browser. Choosi
 
 **Revoke access** affects the selected provider, not all providers. Use it to remove that account/access—not as the normal way to disconnect. To replace a saved account or locked name, revoke the old access first. For a temporary connection error, use **Retry connection** after correcting the cause.
 
-Public routes (VDO, Funnel and zrok) require a viewer password. Use a long, unique password even if a shorter one passes format validation. The link/QR does not contain the password; share it separately and only with trusted people. A permitted Tailscale/zrok viewer can also view the Extend archive and change the two vehicle-mode switches.
+VDO, Funnel and zrok require a viewer password. Use a long, unique password. The link and QR code omit the password. Share it separately and only with people you trust. Tailscale and zrok viewers can also open the Extend archive and change settings in the car modes panel.
 
 Secrets are encrypted using Android Keystore and excluded from settings export/Android backup. Restoring exported settings does not replace provider authorization. External providers still handle connection traffic; public-link protection is not a promise that a sleeping, offline or low-battery vehicle can always be reached.
 
@@ -450,9 +525,23 @@ These references informed individual optimizations and the Serve approach, not t
 
 Enable these separately under `BYD integrations`.
 
+### Calls
+
+Configure **Hold SOS** and **Hold Help** separately. Connect a phone over Bluetooth, then choose a contact or enter a number. Short numbers and international numbers starting with `+` are supported.
+
+**An enabled assignment replaces the native long-press action for that button.** Leave the corresponding switch off to keep the vehicle’s original call action.
+
+<details>
+<summary>Call contact settings</summary>
+
+![Separate SOS and Help settings with an example number](docs/screenshots/en/calls.png)
+
+</details>
+
 ### Music, lighting, and weather
 
-- **Music and lighting:** send available player metadata to the BYD interface and enable audio-reactive visualization/lighting on supported firmware.
+- **Music and lighting.** Ambient lighting and metadata, track artwork and the player icon have three independent switches. Artwork and the player icon are on by default. What appears depends on the player and firmware.
+- **Exclude from visualization.** Select apps and press **Save**. Visualization pauses when Extend detects playback through media sessions and every identified player is on the exclusion list. It stays active if no source is identified or another player outside the list is playing.
 - **Steering-wheel player control:** the optional focus setting targets an eligible opened player. It does not automatically start playback and cannot make every third-party player compatible.
 - **Engine visualization:** a separate, default-off option controls visualization of engine-only interior audio, not its playback. If other audio is mixed with it, the visualizer cannot isolate the engine from the combined signal.
 - **Weather:** update the stock BYD weather card using location and Open-Meteo data. This needs location permission and internet access. The city name depends on the system geocoder; when unavailable, a localized “Current location” label is used.
@@ -465,6 +554,8 @@ The new direct method for sending track artwork to the instrument cluster is ada
 #### Music and lighting
 
 ![Music and lighting settings](docs/screenshots/en/music.png)
+
+![Selecting apps to exclude from visualization](docs/screenshots/en/music-exclusions.png)
 
 #### Weather
 
@@ -485,9 +576,9 @@ These optional features use the vehicle's supported audio routes. Start at low v
 
 Ferrari V8 and the Arimo composition font are included in the app. Other engine and font packs download using the arrow beside their names; the progress ring becomes a Stop button while downloading. Packs remain available offline after installation. On update, the app downloads your selected engine and the fonts used in saved compositions over Wi-Fi or mobile data. Your choices stay unchanged: a missing engine waits for its pack, and a missing font temporarily uses Arimo. A cancelled download resumes only when you request it again.
 
-Engine simulation starts automatically from the confirmed vehicle **OK / ready-to-drive** state, not merely ACC. It uses pedal input for stationary revving and available motor/speed signals in motion, with smoothed response. Engine sounds are simulated, not measurements of a combustion engine.
+**Sound in P** is on by default. Automatic playback starts when the vehicle confirms **OK**. Turn the option off to start the sound when leaving P and stop it when returning to P. A button press takes priority and can start the sound in P. **Toggle engine sound only with the button** remembers the chosen state across power cycles. Simulated revs follow the pedal at a standstill and available motor and speed signals while moving.
 
-`Test` temporarily overrides live engine playback; `Stop test` returns to the current live state. You do not need to press Test for automatic operation. A learned **Start/stop engine** button can toggle live sound for the current power session, including before OK. If sound is already running, entering OK does not repeat the start sound. The manual state resets when the vehicle powers off.
+`Test` temporarily overrides live engine playback; `Stop test` returns to the current live state. You do not need to press Test for automatic operation. A learned **Start/stop engine** button can toggle live sound for the current power session, including before OK. If sound is already running, entering OK does not repeat the start sound. In automatic mode, the manual override resets when the vehicle powers off.
 
 High microphone volume can cause acoustic feedback; suppression does not guarantee its removal. AVAS features do not replace the stock pedestrian-warning system, and audible behaviour after vehicle sleep can vary by firmware.
 
@@ -495,15 +586,15 @@ High microphone volume can cause acoustic feedback; suppression does not guarant
 
 ## Presets and diagnostics
 
-In `Settings -> Logs`:
+Open **Settings → Logs**.
 
-- **Export/load camera presets:** save or load a JSON file containing camera visual settings, including placement, calibration, display selection, and borders. A camera preset is not a full backup: it excludes steering/speed/distance rules, learned buttons, and audio files.
+- **Camera presets.** Export or load a JSON file with camera placement, calibration, display and border settings. It also stores recording widget settings, cellular recovery preferences and whether warnings depend on recording. Viewer credentials, learned buttons and sound files are excluded.
 - **Import settings:** migrate from the older BYD Turn Signal app; this is separate from loading a camera preset.
-- **Share / Save as:** prepare a diagnostic ZIP and share it or choose a destination. Progress shows the current stage and, when known, processed/remaining volume and percentage. Cancel leaves source logs intact.
-- **Compatibility package:** collect system details and available OEM Sentry APKs/libraries for investigating model or firmware compatibility. Send the complete package privately; use a description and reviewed, redacted diagnostics in public issues.
-- **Record logcat:** continuously record system logs. This is **off by default**; turn it on before reproducing an intermittent issue and off afterward.
+- **Share** opens the delivery options for a diagnostic ZIP. **Save as…** goes straight to choosing a folder or USB drive. Cancelling the export preserves the original logs.
+- **Export configuration** collects system information and available APKs and libraries from the vehicle’s native Sentry system. This package helps investigate firmware compatibility. Share it privately.
+- **Record logcat** saves system logs continuously. It is off by default. For more detail in Extend’s own logs, enable **Save extended logs** only while reproducing the issue.
 
-Continuous logcat can grow very large and is not automatically rotated away. Turning recording off retains history. Clear logs after sending the required evidence, and keep enough free storage for both source files and the ZIP. Without continuous recording, export still captures the system-log buffer available at that moment; it cannot recover overwritten history from before a reboot.
+Continuous Logcat can grow to several gigabytes. Stopping the recorder keeps the history. Leave enough space for both the source logs and the ZIP. Clear the logs only after sharing the evidence you need. If continuous recording was off, the system log export covers only the buffer still available at export time.
 
 **Review files before sharing.** System logs and compatibility packages may contain identifiers, locations, and information from other apps. Share only what is needed and do not publish credentials. Weather requests send coordinates to the weather provider; update checks contact GitHub.
 
@@ -518,13 +609,13 @@ Continuous logcat can grow very large and is not automatically rotated away. Tur
 
 ## Background operation and updates
 
-`Auto-start` controls automatic startup and recovery, not whether manually opened features may run. Keep DiLink's background-app restriction disabled for BYD Extend. Use `Shutdown` in Settings to stop the app and its runtime until you open it again.
+`Boot runtime service` controls automatic startup and recovery, not whether manually opened features may run. Keep DiLink's background-app restriction disabled for BYD Extend. Use `Shutdown` in Settings to stop the app and its runtime until you open it again.
 
-Optional ADB recovery attempts to restore previously authorized access. It needs previously granted `WRITE_SECURE_SETTINGS`; the Wi-Fi debugging path also needs a Wi-Fi connection and any system consent required by the firmware. A saved authorization key does not mean that ADB is currently listening.
+Automatic ADB recovery requires a previously authorized key and the `WRITE_SECURE_SETTINGS` permission. Extend first tries to restore access through the vehicle’s own service. If that fails, it waits for a Wi-Fi connection to use wireless debugging. The firmware may ask for confirmation.
 
 The app uses notification-listener access for runtime recovery without reading notification contents. Background operation, camera services, and continuous logs can consume power and storage while the vehicle is parked. No Android process survives a kernel reboot; recovery depends on the system and available permissions.
 
-Check updates manually in Settings or enable automatic checks. The update dialog includes release notes and download progress, with cancellation while downloading. An optional update-hint widget requires display-over-other-apps permission. Updating normally preserves settings; do not clear app data when installing an update.
+Check for updates manually in Settings or enable automatic checks. The update hint widget requires permission to display over other apps. Once you start a download, closing the dialog leaves it running in the background. When it finishes, Extend opens the system installer if Android permits, waiting for any ADB authorization prompt to finish. You confirm installation. **Shutdown** stops the download and cancels any pending installer launch.
 
 <details>
 <summary>Permissions, runtime, and ADB recovery</summary>
@@ -566,7 +657,7 @@ Configure the update hint's appearance, then see how the floating notification o
 <details>
 <summary>Learning a steering-wheel button</summary>
 
-Open the button-learning dialog for the desired action, then press the steering-wheel button you want to assign. The same dialog is shared by the camera and audio controls; one example illustrates it.
+Press **Select button…** for the action you want to assign, then press the steering wheel button. For better gesture recognition, use [button training](#steering-wheel-buttons).
 
 ![Steering-wheel button-learning dialog](docs/screenshots/en/button-learning-dialog.png)
 
@@ -582,9 +673,11 @@ Choose an imported sound for an event and audition it before assigning it. The l
 </details>
 
 <details>
-<summary>Diagnostic archive progress</summary>
+<summary>Sharing logs and export progress</summary>
 
-When sharing or saving logs, the progress dialog shows the total, processed, and remaining data volume and the percentage when available. One example covers both export actions; Preview uses simulated progress.
+The 12 and 42 MB choices simulate ZIP sizes in Preview. The app measures the actual archive automatically. The progress dialog shows the current stage, data volume and percentage when available.
+
+![Diagnostic log sharing options in Preview](docs/screenshots/en/log-share.png)
 
 ![Diagnostic archive preparation progress](docs/screenshots/en/log-export-progress-dialog.png)
 
@@ -603,6 +696,8 @@ Choose a camera-border colour visually or enter its hexadecimal value. One examp
 
 <details>
 <summary>Signals, AVM, and direct camera access</summary>
+
+The list of AVM modes in Preview is illustrative. Panorama support and camera channel assignments depend on the firmware.
 
 ### Signals
 
@@ -632,8 +727,8 @@ Choose a camera-border colour visually or enter its hexadecimal value. One examp
 
 ### Report a problem
 
-1. If possible, enable `Settings -> Logs -> Record logcat` **before** reproducing the problem, then stop recording afterward.
-2. Use `Share` or `Save as` for diagnostic logs. For a new vehicle or firmware, prepare a compatibility package and arrange private transfer of the full package; it can contain OEM APKs/libraries and personal data.
+1. If possible, enable **Settings → Logs → Record logcat** before reproducing the issue. Check the recording status, reproduce the problem, then stop recording.
+2. Use **Share** to send logs with a comment describing what happened and when, or save the ZIP. For a new model or firmware, use **Export configuration** and transfer the package privately. It can include OEM APKs, libraries and personal data.
 3. Open a [GitHub issue](https://github.com/sunlixWhyNotAvailable/byd-turnsignal-cameraview/issues). Include the app version, vehicle/model year, firmware version, approximate local time, reproduction steps, and expected versus actual behaviour.
 
 For camera issues, include the output display and relevant preset/settings. For audio issues, state whether the route was interior or exterior and whether it was the first playback after vehicle sleep. Avoid clearing logs before collecting the evidence.
