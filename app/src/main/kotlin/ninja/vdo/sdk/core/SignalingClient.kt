@@ -75,7 +75,7 @@ class SignalingClient(
         val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 synchronized(lock) {
-                    if (gen != generation.get()) { webSocket.close(1000, null); return }
+                    if (gen != generation.get()) { webSocket.cancel(); return }
                     socket = webSocket
                     connected = true
                     everConnected = true
@@ -112,18 +112,27 @@ class SignalingClient(
                 webSocket.close(code, reason)
             }
         }
-        val openingSocket = http.newWebSocket(Request.Builder().url(url).build(), listener)
-        synchronized(lock) {
-            if (gen == generation.get()) socket = openingSocket else openingSocket.cancel()
+        val openingSocket = synchronized(lock) {
+            if (intentional || gen != generation.get()) {
+                if (pendingOpen === latch) pendingOpen = null
+                return java.io.IOException("connection cancelled before socket creation")
+            }
+            try {
+                http.newWebSocket(Request.Builder().url(url).build(), listener).also { socket = it }
+            } catch (error: Exception) {
+                if (pendingOpen === latch) pendingOpen = null
+                return error
+            }
         }
         fun cancelOpening() {
             synchronized(lock) {
-                if (generation.compareAndSet(gen, gen + 1)) {
+                val current = generation.compareAndSet(gen, gen + 1)
+                openingSocket.cancel()
+                if (current) {
                     socket = null
                     connected = false
                 }
             }
-            openingSocket.cancel()
         }
         val opened = try {
             latch.await(timeoutMs, TimeUnit.MILLISECONDS)
@@ -203,22 +212,22 @@ class SignalingClient(
     /** Closes the socket without reconnecting. */
     fun close() {
         intentional = true
-        val ws: WebSocket?
         val wasConnected: Boolean
         val opening: CountDownLatch?
         synchronized(lock) {
             reconnectTask?.cancel(false)
             reconnectTask = null
             generation.incrementAndGet()
-            ws = socket
             wasConnected = connected
-            socket = null
-            connected = false
             opening = pendingOpen
-            pendingOpen = null
+            try {
+                if (wasConnected && !com.byd.extend.Apn3Network.closingTransport()) socket?.close(1000, "bye")
+                else socket?.cancel()
+                socket = null
+                connected = false
+                pendingOpen = null
+            } finally { opening?.countDown() }
         }
-        try { if (wasConnected) ws?.close(1000, "bye") else ws?.cancel() } catch (_: Exception) {}
-        opening?.countDown()
         if (wasConnected) onClose?.invoke(true)
     }
 

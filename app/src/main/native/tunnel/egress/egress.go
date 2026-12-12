@@ -3,6 +3,7 @@ package egress
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync"
 	"syscall"
@@ -40,9 +41,11 @@ func Prepare(address string) error {
 			return err
 		}
 		mu.Lock()
-		if epoch == generation {
-			prepared[address] = generation
+		if epoch != generation {
+			mu.Unlock()
+			return errors.New("network changed during destination preparation")
 		}
+		prepared[address] = generation
 		mu.Unlock()
 	}
 	return nil

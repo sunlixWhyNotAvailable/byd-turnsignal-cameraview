@@ -236,9 +236,15 @@ public final class CameraViewingShellMain implements AutoCloseable {
                         if (result == null || result.toString().length()
                                 > CameraViewingShellProtocol.MAX_REPLY_BYTES)
                             throw new IllegalStateException("invalid camera viewing reply");
+                        if ("shutdown".equals(operation)) {
+                            // A pending reply is only an acknowledgement. A completed reply also
+                            // confirms that the worker has handed back its APN3 claims.
+                            try {
+                                if (!result.has("pendingRequestId")) CameraViewingShellMain.this.close();
+                            } finally { scheduleStop(); }
+                        }
                         reply.writeNoException();
                         reply.writeString(result.toString());
-                        if ("shutdown".equals(operation)) scheduleStop();
                         return true;
                     }
                     case CameraViewingShellProtocol.TX_SNAPSHOT: {

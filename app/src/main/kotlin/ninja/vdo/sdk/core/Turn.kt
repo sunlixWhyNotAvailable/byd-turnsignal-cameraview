@@ -45,8 +45,11 @@ object Turn {
             .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
             .build()
+        var registration: AutoCloseable? = null
         return try {
-            http.newCall(Request.Builder().url("$url?ts=${System.currentTimeMillis()}").build()).execute().use { res ->
+            val call = http.newCall(Request.Builder().url("$url?ts=${System.currentTimeMillis()}").build())
+            registration = com.byd.extend.Apn3Network.trackTurn(call)
+            call.execute().use { res ->
                 if (!res.isSuccessful) return FALLBACK
                 val servers = JSONObject(res.body?.string() ?: return FALLBACK).optJSONArray("servers") ?: return FALLBACK
                 val out = ArrayList<TurnServer>()
@@ -62,8 +65,12 @@ object Turn {
                 }
                 if (out.isEmpty()) FALLBACK else out
             }
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            com.byd.extend.remote.CameraViewingDiagnostics.failure("turn_fetch", "vdo", error, url)
             FALLBACK
+        } finally {
+            registration?.close()
+            if (client == null) http.connectionPool.evictAll()
         }
     }
 

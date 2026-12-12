@@ -1,6 +1,9 @@
 package com.byd.extend;
 
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.net.*;
 import android.os.*;
 import android.os.Process;
@@ -27,8 +30,181 @@ public final class Apn3Network implements AutoCloseable {
     private final File root, cache, receipt;
     private final BiConsumer<String, Boolean> listener;
     private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
-    // Cleanup receipts are not evidence that the kernel accepted a route.
-    private final Map<String, String> routes = new LinkedHashMap<>();
+    private static final Path SHARED = Paths.get("/data/local/tmp/byd_apn3_routes");
+    private FileObserver observer;
+    private boolean wakeRegistered;
+    private final java.util.concurrent.atomic.AtomicBoolean verifyPaths = new java.util.concurrent.atomic.AtomicBoolean();
+    private final BroadcastReceiver wake = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent signal) {
+            if (mode == 2) {
+                verifyPaths.set(true);
+                schedule();
+            }
+        }
+    };
+    private Apn3Store store;
+    private Apn3Routes routes;
+    private Apn3Link link;
+    private volatile Set<String> pinned = Collections.emptySet();
+    private volatile boolean switching, retainUntilExit;
+    private final Set<DatagramSocket> dnsSockets = new HashSet<>();
+    private final Set<okhttp3.Call> turnCalls = new HashSet<>();
+    public Set<String> pinnedDestinations() { return Collections.unmodifiableSet(pinned); }
+    public void retryAfterUnpin() { schedule(); }
+
+    public static boolean closingTransport() {
+        Apn3Network n = current;
+        return n != null && (n.active || n.switching || n.closed);
+    }
+
+    public static AutoCloseable trackTurn(okhttp3.Call call) {
+        Apn3Network n = current;
+        if (n == null) return () -> {};
+        synchronized (n.routeLock) {
+            if (n.switching || n.closed) call.cancel();
+            else n.turnCalls.add(call);
+        }
+        return () -> { synchronized (n.routeLock) { n.turnCalls.remove(call); } };
+    }
+
+    private void cancelLookups() {
+        List<okhttp3.Call> pending;
+        synchronized (routeLock) {
+            for (DatagramSocket socket : dnsSockets) socket.close();
+            dnsSockets.clear();
+            pending = new ArrayList<>(turnCalls);
+            turnCalls.clear();
+        }
+        for (okhttp3.Call call : pending) call.cancel();
+    }
+    private final Apn3Routes.Kernel kernel = new Apn3Routes.Kernel() {
+        public String table(int id) throws Exception {
+            return command("ip", "-4", "route", "show", "table", Integer.toString(id));
+        }
+        public String selected(String host, String from, int uid) throws Exception {
+            return from.isEmpty() ? commandOptional("ip", "-4", "route", "get", host, "uid", Integer.toString(uid))
+                    : commandOptional("ip", "-4", "route", "get", host, "from", from, "uid", Integer.toString(uid));
+        }
+        public boolean legacyConflict(String host) throws Exception {
+            // This helper acquires the old exclusive process lock before migration. A peer
+            // seeing a private receipt must defer the individual destinations still listed.
+            if (Files.notExists(receipt.toPath(), LinkOption.NOFOLLOW_LINKS)) return false;
+            trusted(receipt.toPath(), false);
+            return Apn3Legacy.pending(load(receipt), boot).containsKey(host);
+        }
+        public boolean matches(Apn3Link expected) throws Exception {
+            NetworkInterface device = NetworkInterface.getByName(expected.iface);
+            return device != null && device.getIndex() == expected.index && addresses(device).contains(expected.source);
+        }
+        public void write(boolean add, String host, Apn3Link target) throws Exception {
+            if (add && (switching || !stillAllowed(target)
+                    || target.table != Apn3Link.policy(command("ip", "-4", "rule", "show"))))
+                throw new IOException("APN3 egress changed before add: " + target);
+            String method = add ? "addPolicyRoute" : "removePolicyRoute";
+            try {
+                Class.forName("android.os.INetworkManagementService").getMethod(method, String.class,
+                        String.class, String.class, int.class).invoke(service(), host + "/32", "0.0.0.0",
+                        target.iface, target.table);
+            } catch (InvocationTargetException error) {
+                throw new IOException(method + " rejected destination=" + host + " " + target, error.getCause());
+            }
+        }
+        public boolean dead(int pid, long start) throws Exception {
+            if (pid == Process.myPid()) return start != processStart;
+            try { return processStart(pid) != start; }
+            catch (NoSuchFileException | FileNotFoundException absent) {
+                try { Os.kill(pid, 0); }
+                catch (android.system.ErrnoException error) {
+                    if (error.errno == android.system.OsConstants.ESRCH) return true;
+                    absent.addSuppressed(error);
+                }
+                failure("peer_liveness_unknown", absent);
+                return false;
+            } catch (IOException denied) {
+                failure("peer_liveness_unknown", denied);
+                return false;
+            }
+        }
+        public boolean missing(Throwable error) throws Exception { return missingRoute(error); }
+        public void event(String name, String detail) { Apn3Network.event(name, detail); }
+        public void failure(String name, Throwable error) { Apn3Network.this.failure(name, error); }
+    };
+    private long processStart;
+    private static long processStart(int pid) throws IOException {
+        String stat = read(new File("/proc/" + pid + "/stat"));
+        int end = stat.lastIndexOf(')');
+        if (end < 0) throw new IOException("Malformed process stat pid=" + pid);
+        String[] fields = stat.substring(end + 1).trim().split("\\s+");
+        if (fields.length <= 19) throw new IOException("Incomplete process stat pid=" + pid);
+        return Long.parseLong(fields[19]); // field 22, after pid and (comm)
+    }
+
+    private static void trusted(Path path, boolean directory) throws Exception {
+        android.system.StructStat stat = Os.lstat(path.toString());
+        if (stat.st_uid != 2000 || (directory ? !android.system.OsConstants.S_ISDIR(stat.st_mode)
+                : !android.system.OsConstants.S_ISREG(stat.st_mode) || stat.st_nlink != 1))
+            throw new IOException("Untrusted APN3 path " + path);
+    }
+    private static void secure(Path path, boolean directory) throws Exception {
+        trusted(path, directory);
+        int expected = directory ? 0700 : 0600;
+        if ((Os.lstat(path.toString()).st_mode & 0777) != expected) Os.chmod(path.toString(), expected);
+    }
+    private Apn3Routes newSession() {
+        return new Apn3Routes(store, kernel, new Apn3Routes.Owner("com.byd.extend", "viewing",
+                Process.myPid(), processStart, Process.myUid()));
+    }
+
+    @SuppressWarnings("deprecation")
+    private void initializeRegistry() throws Exception {
+        if (store == null) {
+            processStart = processStart(Process.myPid());
+            store = new Apn3Store(SHARED, boot, Apn3Network::secure);
+        }
+        if (observer == null) {
+            observer = new FileObserver(SHARED.toString(), FileObserver.MOVED_TO | FileObserver.DELETE | FileObserver.CLOSE_WRITE) {
+                @Override public void onEvent(int event, String path) {
+                    if (!Apn3Store.FILE.equals(path)) return;
+                    synchronized (Apn3Network.this) {
+                        if (closed) return;
+                        worker.execute(() -> {
+                            try { if (!closed && store.changed()) schedule(); }
+                            catch (Exception failure) { failure("registry_watch", failure); schedule(); }
+                        });
+                    }
+                }
+            };
+            observer.startWatching();
+        }
+        Apn3Routes recovery = newSession();
+        if (!Files.notExists(receipt.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            // CameraViewingShellMain already holds the v1.14.1 process lock for its entire lifetime.
+            trusted(receipt.toPath(), false);
+            Map<String, String> pending = Apn3Legacy.pending(load(receipt), boot);
+            if (!pending.isEmpty()) {
+                String path = "/data/local/tmp/bydextend_viewing-events.jsonl";
+                Map<String, String> acks;
+                try {
+                    acks = Apn3Legacy.confirmed(pending, boot,
+                            Arrays.asList(Paths.get(path + ".1"), Paths.get(path)), Apn3Network::trusted);
+                } catch (Exception error) {
+                    failure("legacy_journal", error);
+                    acks = Collections.emptyMap();
+                }
+                Map<String, Apn3Link> evidence = new LinkedHashMap<>();
+                for (Map.Entry<String, String> e : acks.entrySet()) {
+                    String name = pending.get(e.getKey());
+                    NetworkInterface device = NetworkInterface.getByName(name);
+                    if (device != null && addresses(device).contains(e.getValue()))
+                        evidence.put(e.getKey(), new Apn3Link(name, e.getValue(), device.getIndex(), 10));
+                }
+                recovery.importConfirmed(evidence);
+                event("legacy_receipt", "entries=" + pending.size() + " matching_events=" + evidence.size());
+            }
+            Files.delete(receipt.toPath());
+        }
+        recovery.recover();
+    }
     // Route I/O must never hold the configuration/scheduling monitor.
     private final Object routeLock = new Object();
     // Only cached diagnostic state lives under this lock; never hold it across OEM/network I/O.
@@ -55,8 +231,8 @@ public final class Apn3Network implements AutoCloseable {
     private final ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {
         public void onAvailable(Network network) { schedule(); }
         public void onLost(Network network) {
-            setActive(false, "network_lost network=" + network);
-            startAllowed = mode != 2; schedule();
+            verifyPaths.set(true);
+            schedule();
         }
         public void onLinkPropertiesChanged(Network network, LinkProperties props) { schedule(); }
         public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) { schedule(); }
@@ -78,10 +254,20 @@ public final class Apn3Network implements AutoCloseable {
             throw new SecurityException("Untrusted APN3 state directory");
         Os.chmod(root.getPath(), 0700);
         boot = read(new File("/proc/sys/kernel/random/boot_id"));
-        recover();
+        initializeRegistry();
         connectivity().registerNetworkCallback(new NetworkRequest.Builder().removeCapability(
                 NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(), callback);
         networkRegistered = true;
+        IntentFilter signals = new IntentFilter(Intent.ACTION_SCREEN_ON);
+        signals.addAction("android.intent.action.QUICKBOOT_POWERON");
+        signals.addAction(Intent.ACTION_BOOT_COMPLETED);
+        try {
+            Handler main = new Handler(Looper.getMainLooper());
+            if (Build.VERSION.SDK_INT >= 33)
+                context.registerReceiver(wake, signals, null, main, Context.RECEIVER_NOT_EXPORTED);
+            else context.registerReceiver(wake, signals, null, main);
+            wakeRegistered = true;
+        } catch (RuntimeException error) { failure("wake_registration", error); }
         setupComplete = true;
     }
 
@@ -118,7 +304,7 @@ public final class Apn3Network implements AutoCloseable {
         event("viewing_enabled", "enabled=" + value + " " + diagnosticSnapshot());
     }
     public boolean ready() { return active; }
-    public boolean canStart() { return startAllowed && !closed; }
+    public boolean canStart() { return startAllowed && !closed && !switching; }
     public static boolean usingApn3() { Apn3Network n = current; return n != null && n.active; }
 
     private String diagnosticState() {
@@ -139,6 +325,7 @@ public final class Apn3Network implements AutoCloseable {
         String transition = null;
         synchronized (diagnosticLock) {
             boolean previous = active;
+            if (!value && previous) switching = true;
             active = value; activeReason = reason;
             if (previous != value) {
                 diagnosticRevision++;
@@ -177,71 +364,143 @@ public final class Apn3Network implements AutoCloseable {
 
     private void reconcile() {
         final long revision;
-        synchronized (this) { revision = wakeRevision; }
-        boolean previous = announcedActive;
-        boolean drained = !previous;
+        synchronized (this) { if (closed) return; revision = wakeRevision; }
         boolean ordinary = mode != 2;
         String operation = "ordinary_network";
         try {
-            if (mode == 2) {
-                ordinary = ordinaryAvailable();
+            if (mode == 2) ordinary = ordinaryAvailable();
+            if (mode == 2 || receipt.exists() || Files.exists(SHARED.resolve(Apn3Store.FILE))) {
                 operation = "initialize";
                 initialize();
+            }
+            Apn3Link next = null;
+            boolean globalStop = false;
+            if (mode == 2) {
                 operation = "power_subscription";
                 observePower();
                 operation = "capability";
                 if (!checkCapability()) { gate(false, "capability_obsolete"); return; }
                 operation = "eligibility";
-                boolean allowed = eligible(true);
-                if (allowed && "found".equals(status)) {
-                    operation = "dns_route";
-                    ensure("1.1.1.1", true);
-                    setActive(true, "reconcile_ready");
-                    operation = "route_revalidation";
-                    revalidateRoutes();
-                } else setActive(false, allowed ? "capability_" + status : "eligibility_rejected");
-            } else {
-                setActive(false, "reconcile_mode_" + mode);
-                operation = "receipt_recovery";
-                if (!setupComplete && receipt.exists()) initialize();
-                operation = "power_unsubscribe";
-                if (powerSubscription != null) { powerSubscription.close(); powerSubscription = null; }
+                int power = MotionScreenControl.readPowerRaw();
+                observePowerValue(power, "get");
+                if (power != 0) offSince = -1;
+                else if (offSince < 0) offSince = SystemClock.elapsedRealtime();
+                globalStop = power > 0 || ordinary;
+                if (power != 0) gate(false, "power_not_off");
+                else if (ordinary) gate(false, "ordinary_network_present");
+                else if (!viewingEnabled) gate(false, "viewing_disabled");
+                else if ("found".equals(status)) {
+                    try { next = discover(0); }
+                    catch (Apn3Link.AddressUnavailable lost) {
+                        try { (routes != null ? routes : newSession()).drain(); }
+                        catch (Exception secondary) { lost.addSuppressed(secondary); }
+                        throw lost;
+                    }
+                    if (next != null) gate(true, "eligible");
+                    else globalStop = true;
+                } else gate(false, "capability_" + status);
+            } else if (powerSubscription != null) {
+                powerSubscription.close();
+                powerSubscription = null;
             }
-            if (previous != active || drainPending) {
+
+            operation = "route_revalidation";
+            boolean same = next != null && next.same(link);
+            boolean retire = routes != null && (!same || !active || drainPending
+                    || !routes.valid(verifyPaths.getAndSet(false)));
+            if (globalStop || routes != null && next != null && !same) {
+                operation = "drain_generation";
+                if (routes != null) routes.drain();
+                else if (store != null) newSession().drain();
+            }
+            if (retire || drainPending) {
+                operation = "retire";
+                retire("network_or_claim_changed");
+                // Re-read the power/network observations after stopping the old consumers.
+                if (next != null) { schedule(); return; }
+            }
+            if (next != null && routes == null && stillAllowed(next)) {
+                operation = "begin_generation";
                 startAllowed = false;
-                drained = false; drainPending = true;
+                synchronized (routeLock) {
+                    routes = newSession();
+                    routes.begin(next);
+                    link = next;
+                    synchronized (diagnosticLock) { iface = next.iface; source = next.source; }
+                }
+                operation = "dns_route";
+                ensure("1.1.1.1", true);
+                if (!stillAllowed(next)) { schedule(); return; }
                 operation = "egress_notification";
-                listener.accept(status, true);
-                drained = true; drainPending = false;
-                event("egress_changed", "active=" + active + " iface=" + iface + " request=" + request);
+                stopConsumers();
+                if (!stillAllowed(next) || !routes.valid()) { schedule(); return; }
+                pinned = Collections.emptySet();
+                announcedActive = true;
+                setActive(true, "reconcile_ready");
+                switching = false;
+                event("egress_changed", "active=true " + link + " request=" + request);
+            } else if (routes == null && store != null) {
+                operation = "idle_recovery";
+                Apn3Routes idle = newSession();
+                idle.recover();
+                if (ordinary) refreshPinned(idle);
             }
-            operation = "cleanup";
-            if (!active) cleanup();
-            startAllowed = ordinary || active;
+            startAllowed = (ordinary || active) && !switching;
             lastFailure = null;
         } catch (Throwable error) {
-            setActive(false, "reconcile_error operation=" + operation);
             startAllowed = false;
-            failure("reconcile", error);
+            failure("reconcile_" + operation, error);
             try {
-                if (!drained) { drainPending = true; listener.accept(status, true); drained = true; drainPending = false; }
-                if (drained) cleanup();
-            } catch (Exception secondary) { error.addSuppressed(secondary); failure("cleanup_after_failure", error); }
-            startAllowed = ordinary && drained;
-            if (!setupComplete && mode == 2) status = "failed";
+                retire("reconcile_error operation=" + operation);
+                if (ordinary && store != null) refreshPinned(newSession());
+            } catch (Exception secondary) {
+                error.addSuppressed(secondary);
+                failure("cleanup_after_failure", error);
+            }
+            startAllowed = ordinary && !drainPending && !switching;
+            if (store != null && !setupComplete && mode == 2 && "pending".equals(status)) {
+                try { checkCapability(); }
+                catch (Exception check) { error.addSuppressed(check); failure("capability_after_failure", error); }
+            }
         } finally {
-            announcedActive = drained ? active : previous;
             synchronized (this) { if (closed || wakeRevision != revision) startAllowed = false; }
             boolean notificationFailed = false;
-            try { listener.accept(status, false); }
+            try { if (!closed) listener.accept(status, false); }
             catch (Throwable error) { notificationFailed = true; failure("notification", error); }
             synchronized (this) {
-                if (!closed && wakeRevision == revision && (mode == 2 || drainPending || notificationFailed)) {
+                if (!closed && wakeRevision == revision && (mode == 2 || routes != null || drainPending || notificationFailed)) {
                     long age = offSince < 0 ? Long.MAX_VALUE : SystemClock.elapsedRealtime() - offSince;
                     timer = worker.schedule(this::reconcile, age < 30_000 ? 5 : 30, TimeUnit.SECONDS);
                 }
             }
         }
+    }
+
+    private void stopConsumers() {
+        startAllowed = false;
+        switching = true;
+        drainPending = true;
+        cancelLookups();
+        if (!closed) listener.accept(status, true);
+        drainPending = false;
+    }
+
+    private void retire(String reason) throws Exception {
+        if (active || drainPending || routes != null) {
+            setActive(false, reason);
+            if (announcedActive || drainPending) stopConsumers();
+            announcedActive = false;
+            try { cleanup(); }
+            finally { switching = false; }
+            event("egress_changed", "active=false reason=" + reason);
+        }
+    }
+
+    private void refreshPinned(Apn3Routes idle) throws Exception {
+        Set<String> current = idle.pinned();
+        if (current.equals(pinned)) return;
+        pinned = current;
+        event("pinned", "unavailable_destinations=" + current);
     }
 
     private void observePower() {
@@ -335,30 +594,32 @@ public final class Apn3Network implements AutoCloseable {
         return ordinary(false, "none");
     }
 
-    private boolean eligible(boolean reconcileIdentity) throws Exception {
-        if (!viewingEnabled || mode != 2 || closed) return gate(false,
-                !viewingEnabled ? "viewing_disabled" : closed ? "closed" : "mode_not_apn3");
-        int power = MotionScreenControl.readPowerRaw();
-        observePowerValue(power, "get");
-        if (power != 0) { offSince = -1; return gate(false, "power_not_off"); }
-        if (offSince < 0) offSince = SystemClock.elapsedRealtime();
-        if (ordinaryAvailable()) return gate(false, "ordinary_network_present");
-        String next = property("net.lte.apn3.ifname");
-        if (!next.matches("rmnet_data[0-9]{1,3}")) return gate(false, "apn3_interface_invalid observed_iface=" + next);
-        NetworkInterface device = NetworkInterface.getByName(next);
-        if (device == null || !device.isUp()) return gate(false, "apn3_interface_down observed_iface=" + next);
-        String address = Collections.list(device.getInetAddresses()).stream().filter(a -> a instanceof Inet4Address)
-                .map(InetAddress::getHostAddress).findFirst().orElse("");
-        if (address.isEmpty()) return gate(false, "apn3_address_missing observed_iface=" + next);
-        if (!iface.equals(next) || !source.equals(address)) {
-            setActive(false, "apn3_identity_changed next_iface=" + next + " next_source=" + address);
-            if (!reconcileIdentity) { schedule(); throw new IOException("APN3 interface/source changed before send"); }
-            if (announcedActive) { startAllowed = false; listener.accept(status, true); }
-            cleanup();
-            synchronized (diagnosticLock) { iface = next; source = address; }
+    private static List<String> addresses(NetworkInterface device) {
+        List<String> result = new ArrayList<>();
+        for (InetAddress ip : Collections.list(device.getInetAddresses()))
+            if (ip instanceof Inet4Address) result.add(ip.getHostAddress());
+        return result;
+    }
+
+    private Apn3Link discover(int table) throws Exception {
+        String name = property("net.lte.apn3.ifname");
+        String rejection = Apn3Link.rejection(name, property("net.lte.apn3.state"),
+                property("net.lte.apn3.real_state"), property("persist.radio.net.lte.apn3.disable"));
+        if (rejection != null) { gate(false, rejection + " observed_iface=" + name); return null; }
+        NetworkInterface device = NetworkInterface.getByName(name);
+        if (device == null || !device.isUp()) {
+            gate(false, "apn3_interface_down observed_iface=" + name);
+            return null;
         }
-        boolean allowed = mode == 2 && !closed;
-        return gate(allowed, allowed ? "eligible" : "configuration_changed");
+        String address = Apn3Link.address(property("net.lte.apn3.ip"), addresses(device));
+        if (table == 0) table = Apn3Link.policy(command("ip", "-4", "rule", "show"));
+        return new Apn3Link(name, address, device.getIndex(), table);
+    }
+
+    private boolean stillAllowed(Apn3Link expected) throws Exception {
+        return expected != null && viewingEnabled && !closed && mode == 2
+                && MotionScreenControl.readPowerRaw() == 0 && !ordinaryAvailable()
+                && expected.same(discover(expected.table));
     }
     private static String property(String key) throws Exception {
         return (String) Class.forName("android.os.SystemProperties").getMethod("get", String.class).invoke(null, key);
@@ -370,52 +631,13 @@ public final class Apn3Network implements AutoCloseable {
     private void ensure(String host) throws Exception { ensure(host, false); }
 
     private void ensure(String host, boolean preparing) throws Exception {
+        if (!Apn3Link.ipv4(host)) throw new IOException("APN3 requires a unicast IPv4 destination: " + host);
         synchronized (routeLock) {
-            InetAddress address = InetAddress.getByName(host);
-            if (!(address instanceof Inet4Address) || address.isAnyLocalAddress() || address.isMulticastAddress())
-                throw new IOException("APN3 requires an IPv4 destination: " + host);
-            if (address.isLoopbackAddress()) return;
-            if ((!active && !preparing) || !eligible(false)) throw new IOException("APN3 egress no longer permitted");
-            String selected = commandOptional("ip", "-4", "route", "get", host, "from", source, "uid", "2000");
-            if (selected != null && iface.equals(Apn3Packets.routeDevice(selected))) return;
-            String rules = command("ip", "-4", "rule", "show");
-            if (!java.util.regex.Pattern.compile("(?m)^10:\\s+from all lookup 10\\s*$").matcher(rules).find())
-                throw new IOException("OEM table 10 policy selector unavailable");
-            String before = command("ip", "-4", "route", "show", "table", "10");
-            String ownership = Apn3Packets.routeOwnership(before, host, iface);
-            if (!"absent".equals(ownership)) {
-                if ("owned".equals(ownership) && routes.containsKey(host))
-                    throw new IOException("Owned APN3 route is not selected: " + host + " route=" + selected);
-                throw new IOException("Foreign APN3 prefix will not be replaced: " + host);
+            if ((!active && !preparing) || routes == null || !stillAllowed(link)) {
+                if (active) schedule();
+                throw new IOException("APN3 egress no longer permitted");
             }
-            routes.put(host, iface); persistRoutes();
-            if ((!active && !preparing) || !eligible(false)) throw new IOException("APN3 egress changed before route write");
-            invokeRoute("addPolicyRoute", host, iface);
-            if (!"owned".equals(Apn3Packets.routeOwnership(command("ip", "-4", "route", "show", "table", "10"), host, iface)))
-                throw new IOException("APN3 route creation not confirmed: " + host);
-            String after = command("ip", "-4", "route", "get", host, "from", source, "uid", "2000");
-            if (!iface.equals(Apn3Packets.routeDevice(after))) throw new IOException("APN3 egress mismatch: " + after);
-            event("route_added", "destination=" + host + " iface=" + iface + " uid=" + Process.myUid());
-        }
-    }
-
-    private void revalidateRoutes() throws Exception {
-        synchronized (routeLock) {
-            if (routes.isEmpty()) return;
-            String table = command("ip", "-4", "route", "show", "table", "10");
-            for (String host : new ArrayList<>(routes.keySet())) {
-                if (!"owned".equals(Apn3Packets.routeOwnership(table, host, routes.get(host)))) ensure(host);
-            }
-        }
-    }
-    private static void invokeRoute(String method, String host, String device) throws Exception {
-        invokeRoute(Class.forName("android.os.INetworkManagementService").getMethod(method, String.class,
-                String.class, String.class, int.class), service(), host, device);
-    }
-    private static void invokeRoute(Method method, Object manager, String host, String device) throws Exception {
-        try { method.invoke(manager, host + "/32", "0.0.0.0", device, 10); }
-        catch (InvocationTargetException error) {
-            throw new IOException(method.getName() + " rejected destination=" + host + " iface=" + device, error.getCause());
+            routes.claim(host);
         }
     }
     private static boolean missingRoute(Throwable error) throws ReflectiveOperationException {
@@ -430,84 +652,20 @@ public final class Apn3Network implements AutoCloseable {
     }
     private void cleanup() throws Exception {
         synchronized (routeLock) {
-            if (routes.isEmpty()) return;
-            long started = SystemClock.elapsedRealtime();
-            Map<String, String> pending = new LinkedHashMap<>(routes);
-            try {
-                String before = command("ip", "-4", "route", "show", "table", "10");
-                Method remove = null;
-                Object manager = null;
-                Map<String, Exception> failures = new LinkedHashMap<>();
-                for (Map.Entry<String, String> entry : pending.entrySet()) {
-                    String host = entry.getKey(), device = entry.getValue();
-                    try {
-                        if (!"owned".equals(Apn3Packets.routeOwnership(before, host, device))) continue;
-                        if (remove == null) {
-                            manager = service();
-                            remove = Class.forName("android.os.INetworkManagementService").getMethod("removePolicyRoute",
-                                    String.class, String.class, String.class, int.class);
-                        }
-                        invokeRoute(remove, manager, host, device);
-                    } catch (Exception error) { failures.put(host, error); }
-                }
-                final String after;
-                try { after = command("ip", "-4", "route", "show", "table", "10"); }
-                catch (Exception verification) {
-                    if (failures.isEmpty()) throw verification;
-                    Exception primary = failures.values().iterator().next();
-                    for (Exception error : failures.values()) if (error != primary) primary.addSuppressed(error);
-                    primary.addSuppressed(verification);
-                    throw primary;
-                }
-                Exception first = null;
-                for (Map.Entry<String, String> entry : pending.entrySet()) {
-                    String host = entry.getKey();
-                    Exception error = failures.get(host);
-                    try {
-                        if ("owned".equals(Apn3Packets.routeOwnership(after, host, entry.getValue())))
-                            throw new IOException("APN3 route cleanup unconfirmed: " + host);
-                        routes.remove(host);
-                        if (error != null && missingRoute(error)) {
-                            failure("route_remove_already_absent", error);
-                            error = null;
-                        }
-                    } catch (Exception verification) {
-                        if (error == null) error = verification; else error.addSuppressed(verification);
-                    }
-                    if (error != null) { if (first == null) first = error; else first.addSuppressed(error); }
-                }
-                if (!routes.equals(pending)) {
-                    try { persistRoutes(); }
-                    catch (Exception persistence) {
-                        // The old receipt still owns the whole batch; retry its verified commit next time.
-                        routes.clear(); routes.putAll(pending);
-                        if (first == null) first = persistence; else first.addSuppressed(persistence);
-                    }
-                }
-                if (first != null) throw first;
-            } finally {
-                event("route_cleanup", "requested=" + pending.size() + " removed=" + (pending.size() - routes.size())
-                        + " remaining=" + routes.size() + " duration_ms=" + (SystemClock.elapsedRealtime() - started));
+            if (retainUntilExit) {
+                event("cleanup_deferred", "consumer_close_unconfirmed pid=" + Process.myPid());
+                return;
             }
+            if (routes != null) {
+                try { routes.release(); }
+                catch (Exception error) {
+                    pinned = routes.destinations();
+                    throw error;
+                }
+                routes = null;
+            }
+            link = null;
         }
-    }
-    private void recover() throws Exception {
-        if (!receipt.exists()) return;
-        JSONObject saved = load(receipt);
-        if (boot.equals(saved.getString("boot"))) {
-            JSONObject entries = saved.getJSONObject("routes");
-            for (Iterator<String> it = entries.keys(); it.hasNext();) {
-                String host = it.next();
-                String device = entries.getString(host);
-                if (!host.matches("[0-9.]{7,15}") || !device.matches("rmnet_data[0-9]{1,3}"))
-                    throw new IOException("Invalid APN3 route receipt");
-                routes.put(host, device);
-            }
-            cleanup();
-        } else Files.delete(receipt.toPath());
-    }
-    private void persistRoutes() throws Exception {
-        save(receipt, new JSONObject().put("boot", boot).put("routes", new JSONObject(routes)));
     }
     private static JSONObject load(File path) throws Exception {
         if (Files.isSymbolicLink(path.toPath()) || Os.stat(path.getPath()).st_uid != 2000 || path.length() > 196608)
@@ -523,16 +681,32 @@ public final class Apn3Network implements AutoCloseable {
     }
     private static String commandOptional(String... args) throws Exception {
         java.lang.Process process = new ProcessBuilder(args).redirectErrorStream(true).start();
-        if (!process.waitFor(3, TimeUnit.SECONDS)) { process.destroyForcibly(); throw new IOException("Route read deadline: " + Arrays.toString(args)); }
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        try (InputStream input = process.getInputStream()) {
-            byte[] block = new byte[8192];
-            for (int count; (count = input.read(block)) >= 0;) bytes.write(block, 0, count);
+        // A table can exceed pipe capacity. Drain while ip runs, including on a large shared table.
+        FutureTask<String> reader = new FutureTask<>(() -> {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            try (InputStream input = process.getInputStream()) {
+                byte[] block = new byte[8192];
+                for (int count; (count = input.read(block)) >= 0;) bytes.write(block, 0, count);
+            }
+            return new String(bytes.toByteArray(), StandardCharsets.UTF_8).trim();
+        });
+        new Thread(reader, "apn3-ip-read").start();
+        String output;
+        try {
+            if (!process.waitFor(3, TimeUnit.SECONDS))
+                throw new IOException("Route read deadline: " + Arrays.toString(args));
+            output = reader.get(3, TimeUnit.SECONDS);
+        } finally {
+            if (process.isAlive()) process.destroyForcibly();
         }
-        String output = new String(bytes.toByteArray(), StandardCharsets.UTF_8).trim();
         if (process.exitValue() != 0) {
-            event("route_read_failed", "command=" + Arrays.toString(args) + " exit=" + process.exitValue() + " output=" + output);
-            return null;
+            String detail = "command=" + Arrays.toString(args) + " exit=" + process.exitValue() + " output=" + output;
+            if (args.length > 3 && "get".equals(args[3]) && (output.contains("Network is unreachable")
+                    || output.contains("No route to host") || output.contains("Host is unreachable"))) {
+                CameraViewingDiagnostics.verbose("apn3_no_selected_route", "cellular", () -> detail);
+                return null;
+            }
+            throw new IOException("APN3 route lookup failed: " + detail);
         }
         return output;
     }
@@ -554,7 +728,13 @@ public final class Apn3Network implements AutoCloseable {
                 + " started_elapsed_ms=" + started + " " + state;
         CameraViewingDiagnostics.detail("apn3_dns_start", "vdo", context);
         try {
+            if (n != null && n.switching) throw new UnknownHostException("APN3 handover in progress");
             List<InetAddress> result = apn3 ? n.resolveApn3(host) : Arrays.asList(InetAddress.getAllByName(host));
+            if (!apn3 && n != null && !n.pinned.isEmpty()) {
+                result = new ArrayList<>(result);
+                result.removeIf(ip -> n.pinned.contains(ip.getHostAddress()));
+                if (result.isEmpty()) throw new UnknownHostException("Destination still routed through APN3");
+            }
             CameraViewingDiagnostics.detail("apn3_dns_result", "vdo", context + " outcome=success answers=" + result.size()
                     + " duration_ms=" + (SystemClock.elapsedRealtime() - started)
                     + " end_state={" + (n == null ? "manager=none" : n.diagnosticSnapshot()) + "}");
@@ -573,7 +753,15 @@ public final class Apn3Network implements AutoCloseable {
             ensure("1.1.1.1");
             int id = new java.security.SecureRandom().nextInt(65536);
             byte[] query = Apn3Packets.dnsQuery(host, id);
-            try (DatagramSocket socket = new DatagramSocket(new InetSocketAddress(source, 0))) {
+            DatagramSocket querySocket;
+            Apn3Routes session;
+            synchronized (routeLock) {
+                if (switching || !active || routes == null) throw new IOException("APN3 DNS session retired");
+                session = routes;
+                querySocket = new DatagramSocket(new InetSocketAddress(source, 0));
+                dnsSockets.add(querySocket);
+            }
+            try (DatagramSocket socket = querySocket) {
                 socket.setSoTimeout(8000); socket.connect(InetAddress.getByName("1.1.1.1"), 53);
                 socket.send(new DatagramPacket(query, query.length));
                 DatagramPacket reply = new DatagramPacket(new byte[4096], 4096); socket.receive(reply);
@@ -581,7 +769,13 @@ public final class Apn3Network implements AutoCloseable {
                 List<InetAddress> usable = new ArrayList<>();
                 Exception first = null;
                 for (InetAddress address : answers) {
-                    try { ensure(address.getHostAddress()); usable.add(address); }
+                    try {
+                        synchronized (routeLock) {
+                            if (session != routes) throw new IOException("APN3 DNS answer for retired session");
+                            ensure(address.getHostAddress());
+                            usable.add(address);
+                        }
+                    }
                     catch (Exception error) {
                         failure("dns_address_route", error);
                         if (first == null) first = error; else first.addSuppressed(error);
@@ -589,6 +783,8 @@ public final class Apn3Network implements AutoCloseable {
                 }
                 if (usable.isEmpty()) throw first == null ? new IOException("No usable APN3 DNS address") : first;
                 return usable;
+            } finally {
+                synchronized (routeLock) { dnsSockets.remove(querySocket); }
             }
         } catch (Exception error) {
             failure("dns", error); UnknownHostException wrapped = new UnknownHostException("APN3 DNS: " + host);
@@ -599,7 +795,9 @@ public final class Apn3Network implements AutoCloseable {
     public static String nativeState() { Apn3Network n = current; return n != null && n.active ? n.source : ""; }
     public static String prepareNative(String address) {
         Apn3Network n = current;
-        if (n == null || !n.active) return "";
+        if (n == null) return "";
+        if (n.switching || n.closed) return "APN3 handover in progress";
+        if (!n.active) return n.pinned.contains(address) ? "Destination still routed through APN3: " + address : "";
         try { n.ensure(address); return ""; }
         catch (Exception error) { n.failure("native_destination", error); return CellularRecovery.diagnosticDetail(error, "apn3_native_route"); }
     }
@@ -632,17 +830,48 @@ public final class Apn3Network implements AutoCloseable {
             CameraViewingDiagnostics.failure("apn3_" + stage, "cellular", error); lastFailure = detail;
         }
     }
-    @Override public synchronized void close() {
-        closed = true; setActive(false, "close"); if (current == this) current = null;
-        if (timer != null) timer.cancel(false);
-        if (networkRegistered) {
-            try { connectivity.unregisterNetworkCallback(callback); }
-            catch (RuntimeException error) { failure("network_cleanup", error); }
-            networkRegistered = false;
+    @Override public void close() throws Exception { close(false); }
+
+    public void close(boolean socketsClosed) throws Exception {
+        synchronized (this) {
+            retainUntilExit = !socketsClosed;
+            closed = true;
+            startAllowed = false;
+            switching = true;
+            setActive(false, "close");
+            if (timer != null) timer.cancel(false);
         }
-        if (powerSubscription != null) { powerSubscription.close(); powerSubscription = null; }
-        worker.execute(() -> { try { cleanup(); } catch (Exception error) { failure("close_cleanup", error); } });
-        worker.shutdown();
-        event("closed", diagnosticSnapshot());
+        try {
+            // The owner has stopped its consumers and is no longer holding its serialized executor.
+            worker.submit(() -> {
+                cancelLookups();
+                if (observer != null) observer.stopWatching();
+                if (wakeRegistered) {
+                    try { context.unregisterReceiver(wake); }
+                    catch (RuntimeException error) { failure("wake_cleanup", error); }
+                    wakeRegistered = false;
+                }
+                if (networkRegistered) {
+                    try { connectivity.unregisterNetworkCallback(callback); }
+                    catch (RuntimeException error) { failure("network_cleanup", error); }
+                    networkRegistered = false;
+                }
+                if (powerSubscription != null) {
+                    try { powerSubscription.close(); }
+                    catch (RuntimeException failure) { failure("power_cleanup", failure); }
+                    powerSubscription = null;
+                }
+                cleanup();
+                return null;
+            }).get(30, TimeUnit.SECONDS);
+            event("closed", diagnosticSnapshot());
+        } catch (Exception failure) {
+            failure("close_cleanup", failure);
+            if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+            throw failure;
+        } finally {
+            if (current == this) current = null;
+            worker.shutdown();
+        }
     }
 }

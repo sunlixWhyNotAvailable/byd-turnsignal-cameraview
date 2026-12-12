@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "boot": "12345678-1234-4123-8123-123456789abc",
+  "revision": "7c614920-ca01-46ab-85a4-1dcc860f4140",
+  "phase": "ACTIVE",
+  "generation": "6ca24e54-4d84-4074-933b-cffba8ca8178",
+  "link": {
+    "iface": "ccmni2",
+    "ifindex": 15,
+    "source": "10.0.0.3",
+    "table": 20,
+    "gateway": "0.0.0.0"
+  },
+  "routes": {
+    "1.1.1.1": {
+      "iface": "ccmni2",
+      "ifindex": 15,
+      "source": "10.0.0.3",
+      "table": 20,
+      "gateway": "0.0.0.0",
+      "generation": "6ca24e54-4d84-4074-933b-cffba8ca8178",
+      "state": "owned",
+      "owners": {
+        "ccf624ad-b92f-479b-8c49-38bd921ad1f8": {
+          "app": "com.byd.extend",
+          "consumer": "viewing",
+          "pid": 41,
+          "start": 123,
+          "uid": 2000
+        },
+        "926a88da-8dff-4c66-ad87-96a2c2c2d03c": {
+          "app": "com.bydcollector.collector",
+          "consumer": "ha",
+          "pid": 52,
+          "start": 124,
+          "uid": 10169
+        }
+      }
+    }
+  }
+}

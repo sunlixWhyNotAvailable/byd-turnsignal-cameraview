@@ -84,9 +84,29 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
     @Volatile private var chargeSnapshot = ViewerBatteryStatus(null, 0L)
     private val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private val egressReconnect = linkedSetOf<String>()
+    private var lastPins = emptySet<String>()
+    private fun currentPins(): Set<String> = apn3.pinnedDestinations()
     private val apn3: com.byd.extend.Apn3Network = com.byd.extend.Apn3Network(context, directory) { _, changed ->
         serialized {
+            if (closed || shutdownRequested) {
+                check(!changed || shutdownRequested && !shutdownStopFailed) {
+                    "Viewing network teardown not confirmed"
+                }
+                return@serialized
+            }
+            val pins = currentPins()
+            if (pins != lastPins) {
+                val freed = lastPins - pins
+                lastPins = pins
+                if (!changed) CameraTunnelProvider.notifyNetworkChanged()
+                if (freed.isNotEmpty()) profiles.values.forEach { p ->
+                    if (p.retryOnNetwork && p.run == null && p.attemptPins.any { it in freed })
+                        egressReconnect.add(p.method)
+                }
+            }
             if (changed) {
+                // Fence cached native destinations before a provider can stall in closeAndAwait.
+                CameraTunnelProvider.notifyNetworkChanged()
                 networkEpoch++
                 var stopFailure: Throwable? = null
                 profiles.values.forEach { p ->
@@ -108,7 +128,6 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
                     }
                 }
                 stopFailure?.let { throw it }
-                CameraTunnelProvider.notifyNetworkChanged()
             }
             if (!changed && apn3CanStart()) {
                 profiles.values.forEach { p ->
@@ -217,6 +236,7 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
         var startPending = false
         var startInteractive = false
         var lastNetworkRetry = -1L
+        var attemptPins = emptySet<String>()
         var lastNetworkDecision: String? = null
         val authorized get() = config.optBoolean("authorized")
         val pendingRevoke get() = config.optBoolean("revocationPending")
@@ -320,7 +340,7 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
             "cancel" -> profile(payload).let { p ->
                 require(!p.pendingRevoke) { "revocation_pending" }
                 egressReconnect.remove(p.method)
-                stop(p); p.error = null
+                stop(p, awaitNetworkClose = apn3Ready()); p.error = null
                 if (profiles.values.none { it.run != null || it.startPending || it.retryOnNetwork || it.method in egressReconnect })
                     apn3.setViewingEnabled(false)
             }
@@ -454,7 +474,7 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
         apn3.setViewingEnabled(value)
         for (p in profiles.values) {
             try {
-                if (!enabled) stop(p)
+                if (!enabled) stop(p, awaitNetworkClose = true)
                 else if (!p.pendingRevoke && (p.authorized || p.config.optBoolean("legacyIdentity")) && p.run == null)
                     connect(p, false)
             } catch (failure: Exception) { failed(p, failure) }
@@ -485,6 +505,7 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
             CameraViewingDiagnostics.detail("egress_profile_wait", p.method, "generation=${p.generation}")
             return
         }
+        p.attemptPins = currentPins()
         val run = Run(++p.generation).also { p.run = it; it.interactive = interactive }
         if (p.method == "vdo") { start(p, run); return }
         val provider = CameraTunnelProvider(context, p.method, p.config.getString("name"), store,
@@ -1192,7 +1213,11 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
             cleanup { run.publisher?.stopAccess() }
             cleanup { run.server?.close(); run.server = null }
             cleanup {
-                if (awaitNetworkClose) run.provider?.closeAndAwait() else run.provider?.close()
+                // Failure, reconnect and revoke can retire the last native owner just before
+                // a handover. Do not detach it until shutdown of its sockets is confirmed.
+                if (awaitNetworkClose || com.byd.extend.Apn3Network.closingTransport())
+                    run.provider?.closeAndAwait()
+                else run.provider?.close()
                 run.provider = null
             }
             if (active?.run === run || sourceRun === run) cleanup { closeVideo() }
@@ -1325,6 +1350,11 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
                 capabilities?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) != true
             p.retryOnNetwork = enabled && p.authorized && !p.pendingRevoke &&
                 ((failure as? RuntimeFailure)?.networkFailure == true || offlineTimeout)
+            if (p.retryOnNetwork && p.attemptPins.any { it !in currentPins() }) {
+                // The release notification can race a failed connect. Consume this edge once.
+                egressReconnect.add(p.method)
+                apn3.retryAfterUnpin()
+            }
             CameraViewingDiagnostics.detail("network_retry_decision", p.method,
                 "generation=${p.generation} error=$code retry=${p.retryOnNetwork} " +
                     "validated=${capabilities?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true}")
@@ -1336,7 +1366,7 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
         enabled = false
         profiles.values.forEach { profile ->
             try {
-                stop(profile)
+                stop(profile, awaitNetworkClose = true)
             } catch (failure: Throwable) {
                 shutdownStopFailed = true
                 CameraViewingDiagnostics.failure("shutdown_profile_stop_failed", profile.method, failure,
@@ -1349,10 +1379,13 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
 
     override fun close() {
         if (closed) return
+        var primary: Throwable? = null
+        val socketsClosed = java.util.concurrent.atomic.AtomicBoolean()
         try {
             owner.submit {
                 closed = true
                 stopForShutdown()
+                socketsClosed.set(!shutdownStopFailed)
                 var failure: Throwable? = if (shutdownStopFailed)
                     IllegalStateException("Profile shutdown failed; see shutdown_profile_stop_failed") else null
                 fun cleanup(operation: String, action: () -> Unit) {
@@ -1367,18 +1400,26 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
                 cleanup("close charge observation") { chargeObservation?.close(); chargeObservation = null }
                 cleanup("close archive") { if (archiveDelegate.isInitialized()) archive.close() }
                 cleanup("close mode settings") { modeSettings.close() }
-                cleanup("close APN3 egress") { apn3.close() }
                 cleanup("unregister network callback") {
                     if (networkRegistered) connectivity.unregisterNetworkCallback(networkCallback)
                     networkRegistered = false
                 }
                 failure?.let { throw it }
             }.get(30, TimeUnit.SECONDS)
-        } catch (failure: InterruptedException) {
-            Thread.currentThread().interrupt()
+        } catch (failure: Throwable) {
+            primary = failure
             throw failure
         } finally {
-            owner.shutdown()
+            // The network worker can be awaiting a serialized owner callback. Keep that executor
+            // available until the worker has released and verified its routes.
+            try { apn3.close(socketsClosed.get()) }
+            catch (error: Throwable) {
+                if (primary == null) throw error
+                primary.addSuppressed(error)
+            } finally {
+                owner.shutdown()
+                if (primary is InterruptedException) Thread.currentThread().interrupt()
+            }
         }
     }
     private class RuntimeFailure(val code: String, cause: Throwable? = null,

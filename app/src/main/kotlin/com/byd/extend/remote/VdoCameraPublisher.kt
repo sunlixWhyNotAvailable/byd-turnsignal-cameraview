@@ -287,8 +287,11 @@ internal class VdoCameraPublisher(
         !closed && !accessStopped && candidateSessionId == sessionId
     }
 
+    @Volatile private var transportCloseFailure: Throwable? = null
+
     override fun close() {
         val toClose = synchronized(lock) {
+            transportCloseFailure?.let { throw it }
             if (closed) return
             closed = true
             stopVideoLocked()
@@ -317,9 +320,17 @@ internal class VdoCameraPublisher(
         }
         opener.shutdownNow()
         eventExecutor.shutdownNow()
-        cleanup("publisher_close_sdk_dispose") { toClose.sdk?.dispose() }
-        cleanup("publisher_close_factory_dispose") { toClose.factory?.dispose() }
-        cleanup("publisher_close_egl_release") { toClose.egl?.release() }
+        try { toClose.sdk?.dispose() }
+        catch (failure: Throwable) {
+            CameraViewingDiagnostics.failure("vdo_publisher_close_sdk_dispose", "vdo", failure, password)
+            if (com.byd.extend.Apn3Network.closingTransport()) {
+                transportCloseFailure = failure
+                throw failure
+            }
+        } finally {
+            cleanup("publisher_close_factory_dispose") { toClose.factory?.dispose() }
+            cleanup("publisher_close_egl_release") { toClose.egl?.release() }
+        }
     }
 
     private fun open() {
