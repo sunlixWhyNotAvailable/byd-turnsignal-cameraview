@@ -255,14 +255,67 @@ final class AccessibilitySettingsWriter {
 
     /**
      * Service-binding part of {@code dumpsys accessibility}: user state (Android 10 prints
-     * UiAutomation inside its attributes) through "Binding services". The later window list
-     * (titles) is dropped.
+     * UiAutomation inside its attributes) through binding and optional crashed services.
+     * Discard windows even on a partial or reordered OEM dump.
      */
     static String serviceBindingState(String dump) {
+        return serviceBindingState(dump, -1);
+    }
+
+    static String serviceBindingState(String dump, int userId) {
         if (dump == null) return "";
-        int binding = dump.indexOf("Binding services:");
-        if (binding < 0) return "";
+        java.util.regex.Matcher header = java.util.regex.Pattern.compile(
+                "(?m)^\\s*User state\\[\\s*attributes:\\{id=(\\d+)\\b").matcher(dump);
+        int user = -1;
+        while (header.find()) {
+            if (userId < 0 || Integer.toString(userId).equals(header.group(1))) {
+                user = header.start();
+                break;
+            }
+        }
+        if (user < 0) return "";
+        int binding = dump.indexOf("Binding services:", user);
+        int nextUser = dump.indexOf("User state[", header.end());
+        if (binding < 0 || (nextUser >= 0 && binding > nextUser)) return "";
         int end = dump.indexOf('\n', binding);
-        return (end < 0 ? dump : dump.substring(0, end)).trim();
+        if (end >= 0) {
+            int next = end + 1;
+            while (next < dump.length() && Character.isWhitespace(dump.charAt(next))) next++;
+            if (dump.startsWith("Crashed services:", next)) end = dump.indexOf('\n', next);
+        }
+        String state = dump.substring(user, end < 0 ? dump.length() : end).trim();
+        if (state.contains("Window[") || state.contains("title=") || state.contains("AccessibilityWindowInfo"))
+            return "";
+        // Android 12 prints this marker after all users and client lists. Copy only its presence.
+        if (!state.contains("Ui Automation[") && !state.contains("UiAutomation[")
+                && java.util.regex.Pattern.compile("(?m)^[ \\t]*Ui ?Automation\\[eventTypes=")
+                    .matcher(dump).find()) state += "\nUi Automation[present]";
+        return state;
+    }
+
+    static String componentList(String raw) {
+        if (raw == null) return "unset";
+        StringBuilder result = new StringBuilder();
+        for (String entry : raw.split(":")) {
+            if (entry.isEmpty()) continue;
+            if (result.length() > 0) result.append(':');
+            result.append(entry.matches("[a-zA-Z0-9_.$]+/[a-zA-Z0-9_.$]+") ? entry : "[invalid]");
+        }
+        return result.toString();
+    }
+
+    static String automationProcesses(String output) {
+        if (output == null) return "";
+        StringBuilder result = new StringBuilder();
+        for (String line : output.split("\\r?\\n")) {
+            String[] fields = line.trim().split("\\s+");
+            if (fields.length != 2 || !fields[0].matches("[0-9]+")) continue;
+            String name = fields[1].toLowerCase(java.util.Locale.ROOT);
+            if (!name.matches("[a-z0-9_.-]*(uiautomator|uiautomation|appium|instrumentation)[a-z0-9_.-]*"))
+                continue;
+            if (result.length() > 0) result.append(',');
+            result.append(fields[0]).append('/').append(name);
+        }
+        return result.toString();
     }
 }

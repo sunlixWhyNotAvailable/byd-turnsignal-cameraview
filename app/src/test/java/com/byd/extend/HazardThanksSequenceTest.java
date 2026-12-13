@@ -213,6 +213,58 @@ public final class HazardThanksSequenceTest {
         assertEquals(2, s.completed());
     }
 
+    @Test public void initialPauseMustBeReacquiredBeforeDirectionalActivation() {
+        for (int direction : new int[]{2, 4}) {
+            HazardThanksSequence s = new HazardThanksSequence();
+            assertNull(s.start(direction, 1, 2, 2, 100));
+            assertFalse(s.readyToActivate());
+            s.observeSound(2, 110);
+            assertFalse(s.readyToActivate());
+            s.observeSound(1, 200);
+            assertFalse(s.readyToActivate());
+            s.observeSound(2, 605);
+            assertTrue(s.readyToActivate());
+            s.activate(610);
+            assertEquals(HazardThanksSequence.SOUND_PENDING, s.observeSound(1, 688));
+            assertNull(s.observeMode(direction));
+            assertEquals(HazardThanksSequence.SOUND_UNCHANGED, s.observeSound(1, 714));
+            assertNull(s.observeMode(6));
+            assertEquals(HazardThanksSequence.SOUND_CONFIRMED, s.observeSound(1, 788));
+            assertEquals(0, s.completed());
+            assertEquals(HazardThanksSequence.SOUND_CYCLE, s.observeSound(2, 1060));
+            assertEquals(HazardThanksSequence.SOUND_UNCHANGED, s.observeSound(2, 1080));
+            assertEquals(1, s.completed());
+            s.observeSound(1, 1400);
+            assertEquals(1400, s.pulseAt());
+            assertEquals("manual_stalk_4", s.observeStalk(4));
+            s.cancel();
+            assertEquals(-1, s.pulseAt());
+            assertEquals(1, s.completed());
+        }
+    }
+
+    @Test public void earlyPulseCannotSurviveItsEndOrARejectedOrLateMode() {
+        for (int terminal : new int[]{1, 2, 3, 77}) {
+            HazardThanksSequence s = new HazardThanksSequence();
+            assertNull(s.start(1, 1, 3, 1, 1000));
+            s.activate(1000);
+            assertEquals(HazardThanksSequence.SOUND_PENDING, s.observeSound(1, 1143));
+            assertNull(s.observeMode(6));
+            assertEquals(terminal == 77 ? HazardThanksSequence.SOUND_INVALID : HazardThanksSequence.SOUND_AMBIGUOUS,
+                    s.observeSound(terminal, terminal == 1 ? 1244 : 1180));
+            assertEquals(0, s.completed());
+            s.cancel();
+            assertEquals(-1L, s.pendingAt());
+        }
+        HazardThanksSequence s = new HazardThanksSequence();
+        assertNull(s.start(1, 1, 3, 1, 1000));
+        s.activate(1000);
+        assertEquals(HazardThanksSequence.SOUND_PENDING, s.observeSound(1, 1143));
+        assertEquals("unexpected_mode_before_hazards_2", s.observeMode(2));
+        assertEquals("manual_stalk_2", s.observeStalk(2));
+        assertEquals(0, s.completed());
+    }
+
     @Test public void phaseBoundariesRejectStaleInputsAndDoNotExtendTimeouts() {
         HazardThanksSequence s = new HazardThanksSequence();
         assertNull(s.start(4, 1, 1, 2, 1000));
@@ -224,7 +276,10 @@ public final class HazardThanksSequenceTest {
         assertFalse(s.timeoutDue(generation, 4000));
         assertTrue(s.timeoutDue(generation, 4001));
         assertEquals("before_activation", s.modeObservationRejection(-1, 2000));
-        assertEquals(HazardThanksSequence.SOUND_AMBIGUOUS, s.observeSound(1, 2200));
+        assertEquals(HazardThanksSequence.SOUND_PENDING, s.observeSound(1, 2200));
+        assertFalse(s.timeoutDue(generation, 2300));
+        assertTrue(s.timeoutDue(generation, 2301));
+        assertEquals("hazard_confirmation_timeout", s.timeoutReason());
         assertEquals(0, s.completed());
         s.cancel();
         s.awaitReturn(3000);

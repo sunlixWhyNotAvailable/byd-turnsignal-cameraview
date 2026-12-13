@@ -138,6 +138,8 @@ final class AppPermissionProvisioner {
 
     private static boolean run(Context app, String command, String permission, String reason,
             BiConsumer<String, Object[]> events) {
+        Runnable afterWrite = "accessibility".equals(permission)
+                ? CameraHelperService.traceAccessibilityWrite("provision_" + reason) : null;
         try {
             LocalAdbClient.Result result = LocalAdbClient.executeAuthorized(app, command, events);
             boolean ok = result != null && result.ok;
@@ -148,6 +150,8 @@ final class AppPermissionProvisioner {
             AdbRecoveryDiagnostics.failure(events, "app_permission_command_failed",
                     "permission_provision", failure, "permission", permission, "reason", reason);
             return false;
+        } finally {
+            if (afterWrite != null) afterWrite.run();
         }
     }
 

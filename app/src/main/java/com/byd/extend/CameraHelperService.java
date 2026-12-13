@@ -303,6 +303,7 @@ public final class CameraHelperService extends Service {
     private volatile Boolean weatherAccessibilityTarget;
     /** Diagnostic snapshot after a failed rebind is taken once per process (weather executor only). */
     private boolean weatherAccessibilityDumped;
+    private AccessibilityIncident accessibilityIncident;
     private static final int WEATHER_ACCESSIBILITY_DUMP_CHARS = 8_192;
     private volatile boolean runtimeNeedsReinit;
 
@@ -580,10 +581,16 @@ public final class CameraHelperService extends Service {
         }
     }
 
+    static Runnable traceAccessibilityWrite(String operation) {
+        CameraHelperService service = activeInstance;
+        return service == null ? null : service.accessibilityIncident.beforeWrite(operation);
+    }
+
     static void accessibilityConnectionChanged(boolean connected) {
         CameraHelperService service = activeInstance;
         if (service == null) return;
         service.lifecycle("weather_accessibility_connection", "connected", connected);
+        service.accessibilityIncident.connection(connected);
         if (!connected && Boolean.TRUE.equals(service.weatherAccessibilityTarget)) {
             service.requestWeatherAccessibilityRecovery("disconnect");
         }
@@ -1016,6 +1023,7 @@ public final class CameraHelperService extends Service {
                                         GuardRecovery.shouldRecover(this), owns));
                     }
                 }));
+        accessibilityIncident = new AccessibilityIncident(this, this::lifecycle);
         activeInstance = this;
         recordServiceDiagnostic("service_create", -1, foreground, foreground,
                 "action", "onCreate", "reason", "service_create",
@@ -1776,6 +1784,7 @@ public final class CameraHelperService extends Service {
                     stage, user, recoveryEpoch));
         };
         final LocalAdbClient.Result result;
+        Runnable afterWrite = command.contains(" put secure ") ? accessibilityIncident.beforeWrite(stage) : null;
         try {
             result = text
                     ? LocalAdbClient.executeAuthorizedText(this, command, maxBytes, events)
@@ -1786,6 +1795,8 @@ public final class CameraHelperService extends Service {
             operationFailure[0] = new AccessibilitySettingsWriter.Failure(stage,
                     "exception", failure.getClass().getName(), failure.getMessage());
             throw new AccessibilitySettingsWriter.OperationFailure(operationFailure[0], failure);
+        } finally {
+            if (afterWrite != null) afterWrite.run();
         }
         operationFailure[0] = result.ok ? null : weatherAccessibilityFailure(stage, result, deferred[0]);
         return result;
@@ -1907,6 +1918,7 @@ public final class CameraHelperService extends Service {
 
     @Override
     public void onDestroy() {
+        if (accessibilityIncident != null) accessibilityIncident.close();
         if (logShareInstance == this) logShareInstance = null;
         recordServiceDiagnostic("service_destroy_callback", -1, foreground, foreground,
                 "action", "onDestroy", "reason", "service_destroy",

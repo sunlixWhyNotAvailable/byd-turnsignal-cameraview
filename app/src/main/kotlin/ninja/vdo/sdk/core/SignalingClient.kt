@@ -118,7 +118,13 @@ class SignalingClient(
                 return java.io.IOException("connection cancelled before socket creation")
             }
             try {
-                http.newWebSocket(Request.Builder().url(url).build(), listener).also { socket = it }
+                val client = if (http.dns === com.byd.extend.Apn3Network.DNS) {
+                    http.newBuilder().dns(object : okhttp3.Dns {
+                        override fun lookup(hostname: String) =
+                            com.byd.extend.Apn3Network.resolve(hostname) { gen == generation.get() && !intentional }
+                    }).build()
+                } else http
+                client.newWebSocket(Request.Builder().url(url).build(), listener).also { socket = it }
             } catch (error: Exception) {
                 if (pendingOpen === latch) pendingOpen = null
                 return error
@@ -142,7 +148,13 @@ class SignalingClient(
             Thread.currentThread().interrupt()
             throw e
         }
-        if (!opened) cancelOpening()
+        if (!opened) {
+            cancelOpening()
+            com.byd.extend.remote.CameraViewingDiagnostics.detail(
+                "signaling_timeout", "vdo", "attempt=$gen budget_ms=$timeoutMs reconnect=$reconnect " +
+                    "apn3=${com.byd.extend.Apn3Network.usingApn3()}"
+            )
+        }
         // Hand off retry ownership atomically with checking the connection result.
         return synchronized(lock) {
             if (pendingOpen === latch) pendingOpen = null

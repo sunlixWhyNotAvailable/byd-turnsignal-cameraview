@@ -3,10 +3,16 @@ package com.byd.extend;
 import org.json.JSONObject;
 import java.io.IOException;
 import java.util.*;
+import java.util.function.BooleanSupplier;
 
 /** Cooperative IPv4 host routes. Kernel inventory alone never proves ownership. */
 final class Apn3Routes {
+    static final int RELEASE_BATCH = 8;
+
+    interface Removal { void remove(String host, Apn3Link link) throws Exception; }
     interface Kernel {
+        default Removal remover() throws Exception { return (host, link) -> write(false, host, link); }
+        default void timing(String name, String details) {}
         String table(int id) throws Exception;
         String selected(String host, String source, int uid) throws Exception;
         void write(boolean add, String host, Apn3Link link) throws Exception;
@@ -42,6 +48,8 @@ final class Apn3Routes {
     private String generation;
     private Apn3Link link;
     private final Set<String> claims = new LinkedHashSet<>();
+    // Guarded by the registry lock. Recheck the registry even on a cache hit.
+    private final Set<String> verified = new HashSet<>();
 
     Apn3Routes(Apn3Store store, Kernel kernel, Owner owner) {
         this.store = store;
@@ -94,7 +102,7 @@ final class Apn3Routes {
     void begin(Apn3Link next) throws Exception {
         generation = store.locked(state -> {
             validate(state);
-            sweep(state, false);
+            sweepOrphans(state);
             if ("ACTIVE".equals(state.getString("phase"))) {
                 if (next.same(Apn3Link.parse(state.getJSONObject("link")))) return state.getString("generation");
                 markDraining(state);
@@ -132,8 +140,9 @@ final class Apn3Routes {
     boolean valid(boolean verifyPaths) throws Exception {
         return store.locked(state -> {
             JSONObject routes = validate(state);
+            if (verifyPaths) verified.clear();
             if (!current(state)) return false;
-            sweep(state, false);
+            sweepOrphans(state);
             String inventory = null;
             for (String host : claims) {
                 JSONObject row = routes.optJSONObject(host);
@@ -148,6 +157,7 @@ final class Apn3Routes {
                 kernel.event("route_lost", "destination=" + host + " " + link);
                 return false;
             }
+            verified.addAll(claims);
             return true;
         });
     }
@@ -163,16 +173,24 @@ final class Apn3Routes {
                 || link.selected(kernel.selected(host, link.source, owner.uid), host, owner.uid, owned));
     }
 
-    void claim(String host) throws Exception {
+    void claim(String host) throws Exception { claim(host, false); }
+
+    void claim(String host, boolean requireValidation) throws Exception {
+        claim(host, requireValidation, () -> true);
+    }
+
+    void claim(String host, boolean requireValidation, BooleanSupplier needed) throws Exception {
         if (!Apn3Link.ipv4(host)) throw new IOException("Invalid APN3 destination: " + host);
         String result = store.locked(state -> {
+            Apn3Work.check(needed);
+            if (requireValidation) verified.remove(host);
             JSONObject routes = validate(state);
             if (!current(state)) throw new IOException("APN3 generation retired");
             if (kernel.legacyConflict(host)) throw new IOException("Legacy APN3 writer holds " + host);
             JSONObject row = routes.optJSONObject(host);
             if (row != null && (!generation.equals(row.getString("generation"))
                     || row.getJSONObject("owners").length() == 0)) {
-                sweep(state, false);
+                sweepOrphans(state);
                 row = routes.optJSONObject(host);
                 if (row != null && "uncertain".equals(row.getString("state"))
                         && row.getJSONObject("owners").length() == 0) {
@@ -182,6 +200,13 @@ final class Apn3Routes {
                     routes.put(host, row);
                 } else if (row != null) throw new IOException("APN3 destination still pinned: " + host);
             }
+            if (row != null && verified.contains(host)
+                    && ("owned".equals(row.getString("state")) || "borrowed".equals(row.getString("state")))
+                    && row.getJSONObject("owners").has(owner.session) && link.same(Apn3Link.parse(row))) {
+                Apn3Timing timing = Apn3Timing.current();
+                if (timing != null) timing.cacheHits++;
+                return null;
+            }
             // A registered user must join even if the kernel already selects this interface.
             String before = kernel.selected(host, "", owner.uid);
             if (row != null) {
@@ -190,10 +215,15 @@ final class Apn3Routes {
                         Apn3Packets.routeOwnership(kernel.table(link.table), host, link.iface)))
                     throw new IOException("Shared APN3 route mismatch: " + host + " selected=" + before);
                 JSONObject users = row.getJSONObject("owners");
-                if (users.has(owner.session)) return null;
+                if (users.has(owner.session)) {
+                    verified.add(host);
+                    return null;
+                }
+                Apn3Work.check(needed);
                 users.put(owner.session, owner.json());
                 store.save(state);
                 claims.add(host);
+                verified.add(host);
                 return "joined";
             }
             boolean borrow = selected(host, before, false);
@@ -203,6 +233,8 @@ final class Apn3Routes {
                 if (!"absent".equals(Apn3Packets.routeOwnership(kernel.table(link.table), host, link.iface)))
                     throw new IOException("Foreign APN3 prefix will not be replaced: " + host);
                 if (!kernel.matches(link)) throw new IOException("APN3 interface changed before route write");
+                // Once pending_add is durable, finish the transaction even if the caller disconnects.
+                Apn3Work.check(needed);
                 row.put("state", "pending_add");
                 store.save(state);
                 kernel.write(true, host, link);
@@ -216,24 +248,64 @@ final class Apn3Routes {
                     catch (Exception secondary) { failure.addSuppressed(secondary); }
                     throw failure;
                 }
-            } else row.put("state", "borrowed");
+            } else {
+                Apn3Work.check(needed);
+                row.put("state", "borrowed");
+            }
             row.getJSONObject("owners").put(owner.session, owner.json());
             store.save(state);
             claims.add(host);
+            verified.add(host);
             return borrow ? "borrowed" : "added";
         });
         if (result != null) kernel.event("route_" + result, "destination=" + host + " " + link
                 + " uid=" + owner.uid + " consumer=" + owner.consumer);
     }
 
-    void release() throws Exception {
-        store.locked(state -> {
-            validate(state);
-            sweep(state, true);
-            claims.clear();
-            return null;
-        });
+    private static final class Cleanup {
+        int released, deleted, absent, remaining = -1, errors;
+        Removal remover;
     }
+
+    void release() throws Exception {
+        Cleanup counts = new Cleanup();
+        boolean complete = false;
+        try (Apn3Timing timing = new Apn3Timing()) {
+            try {
+                List<String> hosts = store.locked(state -> {
+                    verified.clear();
+                    return keys(validate(state));
+                });
+                counts.remaining = hosts.size();
+                Exception primary = null;
+                for (int from = 0; from < hosts.size(); from += RELEASE_BATCH) {
+                    List<String> group = hosts.subList(from, Math.min(hosts.size(), from + RELEASE_BATCH));
+                    try {
+                        store.locked(state -> {
+                            JSONObject rows = validate(state);
+                            try { sweep(state, group, counts); }
+                            finally { counts.remaining = rows.length(); }
+                            return null;
+                        });
+                    } catch (Exception error) {
+                        counts.errors++;
+                        primary = append(primary, error);
+                    }
+                }
+                if (primary != null) throw primary;
+                claims.clear();
+                complete = true;
+            } finally {
+                kernel.event("route_cleanup", "released=" + counts.released + " remaining="
+                        + (complete ? Integer.toString(counts.remaining) : "unknown") + " complete=" + complete
+                        + " duration_ms=" + Apn3Timing.ms(System.nanoTime() - timing.start)
+                        + " deleted=" + counts.deleted + " already_absent=" + counts.absent
+                        + " failed_groups=" + counts.errors);
+                kernel.timing("cleanup_timing", timing.summary());
+            }
+        }
+    }
+
 
     /** Ordinary reconnect must not silently reuse an old generation retained by a live peer. */
     Set<String> pinned() throws Exception {
@@ -253,7 +325,7 @@ final class Apn3Routes {
     void recover() throws Exception {
         store.locked(state -> {
             validate(state);
-            sweep(state, false);
+            sweepOrphans(state);
             return null;
         });
     }
@@ -285,14 +357,21 @@ final class Apn3Routes {
         return first;
     }
 
-    private void sweep(JSONObject state, boolean release) throws Exception {
+    private void sweepOrphans(JSONObject state) throws Exception {
+        sweep(state, keys(state.getJSONObject("routes")), null);
+    }
+
+    private void sweep(JSONObject state, List<String> group, Cleanup counts) throws Exception {
+        boolean release = counts != null;
+        if (!release) counts = new Cleanup();
         long started = System.nanoTime();
         JSONObject routes = state.getJSONObject("routes");
         Map<Integer, List<String>> batches = new LinkedHashMap<>();
         Map<String, Boolean> dead = new HashMap<>();
         int removedOwners = 0;
-        for (String host : keys(routes)) {
-            JSONObject row = routes.getJSONObject(host);
+        for (String host : group) {
+            JSONObject row = routes.optJSONObject(host);
+            if (row == null) continue; // another owner may have released it between groups
             JSONObject owners = row.getJSONObject("owners");
             for (String id : keys(owners)) {
                 JSONObject user = owners.getJSONObject(id);
@@ -314,9 +393,10 @@ final class Apn3Routes {
             }
         }
         if (removedOwners != 0) store.save(state);
+        counts.released += removedOwners;
         Exception primary = null;
         for (Map.Entry<Integer, List<String>> batch : batches.entrySet()) {
-            try { cleanupTable(state, batch.getKey(), batch.getValue()); }
+            try { cleanupTable(state, batch.getKey(), batch.getValue(), counts); }
             catch (Exception error) {
                 // A failed stale prefix must not stop a different client's live generation.
                 // An actual release still reports failure to its caller for reconciliation.
@@ -324,14 +404,14 @@ final class Apn3Routes {
                 else kernel.failure("orphan_cleanup_table_" + batch.getKey(), error);
             }
         }
-        if (removedOwners > 0 || !batches.isEmpty()) {
+        if (!release && (removedOwners > 0 || !batches.isEmpty())) {
             kernel.event("route_cleanup", "released=" + removedOwners + " remaining=" + routes.length()
                     + " duration_ms=" + ((System.nanoTime() - started) / 1_000_000));
         }
         if (primary != null) throw primary;
     }
 
-    private void cleanupTable(JSONObject state, int table, List<String> hosts) throws Exception {
+    private void cleanupTable(JSONObject state, int table, List<String> hosts, Cleanup counts) throws Exception {
         JSONObject rows = state.getJSONObject("routes");
         String before = kernel.table(table);
         List<String> remove = new ArrayList<>();
@@ -355,6 +435,7 @@ final class Apn3Routes {
                         changed = true;
                     }
                 } else {
+                    if (counts.remover == null) counts.remover = kernel.remover();
                     row.put("state", "pending_delete");
                     changed = true;
                     remove.add(host);
@@ -371,7 +452,7 @@ final class Apn3Routes {
         }
         Map<String, Exception> failures = new LinkedHashMap<>();
         for (String host : remove) {
-            try { kernel.write(false, host, Apn3Link.parse(rows.getJSONObject(host))); }
+            try { counts.remover.remove(host, Apn3Link.parse(rows.getJSONObject(host))); }
             catch (Exception error) { failures.put(host, error); }
         }
         String after;
@@ -386,7 +467,9 @@ final class Apn3Routes {
                 if ("owned".equals(Apn3Packets.routeOwnership(after, host, rows.getJSONObject(host).getString("iface"))))
                     throw new IOException("APN3 cleanup unconfirmed: " + host);
                 rows.remove(host);
+                if (failed == null) counts.deleted++;
                 if (failed != null && kernel.missing(failed)) {
+                    counts.absent++;
                     kernel.failure("route_remove_already_absent", failed);
                     failed = null;
                 }

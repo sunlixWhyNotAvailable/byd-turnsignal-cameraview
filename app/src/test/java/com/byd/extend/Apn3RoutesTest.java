@@ -58,6 +58,16 @@ public class Apn3RoutesTest {
         assertEquals(1, kernel.removes);
     }
 
+    @Test public void expiredDemandDoesNotWriteAfterWaitingForRegistryOrKernel() throws Exception {
+        extend.begin(link);
+        assertThrows(IOException.class, () -> extend.claim(DNS, false, () -> false));
+        java.util.concurrent.atomic.AtomicInteger checks = new java.util.concurrent.atomic.AtomicInteger();
+        assertThrows(IOException.class, () -> extend.claim(DNS, false, () -> checks.incrementAndGet() == 1));
+        assertTrue(kernel.rows.isEmpty());
+        assertEquals(0, snapshot().getJSONObject("routes").length());
+        assertTrue(extend.destinations().isEmpty());
+    }
+
     @Test public void wakeVerifiesActualSelectedUidPathEvenWithIntactInventory() throws Exception {
         extend.begin(link);
         extend.claim(DNS);
@@ -243,6 +253,57 @@ public class Apn3RoutesTest {
         assertEquals(0, kernel.removes);
     }
 
+    @Test public void cachedDnsRetainsGenerationChecksAndWakeRevalidates() throws Exception {
+        extend.begin(link);
+        extend.claim(DNS);
+        int reads = kernel.reads;
+        try (Apn3Timing timing = new Apn3Timing()) {
+            extend.claim(DNS);
+            assertEquals(1, timing.cacheHits);
+            assertEquals(reads, kernel.reads);
+            kernel.redirected = true;
+            assertThrows(IOException.class, () -> extend.claim(DNS, true));
+            assertFalse(extend.valid(true));
+            assertThrows(IOException.class, () -> extend.claim(DNS));
+        }
+        kernel.redirected = false;
+        extend.release();
+        extend.begin(link);
+        extend.claim(DNS);
+        collector.begin(link);
+        collector.drain();
+        assertThrows(IOException.class, () -> extend.claim(DNS));
+        extend.release();
+    }
+
+    @Test public void unreadableRegistryCannotReportSuccessfulCleanup() throws Exception {
+        extend.begin(link);
+        extend.claim(DNS);
+        Files.write(dir.resolve(Apn3Store.FILE), "{}".getBytes(StandardCharsets.UTF_8));
+        assertThrows(Exception.class, extend::release);
+        assertTrue(kernel.summary, kernel.summary.contains("remaining=unknown complete=false"));
+        assertTrue(extend.destinations().contains(DNS));
+        assertEquals(0, kernel.removes);
+    }
+
+    @Test public void threeGroupsReuseOneRemoverAndKeepASecondOwner() throws Exception {
+        extend.begin(link);
+        collector.begin(link);
+        for (int i = 1; i <= 18; i++) extend.claim("192.0.2." + i);
+        collector.claim("192.0.2.18");
+        int reads = kernel.reads;
+        extend.release();
+        assertEquals(6, kernel.reads - reads); // table before and after each group
+        assertEquals(1, kernel.removers);
+        assertEquals(17, kernel.removes);
+        assertTrue(kernel.summary, kernel.summary.contains("released=18 remaining=1"));
+        assertTrue(kernel.summary, kernel.summary.contains("deleted=17"));
+        assertTrue(collector.valid(true));
+        collector.release();
+        assertEquals(18, kernel.removes);
+        assertTrue(kernel.rows.isEmpty());
+    }
+
     @Test public void codeThreeWithVerifiedAbsenceCompletesOneBatch() throws Exception {
         extend.begin(link);
         extend.claim(DNS);
@@ -333,7 +394,12 @@ public class Apn3RoutesTest {
         boolean failBeforeDelete, failAfterWrite;
         String legacy;
         boolean redirected, boundOnly;
-        int orphans;
+        int orphans, removers;
+        String summary = "";
+        @Override public Apn3Routes.Removal remover() throws Exception {
+            removers++;
+            return Apn3Routes.Kernel.super.remover();
+        }
         public boolean legacyConflict(String ip) { return ip.equals(legacy); }
 
         public String table(int table) {
@@ -363,7 +429,9 @@ public class Apn3RoutesTest {
         }
         public boolean matches(Apn3Link route) { return index == route.index; }
         public boolean dead(int pid, long start) { return dead.contains(pid + ":" + start); }
-        public void event(String name, String detail) {}
+        public void event(String name, String detail) {
+            if (name.equals("route_cleanup")) summary = detail;
+        }
         public void failure(String name, Throwable reason) {
             if (name.startsWith("orphan_cleanup_table_")) { orphans++; return; }
             assertEquals("route_remove_already_absent", name);

@@ -57,23 +57,42 @@ final class Apn3Store {
     }
 
     <T> T locked(Work<T> work) throws Exception {
-        if (local.isHeldByCurrentThread() || !local.tryLock(3, TimeUnit.SECONDS))
-            throw new IOException("APN3 local lock busy");
-        try { return transaction(work); }
+        long started = System.nanoTime();
+        Apn3Timing timing = Apn3Timing.current();
+        try {
+            if (local.isHeldByCurrentThread() || !local.tryLock(3, TimeUnit.SECONDS))
+                throw new IOException("APN3 local lock busy");
+        } finally {
+            if (timing != null) timing.lockWait += System.nanoTime() - started;
+        }
+        try { return transaction(work, timing); }
         finally { local.unlock(); }
     }
 
-    private <T> T transaction(Work<T> work) throws Exception {
+    private static FileLock timedLock(FileChannel file, Apn3Timing timing) throws Exception {
+        long started = System.nanoTime();
+        try { return take(file); }
+        finally {
+            if (timing != null) timing.lockWait += System.nanoTime() - started;
+        }
+    }
+
+    private <T> T transaction(Work<T> work, Apn3Timing timing) throws Exception {
         check(dir, true);
         if (!Files.notExists(lock, LinkOption.NOFOLLOW_LINKS)) check(lock, false);
         try (FileChannel file = FileChannel.open(lock, StandardOpenOption.CREATE,
                 StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
             check(lock, false);
-            try (FileLock ignored = take(file)) {
-                JSONObject state = read();
-                T result = work.apply(state);
-                lastRevision = state.optString("revision");
-                return result;
+            try (FileLock ignored = timedLock(file, timing)) {
+                long acquired = System.nanoTime();
+                try {
+                    JSONObject state = read();
+                    T result = work.apply(state);
+                    lastRevision = state.optString("revision");
+                    return result;
+                } finally {
+                    if (timing != null) timing.unlock(acquired);
+                }
             }
         }
     }
@@ -100,6 +119,15 @@ final class Apn3Store {
     }
 
     void save(JSONObject state) throws Exception {
+        long started = System.nanoTime();
+        try { write(state); }
+        finally {
+            Apn3Timing timing = Apn3Timing.current();
+            if (timing != null) timing.save += System.nanoTime() - started;
+        }
+    }
+
+    private void write(JSONObject state) throws Exception {
         String revision = UUID.randomUUID().toString();
         byte[] bytes = state.put("revision", revision).toString().getBytes(StandardCharsets.UTF_8);
         if (bytes.length > LIMIT) throw new IOException("APN3 registry exceeds size limit");

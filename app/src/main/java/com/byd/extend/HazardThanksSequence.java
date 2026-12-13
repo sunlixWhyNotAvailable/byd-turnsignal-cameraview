@@ -9,6 +9,15 @@ final class HazardThanksSequence {
     static final int SOUND_TARGET_REACHED = 3;
     static final int SOUND_INVALID = -1;
     static final int SOUND_AMBIGUOUS = -2;
+    static final int SOUND_PENDING = 4;
+    static final int SOUND_CONFIRMED = 5;
+    static final long CONFIRM_MS = 100;
+    private long pendingAt = -1, pulseAt = -1;
+    private boolean freshPause;
+
+    long pendingAt() { return pendingAt; }
+    long pulseAt() { return pulseAt; }
+    boolean confirmationExpired(long now) { return pendingAt >= 0 && now - pendingAt > CONFIRM_MS; }
 
     private enum Phase { IDLE, WAITING, FLASHING, RETURNING }
     private Phase phase = Phase.IDLE;
@@ -46,6 +55,8 @@ final class HazardThanksSequence {
         lastSound = sound;
         cycleStarted = false;
         hazardsModeSeen = false;
+        pendingAt = pulseAt = -1;
+        freshPause = false;
         this.activatedAtMs = activatedAtMs;
         modeOrder.reset(activatedAtMs);
         stalkOrder.reset(activatedAtMs);
@@ -57,6 +68,7 @@ final class HazardThanksSequence {
     boolean waiting() { return phase == Phase.WAITING; }
     boolean returning() { return phase == Phase.RETURNING; }
     String timeoutReason() {
+        if (pendingAt >= 0) return "hazard_confirmation_timeout";
         return waiting() ? "pause_timeout" : returning() ? "return_timeout"
                 : "no_complete_cycle_within_timeout";
     }
@@ -64,7 +76,7 @@ final class HazardThanksSequence {
     boolean readyToActivate() {
         return waiting() && (originalDirection == 0
                 ? mode == 1 && Integer.valueOf(3).equals(lastSound)
-                : mode == originalDirection && Integer.valueOf(2).equals(lastSound));
+                : mode == originalDirection && freshPause && Integer.valueOf(2).equals(lastSound));
     }
     void activate(long now) {
         if (!readyToActivate()) throw new IllegalStateException("No observed pause for hazard start");
@@ -144,18 +156,35 @@ final class HazardThanksSequence {
         if (!active()) return SOUND_INVALID;
         if (!knownSound(sound)) {
             lastSound = null;
+            freshPause = false;
+            pendingAt = pulseAt = -1;
             cycleStarted = false;
             return SOUND_INVALID;
         }
+        if (pendingAt >= 0) {
+            // Mode callbacks alone cannot prove that the same pulse is still high.
+            if (now < pendingAt || confirmationExpired(now) || sound != 1) return SOUND_AMBIGUOUS;
+            if (!hazardsModeSeen || mode != 6) return SOUND_UNCHANGED;
+            pendingAt = -1;
+            cycleStarted = true;
+            return SOUND_CONFIRMED;
+        }
         if (sound.equals(lastSound)) return SOUND_UNCHANGED;
         if (waiting() || returning()) {
+            freshPause = Integer.valueOf(1).equals(lastSound) && sound == 2;
             lastSound = sound;
             return SOUND_EDGE;
         }
 
         boolean cycle = lastSound != null && lastSound == 1 && sound == 2 && cycleStarted;
         if (lastSound != null && (lastSound == 2 || lastSound == 3) && sound == 1) {
-            if (!hazardsModeSeen || mode != 6) return SOUND_AMBIGUOUS;
+            pulseAt = now;
+            if (!hazardsModeSeen) {
+                pendingAt = now;
+                lastSound = sound;
+                return SOUND_PENDING;
+            }
+            if (mode != 6) return SOUND_AMBIGUOUS;
             cycleStarted = true;
         }
         if (cycle) {
@@ -165,13 +194,15 @@ final class HazardThanksSequence {
             deadlineAt = now + NO_CYCLE_TIMEOUT_MS;
         }
         if (sound == 3) cycleStarted = false;
+        if (!cycleStarted) pulseAt = -1;
         lastSound = sound;
         if (completed >= target) return SOUND_TARGET_REACHED;
         return cycle ? SOUND_CYCLE : SOUND_EDGE;
     }
 
     boolean timeoutDue(long expectedGeneration, long now) {
-        return active() && expectedGeneration == generation && now >= deadlineAt;
+        return active() && expectedGeneration == generation
+                && (now >= deadlineAt || confirmationExpired(now));
     }
 
     static boolean inputOccurredDuring(long requestedAt, long startAt, long endAt) {
@@ -183,6 +214,7 @@ final class HazardThanksSequence {
     void cancel() {
         if (!active()) return;
         phase = Phase.IDLE;
+        pendingAt = pulseAt = -1;
         generation++;
         cycleStarted = false;
     }

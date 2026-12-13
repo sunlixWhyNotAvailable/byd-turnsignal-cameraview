@@ -734,7 +734,26 @@ final class TurnSignalGuardRuntime {
 
         Integer previousSound = hazardThanks.lastSound();
         int previousCycles = hazardThanks.completed();
+        long pendingAt = hazardThanks.pendingAt();
         int observation = hazardThanks.observeSound(sound, receivedAt);
+        if (observation == HazardThanksSequence.SOUND_PENDING) {
+            emit("hazard_thanks_early_pulse", "generation", generation, "received_ms", receivedAt,
+                    "mode", lastHazardThanksMode, "stalk", lastHazardThanksStalk,
+                    "confirmation_ms", HazardThanksSequence.CONFIRM_MS);
+            // Re-read all three signals on the handler, after already-queued driver callbacks.
+            postTimer(() -> {
+                if (hazardThanks.generation() == generation && hazardThanks.pendingAt() == receivedAt)
+                    pollHazardThanks();
+            }, 0);
+            postTimer(() -> {
+                if (hazardThanks.generation() == generation && hazardThanks.pendingAt() == receivedAt
+                        && hazardThanks.confirmationExpired(SystemClock.elapsedRealtime()))
+                    finishHazardThanks("hazard_confirmation_timeout", "cancelled", "");
+            }, HazardThanksSequence.CONFIRM_MS + 1);
+        } else if (observation == HazardThanksSequence.SOUND_CONFIRMED) {
+            emit("hazard_thanks_pulse_confirmation", "generation", generation, "confirmed", true,
+                    "received_ms", receivedAt, "delay_ms", receivedAt - pendingAt);
+        }
         if (observation == HazardThanksSequence.SOUND_AMBIGUOUS) {
             finishHazardThanks("ambiguous_hazard_cycle", "cancelled",
                     "sound=" + sound + ", last_mode=" + lastHazardThanksMode);
@@ -855,6 +874,10 @@ final class TurnSignalGuardRuntime {
         int target = hazardThanks.target();
         boolean owned = hazardThanksOwnsRequest;
         long windowStart = activeHazardThanksWindowStartAt;
+        if (hazardThanks.pendingAt() >= 0) {
+            emit("hazard_thanks_pulse_confirmation", "generation", generation, "confirmed", false,
+                    "reason", reason, "delay_ms", SystemClock.elapsedRealtime() - hazardThanks.pendingAt());
+        }
         hazardThanks.cancel();
         lastHazardThanksStalk = -1;
         lastHazardThanksMode = -1;
@@ -884,6 +907,23 @@ final class TurnSignalGuardRuntime {
             }
         }
         long windowEnd = SystemClock.elapsedRealtime();
+        if (owned && (reason.startsWith("manual_stalk_") || reason.startsWith("mode_left_hazards_"))) {
+            int direction = hazardThanks.originalDirection();
+            long cancelled = hazardThanks.generation();
+            postTimer(() -> {
+                if (!started || hazardThanks.generation() != cancelled || hazardThanks.active()) return;
+                Integer stalk = readHazardThanksSignal(HAZARD_THANKS_LIGHT_DEVICE,
+                        HAZARD_THANKS_STALK_FID, "stalk", "after_cancel");
+                Integer mode = readHazardThanksSignal(HAZARD_THANKS_LIGHT_DEVICE,
+                        HAZARD_THANKS_MODE_FID, "mode", "after_cancel");
+                Integer sound = readHazardThanksSignal(HAZARD_THANKS_SOUND_DEVICE,
+                        HAZARD_THANKS_SOUND_FID, "instrument_sound", "after_cancel");
+                emit("hazard_thanks_after_cancel", "generation", generation, "reason", reason,
+                        "stalk", stalk, "mode", mode, "sound", sound, "original_direction", direction,
+                        "direction_returned", direction != 0 && Integer.valueOf(direction).equals(mode),
+                        "since_release_ms", SystemClock.elapsedRealtime() - windowEnd);
+            }, PERIOD_MS);
+        }
         boolean awaitReturn = "complete".equals(result) && owned && releaseStatus == 0
                 && hazardThanks.originalDirection() != 0;
         if (owned && !awaitReturn) discardHazardGuardContinuation(reason);
@@ -1452,6 +1492,7 @@ final class TurnSignalGuardRuntime {
             finishHazardThanks(hazardThanks.timeoutReason(), "cancelled", "");
             return;
         }
+        int previousStalk = lastHazardThanksStalk, previousMode = lastHazardThanksMode;
         if (observeStalk) {
             String rejection = hazardThanks.stalkObservationRejection(readStartedMs, observedMs);
             if (rejection != null) {
@@ -1492,8 +1533,16 @@ final class TurnSignalGuardRuntime {
         String stalkCancellation = observeStalk ? hazardThanks.observeStalk(stalk) : null;
         String modeCancellation = observeMode ? hazardThanks.observeMode(mode) : null;
         String reason = stalkCancellation != null ? stalkCancellation : modeCancellation;
-        if (reason != null) finishHazardThanks(reason, "cancelled", "");
-        else if (observeMode && hazardThanks.returnObserved()) {
+        if (reason != null) {
+            emit("hazard_thanks_interruption", "generation", hazardThanks.generation(),
+                    "reason", reason, "observation_source", source, "observed_ms", observedMs,
+                    "processed_ms", SystemClock.elapsedRealtime(), "read_started_ms", readStartedMs,
+                    "previous_stalk", previousStalk, "stalk", stalk, "previous_mode", previousMode,
+                    "mode", mode, "live_stalk", observeStalk, "live_mode", observeMode,
+                    "last_sound", hazardThanks.lastSound(), "completed", hazardThanks.completed(),
+                    "pulse_start_ms", hazardThanks.pulseAt(), "original_direction", hazardThanks.originalDirection());
+            finishHazardThanks(reason, "cancelled", "");
+        } else if (observeMode && hazardThanks.returnObserved()) {
             resolveHazardThanksReturn(hazardThanks.directionReturned()
                     ? "direction_returned" : "mode_after_release_" + mode, "", observedMs);
         }

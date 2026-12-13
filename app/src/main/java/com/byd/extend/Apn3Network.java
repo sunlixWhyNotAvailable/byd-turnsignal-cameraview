@@ -18,6 +18,7 @@ import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import org.json.*;
 
 /** Viewing-helper-only APN3 egress. Never changes an ordinary Android network or wakes the display. */
@@ -43,7 +44,14 @@ public final class Apn3Network implements AutoCloseable {
         }
     };
     private Apn3Store store;
-    private Apn3Routes routes;
+    private volatile Apn3Routes routes;
+    private static final class Requests {
+        final Apn3Work<Void> addresses = new Apn3Work<>();
+        final Apn3Work<List<InetAddress>> names = new Apn3Work<>();
+        final Apn3Work.Queue queue = new Apn3Work.Queue();
+    }
+    private volatile Requests requests = new Requests();
+    private final Object socketLock = new Object();
     private Apn3Link link;
     private volatile Set<String> pinned = Collections.emptySet();
     private volatile boolean switching, retainUntilExit;
@@ -60,16 +68,16 @@ public final class Apn3Network implements AutoCloseable {
     public static AutoCloseable trackTurn(okhttp3.Call call) {
         Apn3Network n = current;
         if (n == null) return () -> {};
-        synchronized (n.routeLock) {
+        synchronized (n.socketLock) {
             if (n.switching || n.closed) call.cancel();
             else n.turnCalls.add(call);
         }
-        return () -> { synchronized (n.routeLock) { n.turnCalls.remove(call); } };
+        return () -> { synchronized (n.socketLock) { n.turnCalls.remove(call); } };
     }
 
     private void cancelLookups() {
         List<okhttp3.Call> pending;
-        synchronized (routeLock) {
+        synchronized (socketLock) {
             for (DatagramSocket socket : dnsSockets) socket.close();
             dnsSockets.clear();
             pending = new ArrayList<>(turnCalls);
@@ -100,14 +108,20 @@ public final class Apn3Network implements AutoCloseable {
             if (add && (switching || !stillAllowed(target)
                     || target.table != Apn3Link.policy(command("ip", "-4", "rule", "show"))))
                 throw new IOException("APN3 egress changed before add: " + target);
-            String method = add ? "addPolicyRoute" : "removePolicyRoute";
-            try {
-                Class.forName("android.os.INetworkManagementService").getMethod(method, String.class,
-                        String.class, String.class, int.class).invoke(service(), host + "/32", "0.0.0.0",
-                        target.iface, target.table);
-            } catch (InvocationTargetException error) {
-                throw new IOException(method + " rejected destination=" + host + " " + target, error.getCause());
-            }
+            if (add) writePolicy(service(), policyMethod("addPolicyRoute"), host, target);
+            else remover().remove(host, target);
+        }
+        public Apn3Routes.Removal remover() throws Exception {
+            Object manager = service();
+            Method method = policyMethod("removePolicyRoute");
+            return (host, target) -> {
+                if (!((IInterface) manager).asBinder().isBinderAlive())
+                    throw new IOException("network_management binder died during cleanup");
+                writePolicy(manager, method, host, target);
+            };
+        }
+        public void timing(String name, String details) {
+            CameraViewingDiagnostics.verbose("apn3_" + name, "cellular", () -> details);
         }
         public boolean dead(int pid, long start) throws Exception {
             if (pid == Process.myPid()) return start != processStart;
@@ -408,6 +422,11 @@ public final class Apn3Network implements AutoCloseable {
             boolean same = next != null && next.same(link);
             boolean retire = routes != null && (!same || !active || drainPending
                     || !routes.valid(verifyPaths.getAndSet(false)));
+            if (retire) {
+                startAllowed = false;
+                setActive(false, "network_or_claim_changed");
+                cancelLookups();
+            }
             if (globalStop || routes != null && next != null && !same) {
                 operation = "drain_generation";
                 if (routes != null) routes.drain();
@@ -423,6 +442,7 @@ public final class Apn3Network implements AutoCloseable {
                 operation = "begin_generation";
                 startAllowed = false;
                 synchronized (routeLock) {
+                    requests = new Requests();
                     routes = newSession();
                     routes.begin(next);
                     link = next;
@@ -521,6 +541,22 @@ public final class Apn3Network implements AutoCloseable {
                     }
                 });
         } catch (Exception error) { failure("power_subscription", error); }
+    }
+    private static Method policyMethod(String name) throws Exception {
+        return Class.forName("android.os.INetworkManagementService").getMethod(name, String.class,
+                String.class, String.class, int.class);
+    }
+    private static void writePolicy(Object manager, Method method, String host, Apn3Link target)
+            throws Exception {
+        long started = System.nanoTime();
+        try {
+            method.invoke(manager, host + "/32", "0.0.0.0", target.iface, target.table);
+        } catch (InvocationTargetException error) {
+            throw new IOException(method.getName() + " rejected destination=" + host + " " + target, error.getCause());
+        } finally {
+            Apn3Timing timing = Apn3Timing.current();
+            if (timing != null) timing.binder += System.nanoTime() - started;
+        }
     }
     private static Object service() throws Exception {
         IBinder binder = (IBinder) Class.forName("android.os.ServiceManager").getMethod("getService", String.class)
@@ -628,17 +664,31 @@ public final class Apn3Network implements AutoCloseable {
         return error instanceof InvocationTargetException && error.getCause() != null ? error.getCause() : error;
     }
 
-    private void ensure(String host) throws Exception { ensure(host, false); }
-
     private void ensure(String host, boolean preparing) throws Exception {
+        ensure(host, requests, preparing, preparing, () -> true);
+    }
+
+    private void ensure(String host, Requests group, boolean priority, boolean preparing,
+                        BooleanSupplier needed) throws Exception {
         if (!Apn3Link.ipv4(host)) throw new IOException("APN3 requires a unicast IPv4 destination: " + host);
-        synchronized (routeLock) {
-            if ((!active && !preparing) || routes == null || !stillAllowed(link)) {
-                if (active) schedule();
-                throw new IOException("APN3 egress no longer permitted");
-            }
-            routes.claim(host);
-        }
+        BooleanSupplier live = () -> group == requests && !closed && (preparing || active && !switching)
+                && needed.getAsBoolean();
+        if (priority) group.queue.promote(host);
+        group.addresses.join(host, live, demand -> {
+            group.queue.write(host, priority, demand, authorized -> {
+                synchronized (routeLock) {
+                    Apn3Work.check(authorized);
+                    if (routes == null || !stillAllowed(link)) {
+                        if (active) schedule();
+                        throw new IOException("APN3 egress no longer permitted");
+                    }
+                    Apn3Work.check(authorized);
+                    routes.claim(host, verifyPaths.get(), authorized);
+                }
+                return null;
+            });
+            return null;
+        });
     }
     private static boolean missingRoute(Throwable error) throws ReflectiveOperationException {
         for (int depth = 0; error != null && depth < 16; depth++, error = error.getCause()) {
@@ -680,6 +730,14 @@ public final class Apn3Network implements AutoCloseable {
         return result;
     }
     private static String commandOptional(String... args) throws Exception {
+        long started = System.nanoTime();
+        try { return executeIp(args); }
+        finally {
+            Apn3Timing timing = Apn3Timing.current();
+            if (timing != null) timing.command += System.nanoTime() - started;
+        }
+    }
+    private static String executeIp(String... args) throws Exception {
         java.lang.Process process = new ProcessBuilder(args).redirectErrorStream(true).start();
         // A table can exceed pipe capacity. Drain while ip runs, including on a large shared table.
         FutureTask<String> reader = new FutureTask<>(() -> {
@@ -712,8 +770,29 @@ public final class Apn3Network implements AutoCloseable {
     }
 
     public static List<InetAddress> resolve(String host) throws UnknownHostException {
+        return resolve(host, () -> true);
+    }
+
+    public static List<InetAddress> resolve(String host, BooleanSupplier needed) throws UnknownHostException {
+        try (Apn3Timing timing = new Apn3Timing()) {
+            long lookup = dnsSequence.incrementAndGet();
+            try { return lookup(host, needed, lookup); }
+            finally {
+                if (!needed.getAsBoolean() || Apn3Timing.ms(System.nanoTime() - timing.start) >= 15_000) {
+                    CameraViewingDiagnostics.detail("apn3_dns_timing", "vdo",
+                            "lookup=" + lookup + " " + timing.summary());
+                } else {
+                    CameraViewingDiagnostics.verbose("apn3_dns_timing", "vdo",
+                            () -> "lookup=" + lookup + " " + timing.summary());
+                }
+            }
+        }
+    }
+    private static List<InetAddress> lookup(String host, BooleanSupplier needed, long lookup)
+            throws UnknownHostException {
         Apn3Network n = current;
-        long lookup = dnsSequence.incrementAndGet(), started = SystemClock.elapsedRealtime();
+        Requests group = n == null ? null : n.requests;
+        long started = SystemClock.elapsedRealtime();
         boolean apn3;
         String state;
         if (n == null) {
@@ -729,7 +808,7 @@ public final class Apn3Network implements AutoCloseable {
         CameraViewingDiagnostics.detail("apn3_dns_start", "vdo", context);
         try {
             if (n != null && n.switching) throw new UnknownHostException("APN3 handover in progress");
-            List<InetAddress> result = apn3 ? n.resolveApn3(host) : Arrays.asList(InetAddress.getAllByName(host));
+            List<InetAddress> result = apn3 ? n.resolveApn3(host, group, needed) : Arrays.asList(InetAddress.getAllByName(host));
             if (!apn3 && n != null && !n.pinned.isEmpty()) {
                 result = new ArrayList<>(result);
                 result.removeIf(ip -> n.pinned.contains(ip.getHostAddress()));
@@ -747,48 +826,76 @@ public final class Apn3Network implements AutoCloseable {
             throw error;
         }
     }
-    private List<InetAddress> resolveApn3(String host) throws UnknownHostException {
+    private List<InetAddress> resolveApn3(String host, Requests group, BooleanSupplier needed)
+            throws UnknownHostException {
         try {
-            if (host.matches("[0-9.]+")) { ensure(host); return Collections.singletonList(InetAddress.getByName(host)); }
-            ensure("1.1.1.1");
-            int id = new java.security.SecureRandom().nextInt(65536);
-            byte[] query = Apn3Packets.dnsQuery(host, id);
-            DatagramSocket querySocket;
-            Apn3Routes session;
-            synchronized (routeLock) {
-                if (switching || !active || routes == null) throw new IOException("APN3 DNS session retired");
-                session = routes;
-                querySocket = new DatagramSocket(new InetSocketAddress(source, 0));
-                dnsSockets.add(querySocket);
-            }
-            try (DatagramSocket socket = querySocket) {
-                socket.setSoTimeout(8000); socket.connect(InetAddress.getByName("1.1.1.1"), 53);
-                socket.send(new DatagramPacket(query, query.length));
-                DatagramPacket reply = new DatagramPacket(new byte[4096], 4096); socket.receive(reply);
-                List<InetAddress> answers = Apn3Packets.dnsAnswers(Arrays.copyOf(reply.getData(), reply.getLength()), id);
+            BooleanSupplier live = () -> group == requests && active && !closed && !switching
+                    && needed.getAsBoolean();
+            return group.names.join(host.toLowerCase(Locale.ROOT), live, demand -> {
+                if (host.matches("[0-9.]+")) {
+                    ensure(host, group, true, false, demand);
+                    return Collections.singletonList(InetAddress.getByName(host));
+                }
+                ensure("1.1.1.1", group, true, false, demand);
+                List<InetAddress> answers = query(host, demand);
                 List<InetAddress> usable = new ArrayList<>();
                 Exception first = null;
-                for (InetAddress address : answers) {
-                    try {
-                        synchronized (routeLock) {
-                            if (session != routes) throw new IOException("APN3 DNS answer for retired session");
-                            ensure(address.getHostAddress());
+                long start = System.nanoTime();
+                try {
+                    for (InetAddress address : answers) {
+                        Apn3Work.check(demand);
+                        try {
+                            ensure(address.getHostAddress(), group, true, false, demand);
                             usable.add(address);
+                        } catch (Exception error) {
+                            failure("dns_address_route", error);
+                            if (first == null) first = error; else first.addSuppressed(error);
                         }
                     }
-                    catch (Exception error) {
-                        failure("dns_address_route", error);
-                        if (first == null) first = error; else first.addSuppressed(error);
-                    }
+                } finally {
+                    Apn3Timing.current().addresses += System.nanoTime() - start;
                 }
                 if (usable.isEmpty()) throw first == null ? new IOException("No usable APN3 DNS address") : first;
-                return usable;
-            } finally {
-                synchronized (routeLock) { dnsSockets.remove(querySocket); }
-            }
+                return Collections.unmodifiableList(usable);
+            });
         } catch (Exception error) {
-            failure("dns", error); UnknownHostException wrapped = new UnknownHostException("APN3 DNS: " + host);
-            wrapped.initCause(error); throw wrapped;
+            failure("dns", error);
+            UnknownHostException wrapped = new UnknownHostException("APN3 DNS: " + host);
+            wrapped.initCause(error);
+            throw wrapped;
+        }
+    }
+
+    private List<InetAddress> query(String host, BooleanSupplier needed) throws Exception {
+        int id = new java.security.SecureRandom().nextInt(65536);
+        byte[] query = Apn3Packets.dnsQuery(host, id);
+        Apn3Work.check(needed);
+        try (DatagramSocket socket = new DatagramSocket(new InetSocketAddress(source, 0))) {
+            synchronized (socketLock) {
+                Apn3Work.check(needed);
+                dnsSockets.add(socket);
+            }
+            long started = System.nanoTime();
+            try {
+                socket.connect(InetAddress.getByName("1.1.1.1"), 53);
+                socket.send(new DatagramPacket(query, query.length));
+                DatagramPacket reply = new DatagramPacket(new byte[4096], 4096);
+                long until = SystemClock.elapsedRealtime() + 8000;
+                while (true) {
+                    Apn3Work.check(needed);
+                    long remaining = until - SystemClock.elapsedRealtime();
+                    if (remaining <= 0) throw new SocketTimeoutException("APN3 DNS receive deadline");
+                    socket.setSoTimeout((int) Math.min(250, remaining));
+                    try { socket.receive(reply); break; }
+                    catch (SocketTimeoutException slice) {
+                        if (SystemClock.elapsedRealtime() >= until) throw slice;
+                    }
+                }
+                return Apn3Packets.dnsAnswers(Arrays.copyOf(reply.getData(), reply.getLength()), id);
+            } finally {
+                Apn3Timing.current().udp += System.nanoTime() - started;
+                synchronized (socketLock) { dnsSockets.remove(socket); }
+            }
         }
     }
     /** JNI callback returns an exact failure string rather than discarding a Java exception. */
@@ -798,14 +905,17 @@ public final class Apn3Network implements AutoCloseable {
         if (n == null) return "";
         if (n.switching || n.closed) return "APN3 handover in progress";
         if (!n.active) return n.pinned.contains(address) ? "Destination still routed through APN3: " + address : "";
-        try { n.ensure(address); return ""; }
+        try (Apn3Timing timing = new Apn3Timing()) {
+            try { n.ensure(address, false); return ""; }
+            finally { CameraViewingDiagnostics.verbose("apn3_native_timing", "cellular", timing::summary); }
+        }
         catch (Exception error) { n.failure("native_destination", error); return CellularRecovery.diagnosticDetail(error, "apn3_native_route"); }
     }
     public static void prepareCandidate(String candidate) throws Exception {
         Apn3Network n = current; if (n == null || !n.active) return;
         String[] fields = candidate.trim().split("\\s+");
         if (fields.length < 6) throw new IOException("Malformed ICE candidate");
-        for (InetAddress address : resolve(fields[4])) n.ensure(address.getHostAddress());
+        resolve(fields[4]); // APN3 resolution already prepares each returned address.
     }
     public static String prepareSdp(String sdp) {
         if (!usingApn3()) return sdp;

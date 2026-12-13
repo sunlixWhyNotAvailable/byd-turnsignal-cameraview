@@ -26,6 +26,52 @@ public class AccessibilityDumpStateTest {
         assertFalse(state.contains("Home Automation"));
     }
 
+    @Test public void retainsCrashedServicesWithoutFollowingWindows() {
+        String state = AccessibilitySettingsWriter.serviceBindingState(DUMP.replace("}]\n\nWindow[",
+                "}\n    Crashed services:{{com.example/.Other}}]\n\nWindow[").replace("Ui Automation[", "UiAutomation["));
+        assertTrue(state.contains("UiAutomation["));
+        assertTrue(state.contains("Crashed services:{{com.example/.Other}}"));
+        assertFalse(state.contains("Window["));
+        assertEquals("", AccessibilitySettingsWriter.serviceBindingState(
+                "User state[\nWindow[title=Private chat]\nBinding services:{}"));
+    }
+
+    @Test public void android12AutomationAfterClientListKeepsOnlyMarkerForRequestedUser() {
+        String dump = "User state[\n attributes:{id=10, value=true}\n Bound services:{foreign}\n Binding services:{}\n"
+                + "User state[\n attributes:{id=0, value=true}\n Bound services:{}\n Binding services:{}\n"
+                + " Crashed services:{}\n Client list info:{sensitive}\nUi Automation[eventTypes=ALL]\n"
+                + "Window[title=private]\n";
+        String state = AccessibilitySettingsWriter.serviceBindingState(dump, 0);
+        assertTrue(state.contains("Ui Automation[present]"));
+        assertFalse(state.contains("foreign"));
+        assertFalse(state.contains("private"));
+        assertFalse(state.contains("sensitive"));
+        assertEquals("", AccessibilitySettingsWriter.serviceBindingState(dump, 11));
+    }
+
+    @Test public void incidentOnlyReportsComponentsAndKnownAutomationProcesses() {
+        assertEquals("a/.One:b/b.Two:[invalid]", AccessibilitySettingsWriter.componentList(
+                "a/.One:b/b.Two:secret value"));
+        assertEquals("unset", AccessibilitySettingsWriter.componentList(null));
+        assertEquals("41/uiautomator,42/io.appium.uiautomator2.server",
+                AccessibilitySettingsWriter.automationProcesses(" PID NAME\n 41 uiautomator\n"
+                        + "42 io.appium.uiautomator2.server\n43 private.app\n44 uiautomator --password=secret"));
+    }
+
+    @Test public void snapshotsKeepTheirOwnDisconnectWhenRepairWinsOrFails() {
+        AccessibilityIncident.Incident first = new AccessibilityIncident.Incident("first", 1);
+        first.writing(300);
+        first.writing(600);
+        first.connected = 1100;
+        AccessibilityIncident.Incident second = new AccessibilityIncident.Incident("second", 5000);
+        second.writing(5300);
+        assertEquals("before_repair", first.phaseAt(290));
+        assertEquals("repair_started", first.phaseAt(301));
+        assertEquals("reconnected", first.phaseAt(1200));
+        assertEquals("before_repair", second.phaseAt(5100));
+        assertEquals("repair_started", second.phaseAt(7000));
+    }
+
     @Test public void unknownFormatKeepsNoWindowContent() {
         assertEquals("", AccessibilitySettingsWriter.serviceBindingState(
                 "Window[title=Private chat]\nsomething else"));

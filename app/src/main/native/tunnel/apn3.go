@@ -49,8 +49,11 @@ func init() {
 		d := net.Dialer{}
 		if source != "" {
 			address = "1.1.1.1:53"
-			if err := routeCallback("1.1.1.1"); err != nil {
+			if err := egress.Prepare(address); err != nil {
 				return nil, err
+			}
+			if egress.Source() != source {
+				return nil, errors.New("APN3 source changed during DNS preparation")
 			}
 			if network == "tcp" {
 				d.LocalAddr = &net.TCPAddr{IP: net.ParseIP(source)}
