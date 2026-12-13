@@ -64,6 +64,9 @@ data class DistanceWidgetSettings(
     val tablet: DistanceWidgetProfile = DistanceWidgetProfile(sizePercent = 50, transparency = 30,
         borderColor = 0xFF54D898.toInt(), x = 0f, y = 56f, backgroundPercent = 80),
     val cluster: DistanceWidgetProfile = DistanceWidgetProfile(),
+    val tabletSr: Boolean = false,
+    val srProfile: DistanceWidgetProfile? = null,
+    val sr: SrSceneSettings = SrSceneSettings(),
     val hiddenByButton: Boolean = false,
     val adasFrontOffsetCm: Int = 0,
     val adasRearOffsetCm: Int = 0,
@@ -73,10 +76,31 @@ data class DistanceWidgetSettings(
     init {
         AdasDistanceModel.Calibration.validate(adasFrontOffsetCm, adasRearOffsetCm, adasLeftOffsetCm, adasRightOffsetCm)
     }
-    val profile get() = if (target == DistanceTarget.Tablet) tablet else cluster
+    val usesSr get() = target == DistanceTarget.Tablet && tabletSr
+    val profile get() = when {
+        usesSr -> srProfile ?: initialSrProfile()
+        target == DistanceTarget.Tablet -> tablet
+        else -> cluster
+    }
 
-    fun withProfile(value: DistanceWidgetProfile) =
-        if (target == DistanceTarget.Tablet) copy(tablet = value) else copy(cluster = value)
+    fun withProfile(value: DistanceWidgetProfile) = when {
+        usesSr -> copy(srProfile = value)
+        target == DistanceTarget.Tablet -> copy(tablet = value)
+        else -> copy(cluster = value)
+    }
+
+    fun placement(value: DistanceWidgetProfile, width: Float, height: Float): DistanceWidgetFrame {
+        if (!usesSr) return value.frame(width, height)
+        val fullWidth = minOf(width, height * SrSceneSettings.ASPECT) * value.sizePercent / 100f
+        val crop = sr.crop(fullWidth, fullWidth / SrSceneSettings.ASPECT)
+        return crop.copy(x = (width - crop.width) * value.x / 100f, y = (height - crop.height) * value.y / 100f)
+    }
+
+
+    private fun initialSrProfile() = tablet.copy(sizePercent = 50, backgroundPercent = 100)
+
+    fun selectSr(value: Boolean) = copy(tabletSr = value,
+        srProfile = srProfile ?: if (value) initialSrProfile() else null)
 
     fun toggleVisibility() = copy(hiddenByButton = !hiddenByButton)
 
@@ -120,6 +144,9 @@ data class DistanceWidgetSettings(
         put("format", format.name)
         put("tablet", tablet.encode())
         put("cluster", cluster.encode())
+        put("tabletSr", tabletSr)
+        srProfile?.let { put("srProfile", it.encode()) }
+        put("sr", sr.encode())
         put("hiddenByButton", hiddenByButton)
         put("adasFrontOffsetCm", adasFrontOffsetCm)
         put("adasRearOffsetCm", adasRearOffsetCm)
@@ -153,6 +180,9 @@ data class DistanceWidgetSettings(
                     ?: DistanceDisplayFormat.Obstacles,
                 tablet = data.optJSONObject("tablet")?.let(DistanceWidgetProfile::decode) ?: legacy,
                 cluster = data.optJSONObject("cluster")?.let(DistanceWidgetProfile::decode) ?: legacy,
+                tabletSr = data.optBoolean("tabletSr", false),
+                srProfile = data.optJSONObject("srProfile")?.let(DistanceWidgetProfile::decode),
+                sr = data.optJSONObject("sr")?.let(SrSceneSettings::decode) ?: SrSceneSettings(),
                 hiddenByButton = data.optBoolean("hiddenByButton", false),
                 adasFrontOffsetCm = calibrationInt(data, "adasFrontOffsetCm"),
                 adasRearOffsetCm = calibrationInt(data, "adasRearOffsetCm"),

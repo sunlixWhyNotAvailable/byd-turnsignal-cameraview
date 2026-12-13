@@ -1,0 +1,22 @@
+<resources>
+    <string name="distance_appearance">"Вид виджета"</string>
+    <string name="distance_schematic">"Схема"</string>
+    <string name="distance_sr_scene">"SR-сцена"</string>
+    <string name="distance_sr_settings">"Настройки SR"</string>
+    <string name="distance_sr_original">"Исходный"</string>
+    <string name="distance_sr_framing">"Кадрирование сцены"</string>
+    <string name="distance_sr_width">"Ширина области"</string>
+    <string name="distance_sr_height">"Высота области"</string>
+    <string name="distance_sr_zoom">"Масштаб"</string>
+    <string name="distance_sr_pan_x">"Смещение X"</string>
+    <string name="distance_sr_pan_y">"Смещение Y"</string>
+    <string name="distance_sr_offset">"Визуальный отступ контура"</string>
+    <string name="distance_sr_stroke">"Толщина линий"</string>
+    <string name="distance_sr_reset">"Сбросить настройки SR"</string>
+    <string name="distance_sr_reloading">Перезагрузка сцены...</string>
+    <string name="distance_sr_unavailable">Сцена SR недоступна</string>
+    <string name="distance_sr_install">Установите совместимое приложение SR</string>
+    <string name="distance_sr_ended">Сеанс SR завершён. Проверьте журнал диагностики.</string>
+    <string name="distance_sr_power">Для показа SR включите автомобиль.</string>
+    <string name="distance_sr_retry">Повторить</string>
+</resources>

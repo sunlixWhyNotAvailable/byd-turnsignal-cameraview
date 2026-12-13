@@ -2355,6 +2355,10 @@ public final class CameraHelperService extends Service {
             WeatherRefreshAccessibilityService.microphoneEvent(line);
         postRuntime(() -> {
             if (cameraRuntime != null) cameraRuntime.acceptPlatformEvent(line);
+            if (line.contains("\"distance_sr_hidden\"")) {
+                int reason = line.contains("\"install\"") ? R.string.distance_sr_install : R.string.distance_sr_ended;
+                mainHandler.post(() -> Toast.makeText(this, runtimeText(this, reason), Toast.LENGTH_LONG).show());
+            }
             if (line.contains("\"distance_button\"")) {
                 try {
                     org.json.JSONObject event = new org.json.JSONObject(line);

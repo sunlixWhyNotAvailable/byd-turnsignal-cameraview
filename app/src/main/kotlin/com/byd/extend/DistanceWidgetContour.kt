@@ -75,6 +75,14 @@ object DistanceWidgetContour {
         require(readings.size == 8 && maximumCm > 0)
         require(readings.filterNotNull().all { it.cm >= 0 && it.cm <= maximumCm })
         if (readings.all { it == null }) return emptyList()
+        return project(readings, spans) { position, cm, color ->
+            point(position, cm, maximumCm, color, backgroundPercent)
+        }.mapIndexed { index, points -> DistanceContour(points, spans[index].closed) }
+    }
+
+    /** The scheme and the SR road mesh share coverage, seams, gradients and interpolation. */
+    internal fun <T> project(readings: List<DistanceReading?>, spans: List<DistanceContourSpan>,
+        sample: (Float, Float, Int) -> T): List<List<T>> {
         return spans.map { span ->
             val group = span.sectors
             val closed = span.closed
@@ -90,11 +98,10 @@ object DistanceWidgetContour {
                 val b = readings[anchors[high].second]!!
                 val t = if (high == low) 0f else ((position - anchors[low].first) /
                     (anchors[high].first - anchors[low].first)).coerceIn(0f,1f).let { it * it * (3f - 2f * it) }
-                point(position, (a.cm + (b.cm - a.cm) * t).toFloat(), maximumCm,
-                    blend(a.color, b.color, t), backgroundPercent)
+                sample(position, (a.cm + (b.cm - a.cm) * t).toFloat(), blend(a.color, b.color, t))
             }.toMutableList()
             if (closed) points[points.lastIndex] = points.first()
-            DistanceContour(points, closed)
+            points
         }
     }
 

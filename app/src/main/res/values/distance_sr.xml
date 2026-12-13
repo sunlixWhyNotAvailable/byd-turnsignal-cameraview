@@ -1,0 +1,22 @@
+<resources>
+    <string name="distance_appearance">"Widget appearance"</string>
+    <string name="distance_schematic">"Diagram"</string>
+    <string name="distance_sr_scene">"SR scene"</string>
+    <string name="distance_sr_settings">"SR settings"</string>
+    <string name="distance_sr_original">"Original"</string>
+    <string name="distance_sr_framing">"Scene framing"</string>
+    <string name="distance_sr_width">"Frame width"</string>
+    <string name="distance_sr_height">"Frame height"</string>
+    <string name="distance_sr_zoom">"Zoom"</string>
+    <string name="distance_sr_pan_x">"Horizontal offset (X)"</string>
+    <string name="distance_sr_pan_y">"Vertical offset (Y)"</string>
+    <string name="distance_sr_offset">"Visual contour offset"</string>
+    <string name="distance_sr_stroke">"Line thickness"</string>
+    <string name="distance_sr_reset">"Reset SR settings"</string>
+    <string name="distance_sr_reloading">Reloading scene…</string>
+    <string name="distance_sr_unavailable">SR scene is unavailable</string>
+    <string name="distance_sr_install">Install the compatible SR app</string>
+    <string name="distance_sr_ended">SR session ended. Check the diagnostic log.</string>
+    <string name="distance_sr_power">Turn on the car to display SR.</string>
+    <string name="distance_sr_retry">Retry</string>
+</resources>

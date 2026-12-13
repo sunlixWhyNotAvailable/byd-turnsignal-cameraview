@@ -1,0 +1,69 @@
+package com.byd.extend
+
+import org.json.JSONObject
+
+enum class SrPaint(val label: Int) {
+    White(R.string.distance_car_color_white),
+    Beige(R.string.distance_car_color_beige),
+    StoneGrey(R.string.distance_car_color_stone_grey),
+    BlueGrey(R.string.distance_car_color_blue_grey),
+    Black(R.string.distance_car_color_black),
+    Purple(R.string.distance_car_color_purple),
+    Original(R.string.distance_sr_original),
+}
+
+enum class SrCar(val paints: List<SrPaint>) {
+    UKED(listOf(SrPaint.White, SrPaint.Beige, SrPaint.BlueGrey, SrPaint.Black, SrPaint.Purple, SrPaint.Original)),
+    UKE(UKED.paints),
+    SK24(listOf(SrPaint.White, SrPaint.StoneGrey, SrPaint.BlueGrey, SrPaint.Black, SrPaint.Original));
+
+    fun supportedPaint(value: SrPaint?) = value?.takeIf { it in paints } ?: SrPaint.White
+}
+
+data class SrSceneSettings(
+    val model: SrCar = SrCar.UKED,
+    val paint: SrPaint = SrPaint.White,
+    val width: Int = 100, val height: Int = 100,
+    val zoom: Int = 100, val panX: Int = 0, val panY: Int = 0,
+    val offset: Int = 30, val strokeDp: Int = 3,
+) {
+    fun withModel(car: SrCar) = copy(model = car, paint = car.supportedPaint(paint))
+
+    // Clip the fixed scene AFTER zoom and pan. Changing either edge must not move the car.
+    fun crop(viewWidth: Float, viewHeight: Float): DistanceWidgetFrame {
+        val w = viewWidth * width / 100f
+        val h = viewHeight * height / 100f
+        return DistanceWidgetFrame((viewWidth - w) / 2f, (viewHeight - h) / 2f, w, h)
+    }
+
+    fun scene(viewWidth: Float, viewHeight: Float): DistanceWidgetFrame {
+        val w = viewWidth * zoom / 100f
+        val h = viewHeight * zoom / 100f
+        return DistanceWidgetFrame((viewWidth - w) / 2f + viewWidth * panX / 200f,
+            (viewHeight - h) / 2f + viewHeight * panY / 200f, w, h)
+    }
+
+    fun encode() = JSONObject().put("model", model.name).put("paint", paint.name)
+        .put("width", width).put("height", height).put("zoom", zoom)
+        .put("panX", panX).put("panY", panY).put("offset", offset).put("strokeDp", strokeDp)
+
+    companion object {
+        const val ASPECT = 1920f / 1080f
+        fun decode(data: JSONObject): SrSceneSettings {
+            val defaults = SrSceneSettings()
+            val model = SrCar.entries.firstOrNull { it.name == data.optString("model") } ?: defaults.model
+            val paint = if (data.has("paint")) SrPaint.entries.firstOrNull { it.name == data.optString("paint") }
+                else if (data.optBoolean("white", true)) SrPaint.White else SrPaint.Original
+            return SrSceneSettings(
+                model = model,
+                paint = model.supportedPaint(paint),
+                width = data.optInt("width", defaults.width).coerceIn(1, 100),
+                height = data.optInt("height", defaults.height).coerceIn(1, 100),
+                zoom = data.optInt("zoom", defaults.zoom).coerceIn(20, 200),
+                panX = data.optInt("panX", defaults.panX).coerceIn(-100, 100),
+                panY = data.optInt("panY", defaults.panY).coerceIn(-100, 100),
+                offset = data.optInt("offset", defaults.offset).coerceIn(0, 100),
+                strokeDp = data.optInt("strokeDp", defaults.strokeDp).coerceIn(1, 12))
+        }
+    }
+}

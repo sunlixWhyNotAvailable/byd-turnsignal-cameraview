@@ -1,0 +1,204 @@
+package com.byd.extend
+
+import android.content.AttributionSource
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.*
+import android.view.Surface
+import androidx.annotation.RequiresApi
+import com.byd.extend.sr.SrWire
+import java.io.Closeable
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/** Only the existing shell helper owns the SR lease. All blocking work runs on its SR thread. */
+@RequiresApi(32)
+internal class SrTransport(
+    private val shell: Context,
+    private val notify: (Long, Int, String) -> Unit,
+) : Closeable {
+    private var lease: Provider? = null
+    private var scene: IBinder? = null
+    @Volatile private var uid = -1
+    @Volatile private var current = 0L
+    @Volatile private var retiring = false
+    private val ended = CountDownLatch(1)
+    private val callback = object : Binder() {
+        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+            if (code != SrWire.STATUS || getCallingUid() != uid) throw SecurityException("Invalid SR status sender")
+            data.enforceInterface(SrWire.TOKEN)
+            val epoch = data.readLong()
+            val state = data.readInt()
+            val evidence = data.readString().orEmpty()
+            if (epoch == current && !retiring) notify(epoch, state, evidence)
+            return true
+        }
+    }
+
+    private class Provider(private val authority: String) : Closeable {
+        private val key = Binder()
+        private val api = Class.forName("android.app.IActivityManager")
+        private val am = Class.forName("android.app.ActivityManager").getMethod("getService").invoke(null)
+        private val remove = api.getMethod("removeContentProviderExternalAsUser", String::class.java,
+            IBinder::class.java, Int::class.javaPrimitiveType)
+        private val invoke = Class.forName("android.content.IContentProvider").getMethod("call",
+            AttributionSource::class.java, String::class.java, String::class.java, String::class.java, Bundle::class.java)
+        private val attribution = AttributionSource.Builder(2000).setPackageName("com.android.shell").build()
+        private val holder = checkNotNull(api.getMethod("getContentProviderExternal", String::class.java,
+            Int::class.javaPrimitiveType, IBinder::class.java, String::class.java)
+            .invoke(am, authority, 0, key, "extend-distance")) { "No provider for $authority" }
+
+        fun call(method: String, data: Bundle? = null): Bundle {
+            val provider = holder.javaClass.getField("provider").get(holder)
+            return checkNotNull(invoke.invoke(provider, attribution, authority, method, null, data) as? Bundle) {
+                "No response from $authority/$method"
+            }
+        }
+
+        override fun close() { remove.invoke(am, authority, key, 0) }
+    }
+
+    private fun verifyAuthority(pm: PackageManager, name: String) {
+        val info = pm.resolveContentProvider(name, 0)
+        require(info?.packageName == SrWire.SR && info.applicationInfo.uid == uid && info.exported) {
+            "Expected signed SR provider $name, resolved ${info?.packageName} uid=${info?.applicationInfo?.uid}"
+        }
+    }
+
+    private fun prepareSource(pm: PackageManager) {
+        val authority = "com.byd.sr.telemetry"
+        verifyAuthority(pm, authority)
+        Provider(authority).use { broker ->
+            val initial = broker.call("status")
+            val deadline = SystemClock.elapsedRealtime() + 7000
+            var process: java.lang.Process? = null
+            val output = StringBuilder()
+            fun sourceLog() = synchronized(output) { output.toString() }
+            var status = initial
+            if (!initial.getBoolean("active")) {
+                val path = pm.getApplicationInfo(SrWire.SR, 0).sourceDir
+                check(File(path).isFile && !path.contains(':')) { "Invalid installed SR APK path" }
+                // Same verified shell publisher used by SR itself. Lifetime is owned by SR's broker.
+                val launcher = ProcessBuilder("/system/bin/app_process", "/system/bin", "SrTelemetryWorker")
+                launcher.environment()["CLASSPATH"] = path
+                process = launcher.redirectErrorStream(true).start()
+                Thread({
+                    try {
+                        process.inputStream.bufferedReader().useLines { lines ->
+                            lines.forEach { line -> synchronized(output) {
+                                output.appendLine(line)
+                                if (output.length > 16384) output.delete(0, output.length - 16384)
+                            } }
+                        }
+                    } catch (e: java.io.IOException) {
+                        synchronized(output) { output.appendLine(e.stackTraceToString()) }
+                    }
+                }, "SrSourceOutput").apply { isDaemon = true; start() }
+                while (!status.getBoolean("active") && SystemClock.elapsedRealtime() < deadline) {
+                    if (!process.isAlive) {
+                        status = broker.call("status")
+                        check(status.getBoolean("active")) { "SrTelemetryWorker exit=${process.exitValue()} ${sourceLog()}" }
+                        break
+                    }
+                    SystemClock.sleep(50)
+                    status = broker.call("status")
+                }
+                check(status.getBoolean("active")) { "SR publisher deadline ${sourceLog()}" }
+            }
+            if (!status.getBoolean("foreground")) {
+                val service = ProcessBuilder("/system/bin/am", "start-foreground-service", "--user", "0", "-a", "com.byd.extend.SR_DISTANCE", "-n",
+                    "com.byd.sr/.service.SRForegroundService").redirectErrorStream(true).start()
+                val result = service.inputStream.bufferedReader().use { it.readText() }
+                val exit = service.waitFor()
+                check(exit == 0 && !result.contains("Error:") && !result.contains("Exception")) {
+                    "SRForegroundService exit=$exit output=$result"
+                }
+            }
+            do {
+                status = broker.call("status")
+                if (status.getBoolean("foreground") && status.getBoolean("client_active") && status.getBoolean("telemetry_ready")) return
+                check(status.getBoolean("active")) { "SR publisher disappeared, exit=${process?.takeUnless { it.isAlive }?.exitValue()} ${sourceLog()}" }
+                SystemClock.sleep(60)
+            } while (SystemClock.elapsedRealtime() < deadline)
+            error("SR snapshot deadline, source=${status.getInt("source_pid")} client=${status.getInt("client_pid")} foreground=${status.getBoolean("foreground")} ready=${status.getBoolean("telemetry_ready")} ${sourceLog()}")
+        }
+    }
+
+    private fun open(epoch: Long) {
+        check(Process.myUid() == 2000 && shell.packageName == "com.android.shell") { "Expected actual shell owner" }
+        val pm = shell.packageManager
+        uid = SrWire.requirePair(pm)
+        check(uid / 100000 == 0) { "SR must be installed in the shell user's profile" }
+        verifyAuthority(pm, SrWire.AUTH)
+        prepareSource(pm)
+        val provider = Provider(SrWire.AUTH)
+        lease = provider
+        val info = provider.call("open", SrWire.identify(epoch).apply { putBinder("owner", callback) })
+        SrWire.check(info)
+        check(info.getLong("epoch") == epoch)
+        val renderer = checkNotNull(info.getBinder("scene")) { "Missing SR owner Binder" }
+        scene = renderer
+        renderer.linkToDeath({
+            ended.countDown()
+            if (!retiring) notify(current, SrWire.ERROR, "DeadObjectException SR renderer binder died")
+        }, 0)
+    }
+
+    private fun send(operation: Int, bundle: Bundle) {
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        try {
+            data.writeInterfaceToken(SrWire.TOKEN)
+            data.writeBundle(bundle)
+            check(checkNotNull(scene).transact(operation, data, reply, 0)) { "SR rejected transaction $operation" }
+            reply.readException()
+        } finally { data.recycle(); reply.recycle() }
+    }
+
+    fun attach(epoch: Long, settings: SrSceneSettings, surface: Surface, currentTarget: () -> Boolean) {
+        current = epoch
+        if (scene == null) open(epoch)
+        if (!currentTarget()) return
+        check(surface.isValid) { "SR target was destroyed before attachment epoch=$epoch" }
+        send(SrWire.ATTACH, SrWire.identify(epoch).apply {
+            putParcelable("surface", surface)
+            putString("model", settings.model.name)
+            putString("paint", when (settings.paint) {
+                SrPaint.BlueGrey -> "blue_grey"
+                SrPaint.StoneGrey -> "stone_grey"
+                else -> settings.paint.name.lowercase()
+            })
+        })
+    }
+
+    fun frame(epoch: Long, settings: SrSceneSettings, samples: FloatArray, expiry: Long) {
+        if (current != epoch) return
+        send(SrWire.FRAME, SrWire.identify(epoch).apply {
+            putInt("offset", settings.offset)
+            putInt("stroke", settings.strokeDp)
+            putFloatArray("samples", samples)
+            putLong("expiry", expiry)
+        })
+    }
+
+    fun park() { if (scene != null) send(SrWire.PARK, SrWire.identify(current)) }
+
+    override fun close() {
+        retiring = true
+        val renderer = scene
+        var primary: Exception? = null
+        try {
+            if (renderer?.isBinderAlive == true) send(SrWire.RELEASE, SrWire.identify(current))
+        } catch (e: Exception) { primary = e }
+        try { lease?.close() }
+        catch (e: Exception) { primary?.addSuppressed(e) ?: run { primary = e } }
+        if (renderer != null && renderer.isBinderAlive && !ended.await(3, TimeUnit.SECONDS)) {
+            val e = IllegalStateException("SR renderer retirement exceeded 3 s")
+            primary?.addSuppressed(e) ?: run { primary = e }
+        }
+        scene = null
+        lease = null
+        primary?.let { throw it }
+    }
+}

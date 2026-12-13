@@ -37,31 +37,33 @@ internal fun DistanceDisplayPreview(settings: DistanceWidgetSettings, radius: Fl
         } else {
             val scale = minOf(maxWidth.value / display.first, maxHeight.value / display.second)
             val width = display.first * scale; val height = display.second * scale
-            val bounds = settings.profile.frame(display.first.toFloat(), display.second.toFloat())
+            val bounds = settings.placement(settings.profile, display.first.toFloat(), display.second.toFloat())
             Box(Modifier.size(width.dp,height.dp).clip(RoundedCornerShape(7.dp)).background(palette.panelAlt)
                 .border(1.dp,palette.borderStrong,RoundedCornerShape(7.dp))
-                .pointerInput(display, scale, onMove != null) {
+                .pointerInput(display, scale, onMove != null, settings.usesSr, settings.sr) {
                     var dragging = false
                     var origin = current
                     var travel = Offset.Zero
                     detectDragGestures(onDragStart = { point ->
                         origin = current; travel = Offset.Zero
-                        val b=origin.backgroundFrame(display.first.toFloat(),display.second.toFloat())
+                        val b=if (settings.usesSr) settings.placement(origin, display.first.toFloat(), display.second.toFloat()) else origin.backgroundFrame(display.first.toFloat(),display.second.toFloat())
                         val p=point/(scale*density)
                         dragging=onMove!=null && p.x in b.x..b.x+b.width && p.y in b.y..b.y+b.height
                     }, onDragEnd = {dragging=false}, onDragCancel = {dragging=false}) { change, amount ->
                         if(dragging) {
                             change.consume(); travel+=amount/(scale*density)
-                            val b=origin.frame(display.first.toFloat(),display.second.toFloat())
+                            val b=settings.placement(origin, display.first.toFloat(),display.second.toFloat())
                             onMove?.invoke(origin.copy(
                                 x=if(display.first>b.width) (origin.x+travel.x/(display.first-b.width)*100).coerceIn(0f,100f) else origin.x,
                                 y=if(display.second>b.height) (origin.y+travel.y/(display.second-b.height)*100).coerceIn(0f,100f) else origin.y))
                         }
                     }
                 }) {
-                DistanceWidgetSample(settings,radius,Modifier.offset {
+                val placed = Modifier.offset {
                     IntOffset((bounds.x*scale*density).roundToInt(),(bounds.y*scale*density).roundToInt())
-                }.size((bounds.width*scale).dp,(bounds.height*scale).dp),frame,scale*density)
+                }.size((bounds.width*scale).dp,(bounds.height*scale).dp)
+                if (settings.usesSr) SrLiveView(settings, radius, placed, scale*density, palette, strings)
+                else DistanceWidgetSample(settings,radius,placed,frame,scale*density)
             }
         }
     }

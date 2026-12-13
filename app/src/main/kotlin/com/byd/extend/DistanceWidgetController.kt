@@ -5,6 +5,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.SystemClock
 import android.widget.FrameLayout
+import android.view.Surface
+import android.view.View
+import com.byd.extend.sr.SrWire
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.function.BiConsumer
@@ -52,8 +55,102 @@ class DistanceWidgetController internal constructor(
         val view: DistanceWidgetView, val width: Int, val height: Int,
         val timing: DiagnosticTimingWindow, val animationTiming: DiagnosticTimingWindow,
         var generation: Long = -1, var visible: Boolean = false,
-        var preparedSettings: DistanceWidgetSettings? = null)
+        var preparedSettings: DistanceWidgetSettings? = null,
+        var scene: SrWidgetSurface? = null,
+        var output: SrSession.Target? = null, var ready: Boolean = false)
     private val hosts = mutableMapOf<Triple<Int, Int, Int>, Host>()
+    private var session: SrSession? = null
+    private var editor: SrSession.Target? = null
+    private var editorState = SrWire.HIDDEN
+    private var editorCause = ""
+    private var reportedFailure = false
+    private fun renderer() = session ?: SrSession(identity, handler, ::sceneState, ::failure).also { session = it }
+
+    fun scenePreview(bundle: Bundle, surface: Surface?) {
+        val id = bundle.getLong("target")
+        val old = editor
+        if (bundle.containsKey("stall")) {
+            session?.stalled(id, bundle.getString("stall").orEmpty())
+            return
+        }
+        if (surface == null && old?.id != id) return
+        if (surface != null && (!preview || !appVisible || stopped)) { surface.release(); return }
+        try {
+            editor = if (surface != null) {
+                val scene = SrSceneSettings.decode(JSONObject(bundle.getString("settings")!!))
+                if (old?.id == id) {
+                    // A slider update can arrive while the renderer is still acquiring the original Surface.
+                    surface.release()
+                    old.copy(settings = scene)
+                } else SrSession.Target(id, surface, scene)
+            } else null
+        } catch (e: Exception) {
+            surface?.release()
+            failure("sr_preview", e)
+            return
+        }
+        if (old?.id != id || surface == null) {
+            editorState = SrWire.HIDDEN
+            editorCause = ""
+        }
+        if (old?.id != id || surface == null) old?.surface?.release()
+        render()
+        publishPreview()
+    }
+
+    private fun closeEditor() {
+        editor?.surface?.release()
+        editor = null
+        editorState = SrWire.HIDDEN
+    }
+
+    private fun sceneState(id: Long, stage: Int, info: String) {
+        if (stopped) return
+        if (stage == SrWire.READY) {
+            reportedFailure = false
+            event.accept("distance_sr_ready", arrayOf("target", id, "evidence", info))
+        }
+        if (editor?.id == id) {
+            editorState = stage
+            editorCause = if (stage == SrWire.ERROR) info else ""
+            publishPreview()
+        } else {
+            if (stage == SrWire.ERROR && !reportedFailure) {
+                reportedFailure = true
+                event.accept("distance_sr_hidden", arrayOf("reason", info))
+            }
+            hosts.values.firstOrNull { it.output?.id == id }?.scene?.updateStage(stage)
+        }
+    }
+
+    private fun prepareScene(host: Host, bounds: FrameLayout.LayoutParams) {
+        val root = host.view.parent as FrameLayout
+        host.view.visibility = if (settings.usesSr) View.GONE else View.VISIBLE
+        if (!settings.usesSr) {
+            host.scene?.let(root::removeView)
+            host.scene = null
+            host.output = null
+            host.ready = false
+            return
+        }
+        val widget = host.scene ?: SrWidgetSurface(context).also { widget ->
+            host.scene = widget
+            widget.target = { id, surface, scene ->
+                host.output = surface?.let { SrSession.Target(id, it, scene) }
+                if (surface == null) host.ready = false
+                handler.post { if (!stopped) render() }
+            }
+            widget.status = { stage ->
+                host.ready = stage == SrWire.READY
+                handler.post { if (!stopped) render() }
+            }
+            widget.stalled = { id, message -> session?.stalled(id, message) }
+            root.addView(widget, FrameLayout.LayoutParams(bounds))
+        }
+        widget.layoutParams = FrameLayout.LayoutParams(bounds)
+        widget.configure(settings, BlindSpotOverlayController.readCornerRadius(context.settings).toFloat(), 1f)
+    }
+
     private val source = DistanceAdasSource(identity, handler, { next ->
         if (needed && !stopped) { sources.adas(next); publishFrame() }
     }, event)
@@ -84,16 +181,17 @@ class DistanceWidgetController internal constructor(
     }
     fun power(on: Boolean) {
         requestedPowerOn = on
-        if (on) dispatch { powerOn = requestedPowerOn; reconcile() }
+        if (on) dispatch { powerOn = requestedPowerOn; reportedFailure = false; reconcile() }
         else source.control { if (!stopped) { powerOn = requestedPowerOn; reconcile() } }
     }
     fun visibility(visible: Boolean) = dispatch {
         appVisible = visible
-        if (!visible) preview = false
+        if (!visible) { preview = false; closeEditor() }
         reconcile()
     }
     fun preview(value: Boolean) = dispatch {
         preview = value && appVisible
+        if (!preview) closeEditor()
         reconcile(); publishPreview()
     }
     fun loggingChanged() = dispatch { settingsDiagnostic(); if (needed) publishFrame() }
@@ -148,7 +246,12 @@ class DistanceWidgetController internal constructor(
         }
     }
     private fun publishPreview() {
-        previewSink.accept(DistanceFrameCodec.encode(frame))
+        previewSink.accept(DistanceFrameCodec.encode(frame).apply {
+            putBoolean("vehicleOn", powerOn && requestedPowerOn)
+            putLong("srTarget", editor?.id ?: 0)
+            putInt("srState", editorState)
+            putString("srCause", editorCause)
+        })
     }
     private fun schedulePreparation() {
         if (!stopped && requestedPowerOn && powerOn && settings.enabled && !overlayFailure && !prepareQueued) {
@@ -193,7 +296,7 @@ class DistanceWidgetController internal constructor(
                 overlay.attach(root, cachedMetrics.widthPixels, cachedMetrics.heightPixels, 0, 0, "BYD Extend distance", false, true)
                 Host(display.displayId, overlay, view, cachedMetrics.widthPixels, cachedMetrics.heightPixels, timing, animationTiming)
             }
-            val bounds = settings.profile.frame(host.width.toFloat(), host.height.toFloat())
+            val bounds = settings.placement(settings.profile, host.width.toFloat(), host.height.toFloat())
             val legacy = host.overlay as? LegacyCameraOverlayHost
             if (legacy != null) {
                 // Android 10: a WMS window obscures system dialogs over its whole frame; keep it to the widget.
@@ -203,11 +306,12 @@ class DistanceWidgetController internal constructor(
             } else host.view.layoutParams = FrameLayout.LayoutParams(bounds.width.roundToInt(), bounds.height.roundToInt()).apply {
                 leftMargin = bounds.x.roundToInt(); topMargin = bounds.y.roundToInt()
             }
+            prepareScene(host, host.view.layoutParams as FrameLayout.LayoutParams)
             // Load fonts/art on the owner thread before a telemetry callback needs to show this host.
             if (host.preparedSettings != settings || host.generation != frame.generation)
                 flushHostTiming(host, "prepare_update")
             host.generation = frame.generation
-            host.view.update(settings, BlindSpotOverlayController.readCornerRadius(context.settings).toFloat(),
+            if (!settings.usesSr) host.view.update(settings, BlindSpotOverlayController.readCornerRadius(context.settings).toFloat(),
                 if (host.visible) frame.at(SystemClock.elapsedRealtime()) else DistanceFrame.unavailable(frame.generation, 0, "preparing"))
             host.preparedSettings = settings
             render()
@@ -228,7 +332,14 @@ class DistanceWidgetController internal constructor(
                 flushHostTiming(host, "hidden")
                 visibilityDiagnostic(host, hideReason ?: "display_changed")
             } }
-            if (!show) return
+            if (!show) {
+                val currentEditor = editor
+                if (appVisible && preview && currentEditor != null && requestedPowerOn && powerOn && settings.usesSr) {
+                    renderer().show(currentEditor, frame, settings)
+                } else session?.hide(!requestedPowerOn || !powerOn || !settings.usesSr ||
+                    (!preview && (!settings.enabled || settings.hiddenByButton)) || overlayFailure)
+                return
+            }
             val host = hosts[hostKey]
             if (host == null || host.preparedSettings != settings) {
                 if (!displayCached || display != null) schedulePreparation()
@@ -237,7 +348,17 @@ class DistanceWidgetController internal constructor(
             if (host.generation != frame.generation) {
                 flushHostTiming(host, "generation_changed"); host.generation = frame.generation
             }
-            host.view.update(settings, BlindSpotOverlayController.readCornerRadius(context.settings).toFloat(), frame)
+            if (settings.usesSr) {
+                val target = host.output
+                if (target != null) renderer().show(target, frame, settings)
+                if (!host.ready || target == null) {
+                    if (host.visible) { host.overlay.setStrictVisible(false, 0f); host.visible = false }
+                    return
+                }
+            } else {
+                session?.hide(true)
+                host.view.update(settings, BlindSpotOverlayController.readCornerRadius(context.settings).toFloat(), frame)
+            }
             if (!requestedPowerOn || !frame.at(SystemClock.elapsedRealtime()).fresh(SystemClock.elapsedRealtime())) {
                 host.view.stopAnimation()
                 flushHostTiming(host, "late_visibility_check")
@@ -316,6 +437,7 @@ class DistanceWidgetController internal constructor(
     }
     private fun overlayError(operation: String, error: Exception) {
         overlayFailure = true; failure(operation, error)
+        session?.hide(true)
         hosts.values.forEach { host ->
             host.view.stopAnimation()
             flushHostTiming(host, "overlay_error")
@@ -334,6 +456,8 @@ class DistanceWidgetController internal constructor(
         source.control {
             if (stopped) return@control
             stopped = true
+            closeEditor()
+            session?.shutdown()
             handler.removeCallbacks(pendingDiagnostic)
             handler.removeCallbacks(prepareWindow); prepareQueued = false
             needed = false; radarPackets.clear(); sources.clear()

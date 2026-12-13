@@ -103,6 +103,7 @@ internal fun DistanceWidgetScreen(
     var colorTarget by rememberSaveable { mutableStateOf<Int?>(null) }
     var adding by rememberSaveable { mutableStateOf(false) }
     var choosingCar by rememberSaveable { mutableStateOf(false) }
+    var editingSr by rememberSaveable { mutableStateOf(false) }
     var positioning by rememberSaveable { mutableStateOf(false) }
     var calibrating by rememberSaveable { mutableStateOf(false) }
     val textMeasurer = rememberTextMeasurer()
@@ -136,14 +137,32 @@ internal fun DistanceWidgetScreen(
                                 }
                             }
                         }
+                        row("appearance") {
+                            val editable = settings.target == DistanceTarget.Tablet
+                            Row(Modifier.fillMaxWidth().graphicsLayer { alpha = if (editable) 1f else .62f },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text(strings.distanceText(R.string.distance_appearance), color = palette.text,
+                                    fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                Segmented(listOf(strings.distanceText(R.string.distance_schematic), strings.distanceText(R.string.distance_sr_scene)),
+                                    if (settings.usesSr) 1 else 0, palette, Modifier.weight(1f), enabled = { editable }) {
+                                    update(settings.selectSr(it == 1))
+                                }
+                            }
+                        }
                         row("position") {
                             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 DistanceActionButton(strings.distanceText(R.string.distance_position), Icons.Outlined.OpenInFull, palette,
                                     Modifier.weight(1f), maxLines = 2) { positioning = true }
-                                val car = DistanceCarCatalog.resolve(settings.carModel, settings.carColor)
-                                DistanceActionButton(strings.distanceText(R.string.distance_car_choose) + " · " + car.model.uppercase() +
-                                    " · " + strings.distanceText(car.colorLabel), Icons.Outlined.DirectionsCar, palette,
-                                    Modifier.weight(1f), maxLines = 2) { choosingCar = true }
+                                if (settings.usesSr) {
+                                    DistanceActionButton(strings.distanceText(R.string.distance_sr_settings), Icons.Outlined.DirectionsCar,
+                                        palette, Modifier.weight(1f), maxLines = 2) { editingSr = true }
+                                } else {
+                                    val car = DistanceCarCatalog.resolve(settings.carModel, settings.carColor)
+                                    DistanceActionButton(strings.distanceText(R.string.distance_car_choose) + " · " + car.model.uppercase() +
+                                        " · " + strings.distanceText(car.colorLabel), Icons.Outlined.DirectionsCar, palette,
+                                        Modifier.weight(1f), maxLines = 2) { choosingCar = true }
+                                }
                                 DistanceActionButton(strings.distanceText(R.string.calibration), Icons.Outlined.Tune, palette,
                                     Modifier.weight(1f), maxLines = 2) { calibrating = true }
                             }
@@ -172,9 +191,10 @@ internal fun DistanceWidgetScreen(
                                 labelWidth = sliderLabelWidth, inputWidth = 64.dp, suffixWidth = 24.dp)
                         }
                         row("background-size") {
-                            DistanceNumericSetting(strings.distanceText(R.string.distance_widget_background_size), profile.backgroundPercent.toString(),
+                            val diagram = if (settings.usesSr) settings.tablet else profile
+                            DistanceNumericSetting(strings.distanceText(R.string.distance_widget_background_size), diagram.backgroundPercent.toString(),
                                 { update(settings.withProfile(profile.copy(backgroundPercent = it.toFloat().roundToInt()))) }, "%", palette,
-                                range = 70f..100f, adjustable = true, slider = true,
+                                range = 70f..100f, adjustable = true, slider = true, enabled = !settings.usesSr,
                                 validate = { it % 1f == 0f },
                                 labelWidth = sliderLabelWidth, inputWidth = 64.dp, suffixWidth = 24.dp)
                         }
@@ -265,7 +285,9 @@ internal fun DistanceWidgetScreen(
                 Section(strings.distanceText(R.string.preview), palette, Modifier.width(previewWidth).fillMaxHeight()) {
                     if (!frame.fresh(android.os.SystemClock.elapsedRealtime())) Text(
                         strings.distanceText(R.string.distance_data_unavailable), color = palette.muted, fontSize = 12.sp)
-                    DistanceDisplayPreview(settings, cornerRadius, frame, palette, strings, Modifier.fillMaxWidth().weight(1f))
+                    if (!settings.usesSr || (!editingSr && !positioning)) {
+                        DistanceDisplayPreview(settings, cornerRadius, frame, palette, strings, Modifier.fillMaxWidth().weight(1f))
+                    }
                 }
             }
         }
@@ -281,6 +303,8 @@ internal fun DistanceWidgetScreen(
     if (adding) AddDistanceZoneDialog(settings, palette, strings, onDismiss = { adding = false }, onAdd = { distance, color ->
         update(settings.addZone(distance, color)); adding = false
     })
+    if (editingSr && settings.usesSr) SrSceneDialog(settings, cornerRadius, palette, strings,
+        onDismiss = { editingSr = false }, onSave = { update(settings.copy(sr = it), true); editingSr = false })
     if (choosingCar) DistanceCarDialog(settings, palette, strings, onDismiss = { choosingCar = false }, onSelect = { car ->
         update(settings.copy(carModel = car.model, carColor = car.color)); choosingCar = false
     })
@@ -465,7 +489,7 @@ internal fun DistanceWidgetSample(settings: DistanceWidgetSettings, radius: Floa
 }
 
 @Composable
-private fun DistanceActionButton(text: String, icon: ImageVector? = null, palette: UiPalette,
+internal fun DistanceActionButton(text: String, icon: ImageVector? = null, palette: UiPalette,
     modifier: Modifier = Modifier, primary: Boolean = false, destructive: Boolean = false,
     enabled: Boolean = true, maxLines: Int = 1, onClick: () -> Unit) =
     ProductionActionButton(text, palette, modifier, icon, primary, destructive, enabled, maxLines = maxLines, onClick = onClick)
@@ -473,12 +497,13 @@ private fun DistanceActionButton(text: String, icon: ImageVector? = null, palett
 @Composable
 internal fun DistanceNumericSetting(title: String, value: String, onChange: (String) -> Unit,
     suffix: String, palette: UiPalette, range: ClosedFloatingPointRange<Float>, adjustable: Boolean = false,
+    enabled: Boolean = true,
     slider: Boolean = false, labelWidth: Dp? = null, inputWidth: Dp? = null, suffixWidth: Dp? = null,
     beforeInput: (@Composable () -> Unit)? = null, validate: (Float) -> Boolean = { true },
     onDraftChange: ((String) -> Unit)? = null, onCommit: (() -> Unit)? = null) {
     ProductionNumericSetting(title, value, suffix, palette,
         { raw -> if (raw.toFloatOrNull()?.let(validate) == true) { onChange(raw); onCommit?.invoke() } },
-        range, adjustable = adjustable, slider = slider, inlineLabel = true,
+        range, adjustable = adjustable, slider = slider, inlineLabel = true, enabled = enabled,
         beforeInput = beforeInput, labelWidth = labelWidth, inputWidth = inputWidth,
         compactSuffix = true, onDraftChange = onDraftChange)
 }

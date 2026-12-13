@@ -1,0 +1,22 @@
+<resources>
+    <string name="distance_appearance">"小组件外观"</string>
+    <string name="distance_schematic">"示意图"</string>
+    <string name="distance_sr_scene">"SR 场景"</string>
+    <string name="distance_sr_settings">"SR 设置"</string>
+    <string name="distance_sr_original">"原车模型颜色"</string>
+    <string name="distance_sr_framing">"场景取景"</string>
+    <string name="distance_sr_width">"区域宽度"</string>
+    <string name="distance_sr_height">"区域高度"</string>
+    <string name="distance_sr_zoom">"缩放"</string>
+    <string name="distance_sr_pan_x">"水平偏移 X"</string>
+    <string name="distance_sr_pan_y">"垂直偏移 Y"</string>
+    <string name="distance_sr_offset">"轮廓视觉偏移"</string>
+    <string name="distance_sr_stroke">"线条粗细"</string>
+    <string name="distance_sr_reset">"重置 SR 设置"</string>
+    <string name="distance_sr_reloading">正在重新加载场景…</string>
+    <string name="distance_sr_unavailable">SR 场景不可用</string>
+    <string name="distance_sr_install">请安装兼容的 SR 应用</string>
+    <string name="distance_sr_ended">SR 会话已结束。请检查诊断日志。</string>
+    <string name="distance_sr_power">请启动车辆以显示 SR。</string>
+    <string name="distance_sr_retry">重试</string>
+</resources>

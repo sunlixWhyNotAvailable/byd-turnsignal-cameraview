@@ -26,7 +26,7 @@ final class CameraRuntimeHost {
     static final int VIEW_ATTACH = 22, VIEW_DETACH = 23, VIEW_REGISTER_HELPER = 24,
             VIEW_UPDATE_OUTPUT = 25, VIEW_MARK_CHANNEL_UNAVAILABLE = 26,
             VIEW_UPDATE_CABIN_MIRROR = 27, UPDATE_DISPLAY_STATE = 29, NATIVE_DIRECTION_ACK = 30, DISTANCE_PREVIEW = 31, DISTANCE_TOGGLE = 32,
-            REFRESH_OEM_PACKAGE = 35, RECORDING_WIDGET_EDITOR = 36;
+            REFRESH_OEM_PACKAGE = 35, RECORDING_WIDGET_EDITOR = 36, SR_PREVIEW = 37;
     static final String CALLBACK = "com.byd.extend.ICameraRuntimeClient";
     static final int POWER_QUICKBOOT = 1, POWER_SCREEN_OFF = 2, POWER_SCREEN_ON = 3,
             POWER_USER_PRESENT = 4;
@@ -206,6 +206,16 @@ final class CameraRuntimeHost {
                 distanceHandler.post(() -> {
                     if (lifetime.client() == owner) distance.visibility(operation == VISIBILITY && flag);
                 });
+            }
+            if (operation == SR_PREVIEW) {
+                Bundle preview = data.readBundle(getClass().getClassLoader());
+                android.view.Surface surface = preview.getParcelable("surface");
+                if (!distanceHandler.post(() -> {
+                    if (!lifetime.stopped() && lifetime.client() == owner) distance.scenePreview(preview, surface);
+                    else if (surface != null) surface.release();
+                }) && surface != null) surface.release();
+                reply.writeNoException();
+                return operation;
             }
             if (operation == DISTANCE_PREVIEW || operation == DISTANCE_TOGGLE) {
                 distanceHandler.post(() -> {

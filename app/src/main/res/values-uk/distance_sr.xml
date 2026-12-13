@@ -1,0 +1,22 @@
+<resources>
+    <string name="distance_appearance">"Вигляд віджета"</string>
+    <string name="distance_schematic">"Схема"</string>
+    <string name="distance_sr_scene">"SR-сцена"</string>
+    <string name="distance_sr_settings">"Налаштування SR"</string>
+    <string name="distance_sr_original">"Оригінальний"</string>
+    <string name="distance_sr_framing">"Кадрування сцени"</string>
+    <string name="distance_sr_width">"Ширина області"</string>
+    <string name="distance_sr_height">"Висота області"</string>
+    <string name="distance_sr_zoom">"Масштаб"</string>
+    <string name="distance_sr_pan_x">"Зміщення X"</string>
+    <string name="distance_sr_pan_y">"Зміщення Y"</string>
+    <string name="distance_sr_offset">"Візуальний відступ контуру"</string>
+    <string name="distance_sr_stroke">"Товщина ліній"</string>
+    <string name="distance_sr_reset">"Скинути налаштування SR"</string>
+    <string name="distance_sr_reloading">Перезавантаження сцени...</string>
+    <string name="distance_sr_unavailable">Сцена SR недоступна</string>
+    <string name="distance_sr_install">Установіть сумісний застосунок SR</string>
+    <string name="distance_sr_ended">Сеанс SR завершено. Перевірте журнал діагностики.</string>
+    <string name="distance_sr_power">Для показу SR увімкніть авто.</string>
+    <string name="distance_sr_retry">Повторити</string>
+</resources>

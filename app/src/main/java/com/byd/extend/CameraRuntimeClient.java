@@ -49,6 +49,27 @@ final class CameraRuntimeClient {
     private volatile boolean visible;
     private volatile boolean preview;
     private volatile boolean distancePreview;
+    private static volatile CameraRuntimeClient sceneClient;
+    private static volatile Bundle sceneTarget;
+    static void scenePreview(Bundle target) {
+        Bundle previous = sceneTarget;
+        boolean stale = previous != null && target.getLong("target") < previous.getLong("target");
+        if (stale) return;
+        if (!target.containsKey("stall")) sceneTarget = target;
+        CameraRuntimeClient client = sceneClient;
+        if (client != null) client.handler.post(() -> {
+            if (client.detached) return;
+            if (target.containsKey("stall")) client.sendSceneIssue(target);
+            else if (sceneTarget == target) client.sendSceneTarget();
+        });
+    }
+    private synchronized void sendSceneIssue(Bundle data) {
+        if (distancePreview) command(CameraRuntimeHost.SR_PREVIEW, false, "", data);
+    }
+    private synchronized void sendSceneTarget() {
+        Bundle target = sceneTarget;
+        if (distancePreview && target != null) command(CameraRuntimeHost.SR_PREVIEW, false, "", target);
+    }
     private volatile boolean recordingWidgetEditing;
     private volatile boolean detached;
     private final LatestValueDispatcher<Bundle> distanceFrames = new LatestValueDispatcher<>(
@@ -167,6 +188,7 @@ final class CameraRuntimeClient {
     CameraRuntimeClient(Context context, Handler handler, Consumer<String> events) {
         this.context = context.getApplicationContext();
         this.handler = handler;
+        sceneClient = this;
         this.events = events;
         settings = context.getSharedPreferences("settings", Context.MODE_PRIVATE);
         ReverseGearSwitching.migrate(settings);
@@ -272,7 +294,10 @@ final class CameraRuntimeClient {
                 applyRuntimeSettings(pending, snapshot);
                 command(CameraRuntimeHost.VISIBILITY, visible, "", null);
                 if (preview) command(CameraRuntimeHost.PREVIEW, true, "", null);
-                if (distancePreview) command(CameraRuntimeHost.DISTANCE_PREVIEW, true, "", null);
+                if (distancePreview) {
+                    command(CameraRuntimeHost.DISTANCE_PREVIEW, true, "", null);
+                    sendSceneTarget();
+                }
                 if (recordingWidgetEditing && visible) command(CameraRuntimeHost.RECORDING_WIDGET_EDITOR, true, "", null);
                 handler.post(this::platformAttached);
                 MotionDetectorClient.notifyCameraHostReady(context);
@@ -370,7 +395,10 @@ final class CameraRuntimeClient {
 
     synchronized void distancePreview(boolean visible) {
         distancePreview = visible;
-        if (connect()) command(CameraRuntimeHost.DISTANCE_PREVIEW, visible, "", null);
+        if (connect()) {
+            command(CameraRuntimeHost.DISTANCE_PREVIEW, visible, "", null);
+            if (visible) sendSceneTarget();
+        }
     }
 
     synchronized void distanceToggle() {
@@ -536,6 +564,7 @@ final class CameraRuntimeClient {
 
     synchronized void detach() {
         detached = true;
+        if (sceneClient == this) sceneClient = null;
         distanceFrames.control(DistanceWidgetUiFeed::disconnected);
         nativePanorama.close();
         UpdateHintRuntime.get(context).clearDisplayReader(this);
@@ -599,7 +628,7 @@ final class CameraRuntimeClient {
             data.writeInt(operation);
             data.writeStrongBinder(callback);
             if (operation == CameraRuntimeHost.SETTINGS || operation == CameraRuntimeHost.ACK_SETTINGS
-                    || operation == CameraRuntimeHost.NATIVE_DIRECTION_ACK)
+                    || operation == CameraRuntimeHost.NATIVE_DIRECTION_ACK || operation == CameraRuntimeHost.SR_PREVIEW)
                 data.writeBundle(bundle);
             if (operation == CameraRuntimeHost.SETTINGS || operation == CameraRuntimeHost.VISIBILITY
                     || operation == CameraRuntimeHost.PREVIEW || operation == CameraRuntimeHost.DISTANCE_PREVIEW
@@ -614,7 +643,7 @@ final class CameraRuntimeClient {
             return operation == CameraRuntimeHost.SETTINGS
                     ? reply.readBundle(getClass().getClassLoader()) : Bundle.EMPTY;
         } catch (Exception error) {
-            if (operation != CameraRuntimeHost.NATIVE_DIRECTION_ACK) { shell = null; camera = null; }
+            if (operation != CameraRuntimeHost.NATIVE_DIRECTION_ACK && operation != CameraRuntimeHost.SR_PREVIEW) { shell = null; camera = null; }
             failure("camera_runtime_command_failed_" + operation, error);
             return null;
         } finally { data.recycle(); reply.recycle(); }
