@@ -851,18 +851,24 @@ public final class MotionDetectorClient implements AutoCloseable, MotionMediaLib
             correlated[safe.length + 3] = operation;
             AvasRecoveryJournal.event(context, "motion_worker_launch_transport", correlated);
         };
+        HelperStartupDiagnostics startup = new HelperStartupDiagnostics(
+                HelperStartupDiagnostics.Helper.MOTION, reference);
+        LocalAdbClient.Result launched = null;
         try {
-            LocalAdbClient.Result launched = LocalAdbClient.executeAuthorized(
-                    context, launchCommand(context), diagnostics);
+            launched = LocalAdbClient.executeAuthorized(context, launchCommand(context), diagnostics);
             IOException launchFailure = launched.ok ? null : new IOException(
                     "ADB launch: " + AdbRecoveryDiagnostics.safeText(launched.error)
                             + "; exit_code=" + launched.exitCode
                             + "; transport_unavailable=" + launched.transportUnavailable
                             + "; command_read_timeout=" + launched.commandReadTimeout
-                            + "; output=" + AdbRecoveryDiagnostics.safeText(launched.output));
-            if (launchFailure != null && !launched.commandReadTimeout) throw launchFailure;
+                            + "; output=" + AdbRecoveryDiagnostics.safeText(launched.output), launched.cause);
+            if (launchFailure != null && !launched.commandReadTimeout) {
+                try { inspectWorker(startup); }
+                catch (Exception lookup) { launchFailure.addSuppressed(lookup); }
+                throw launchFailure;
+            }
             try {
-                IBinder ready = awaitWorker(6_000L);
+                IBinder ready = awaitWorker(6_000L, startup);
                 AvasRecoveryJournal.event(context, "motion_worker_launch_ready",
                         "request", reference, "operation", operation,
                         "command_read_timeout", launched.commandReadTimeout);
@@ -877,16 +883,38 @@ public final class MotionDetectorClient implements AutoCloseable, MotionMediaLib
                     (event, fields) -> AvasRecoveryJournal.event(context, event, fields),
                     "motion_worker_launch_failed", operation, failure,
                     "request", reference, "diagnostic_ref", reference);
+            startup.failed(context, launched == null || !launched.ok && !launched.commandReadTimeout
+                    ? "shell_launch" : "binder_readiness", launched, failure);
             throw new IOException("Motion worker launch failed (diagnostic ref " + reference + "): "
                     + AdbRecoveryDiagnostics.safeText(summary(failure)), failure);
         }
     }
 
-    private IBinder awaitWorker(long timeoutMs) throws Exception {
+    private IBinder inspectWorker(HelperStartupDiagnostics startup) throws Exception {
+        IBinder candidate = resolveWorker();
+        WorkerIdentity identity = readIdentity(candidate);
+        if (identity == null) {
+            synchronized (identityFailures) {
+                startup.ping = candidate == null ? "service_missing"
+                        : identityFailures.getOrDefault(candidate, "binder_dead");
+            }
+            return null;
+        }
+        boolean matches = matchesCurrentApk(identity);
+        startup.ping = (matches ? "ready" : "identity_mismatch") + " pid=" + identity.pid
+                + " protocol=" + identity.version + " build=" + identity.build
+                + " apk_matches=" + currentApkIdentity(context).equals(identity.apk);
+        return matches ? candidate : null;
+    }
+
+    private IBinder awaitWorker(long timeoutMs, HelperStartupDiagnostics startup) throws Exception {
         long deadline = SystemClock.elapsedRealtime() + timeoutMs;
         do {
-            IBinder candidate = resolveWorker();
-            if (healthy(candidate)) return candidate;
+            IBinder candidate = inspectWorker(startup);
+            if (candidate != null) {
+                configureDiagnostics(context, candidate);
+                return candidate;
+            }
             SystemClock.sleep(100L);
         } while (SystemClock.elapsedRealtime() < deadline);
         throw new IllegalStateException("motion worker did not become ready before timeout");
@@ -1310,9 +1338,8 @@ public final class MotionDetectorClient implements AutoCloseable, MotionMediaLib
                 + " CLASSPATH=" + apk + " setsid app_process /system/bin --nice-name="
                 + MotionDetectorProtocol.PROCESS_NAME + " " + MotionDetectorProtocol.MAIN_CLASS
                 + " " + appUid + " " + quotedIdentity + " </dev/null >>"
-                + MotionDetectorProtocol.LOG_PATH + " 2>&1 & for i in 1 2 3 4 5 6; do service list 2>/dev/null | grep -q '"
-                + MotionDetectorProtocol.SERVICE_NAME + "' && break; sleep 0.5; done; service list 2>/dev/null | grep -q '"
-                + MotionDetectorProtocol.SERVICE_NAME + "'";
+                + MotionDetectorProtocol.LOG_PATH + " 2>&1 & "
+                + HelperStartupDiagnostics.Helper.MOTION.registrationCheck();
     }
 
     static String currentApkIdentity(Context context) {

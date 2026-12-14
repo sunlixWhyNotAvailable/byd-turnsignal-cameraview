@@ -69,12 +69,17 @@ public final class TurnSignalShellMain {
     }
 
     public static void main(String[] args) throws Exception {
+        System.err.println("helper_entry uid=" + android.os.Process.myUid()
+                + " pid=" + android.os.Process.myPid() + " build=" + BuildConfig.VERSION_CODE);
         if (args.length != 3) throw new IllegalArgumentException(
                 "usage: TurnSignalShellMain <appUid> <apkPath> <versionCode>");
         int appUid = Integer.parseInt(args[0]);
         int versionCode = Integer.parseInt(args[2]);
         OwnerLock owner = OwnerLock.acquire();
-        if (owner == null) return;
+        if (owner == null) {
+            System.err.println("helper_lock_busy");
+            return;
+        }
         Looper looper = prepareMainLooperForShell();
         Context context = systemContext();
         OemLogPolicy.initialize(context);
@@ -85,7 +90,9 @@ public final class TurnSignalShellMain {
         try {
             Class<?> serviceManager = Class.forName("android.os.ServiceManager");
             Method addService = serviceManager.getMethod("addService", String.class, IBinder.class);
+            System.err.println("helper_register_begin");
             addService.invoke(null, TurnSignalShellProtocol.SERVICE_NAME, binder);
+            System.err.println("helper_register_returned");
             binder.start();
             System.out.println("READY pid=" + Process.myPid()
                     + " protocol=" + TurnSignalShellProtocol.VERSION

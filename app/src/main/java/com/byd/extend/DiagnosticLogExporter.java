@@ -162,16 +162,63 @@ final class DiagnosticLogExporter {
 
     static File export(Context context, Snapshot snapshot,
             CompatibilityBundleExporter.ExportControl control) throws IOException {
-        return export(context.getCacheDir(), snapshot, deviceIdentity(),
-                command -> fromAdbResult(LocalAdbClient.executeDedicatedText(
-                        context, command, 16L * 1024 * 1024, 5_000, control, (kind, fields) -> {})),
-                (command, output) -> fromAdbResult(
-                        LocalAdbClient.executeAuthorizedStreaming(
-                                context, "extend_dropbox_binary_export".equals(command)
-                                        ? DropBoxTombstoneCollector.command(context.getApplicationInfo().sourceDir)
-                                        : command, output, Long.MAX_VALUE, 5_000, control,
-                                (kind, fields) -> {})),
-                System.currentTimeMillis(), control);
+        return exportDirect(context, context.getCacheDir(), snapshot,
+                System.currentTimeMillis(), control, new LogcatSnapshot());
+    }
+
+    // Only the fixed system collectors and the bounded continuous log are read over authorized ADB.
+    static File exportDirect(Context context, File dir, Snapshot snapshot, long createdAt,
+            CompatibilityBundleExporter.ExportControl control, LogcatSnapshot logcat) throws IOException {
+        DirectCollectors collectors = new DirectCollectors(context, control);
+        logcat.prepareDirect(collectors::text, collectors::stream, control);
+        return export(dir, snapshot, deviceIdentity(), logcat.unavailable == null ? collectors::text : null,
+                collectors::stream, createdAt, control, logcat);
+    }
+
+    private static final class DirectCollectors {
+        private final Context context;
+        private final CompatibilityBundleExporter.ExportControl control;
+        private CommandResult denied;
+
+        DirectCollectors(Context context, CompatibilityBundleExporter.ExportControl control) {
+            this.context = context;
+            this.control = control;
+        }
+
+        private CommandResult result(LocalAdbClient.Result result) {
+            CommandResult command = fromAdbResult(result);
+            if (result.authorizationRequired || result.superseded) denied = command;
+            return command;
+        }
+
+        CommandResult text(String command) {
+            if (denied != null) return denied;
+            // Legacy shell merges stderr. Preserve file access errors in the manifest rather
+            // than publishing the shell message as a successful log or hiding it behind exit 1.
+            boolean fileRead = (command.startsWith("cat ") || command.startsWith("tail "))
+                    && !command.contains("|");
+            LocalAdbClient.Result response = LocalAdbClient.executeDedicatedText(context,
+                    fileRead ? command.replace("2>/dev/null", "") : command,
+                    16L * 1024 * 1024, 5_000, control, (kind, fields) -> {});
+            CommandResult read = result(response);
+            if (fileRead && read.exitCode > 0 && !read.output.isEmpty() && read.output.length() <= 1024
+                    && (read.output.startsWith("cat:") || read.output.startsWith("tail:"))) {
+                return CommandResult.failure("", read.error + ": "
+                        + AdbRecoveryDiagnostics.safeText(read.output.trim()), read.exitCode);
+            }
+            return read;
+        }
+
+        CommandResult stream(String command, OutputStream output) throws IOException {
+            if (denied != null) return denied;
+            LocalAdbClient.Result response = LocalAdbClient.executeAuthorizedStreaming(context,
+                    "extend_dropbox_binary_export".equals(command)
+                            ? DropBoxTombstoneCollector.command(context.getApplicationInfo().sourceDir)
+                            : command, output, Long.MAX_VALUE, 5_000, control, (kind, fields) -> {});
+            if (response.cause instanceof LocalAdbClient.OutputSinkException)
+                throw (LocalAdbClient.OutputSinkException) response.cause;
+            return result(response);
+        }
     }
 
     static Identity deviceIdentity() {
@@ -335,7 +382,8 @@ final class DiagnosticLogExporter {
                 if (commandRunner == null) {
                     SourceRecord missing = new SourceRecord("system", collector.entry, collector.entry, -1);
                     missing.status = "unavailable";
-                    missing.error = "adb_not_available";
+                    missing.error = logcat != null && logcat.unavailable != null
+                            ? logcat.unavailable : "adb_not_available";
                     records.add(missing);
                     continue;
                 }
@@ -353,6 +401,7 @@ final class DiagnosticLogExporter {
                         if (result == null) throw new IOException("collector_returned_null");
                     } catch (Throwable error) {
                         progress.check();
+                        if (error instanceof LocalAdbClient.OutputSinkException) throw (IOException) error;
                         safelyCloseEntry(zip);
                         record.archivedBytes = output.count;
                         record.status = output.count > 0 ? "partial" : "error";
@@ -385,7 +434,15 @@ final class DiagnosticLogExporter {
                 applyCollectorResult(record, result, output.length > 0);
             }
 
-            if (logcat != null) logcat.write(zip, records, progress);
+            if (logcat != null) {
+                logcat.write(zip, records, progress);
+                for (SourceRecord record : records) {
+                    if (!"system".equals(record.type)) continue;
+                    if ("included".equals(record.status) || "partial".equals(record.status))
+                        logcat.hasSystemLogs |= record.archivedBytes > 0;
+                    if (record.error != null) logcat.sourceErrors++;
+                }
+            }
             progress.check();
             progress.reporter.report(CompatibilityBundleExporter.Progress.Phase.ZIP,
                     "", 0, 0, progress.bytes, progress.total, true);
@@ -397,13 +454,73 @@ final class DiagnosticLogExporter {
         }
     }
 
-    /** Opened by the shell worker before running any collectors. An append cannot move the bound. */
+    /** Fix the continuous log bound before collection, for either a shell file or direct ADB. */
     static final class LogcatSnapshot implements java.io.Closeable {
         private static final String ENTRY = "system/logcat-continuous.txt";
         private java.nio.channels.FileChannel channel;
         private long size = -1;
         private long archived;
         private Exception failure;
+        private String unavailable;
+        private boolean hasSystemLogs;
+        private int sourceErrors;
+        private String adbUid;
+        private StreamCommandRunner remote;
+        private String inode;
+
+        LogcatSnapshot() {}
+
+        void prepareDirect(CommandRunner text, StreamCommandRunner stream,
+                CompatibilityBundleExporter.ExportControl control) throws IOException {
+            CompatibilityBundleExporter.checkCancelled(control);
+            CommandResult identity = text.run("id -u");
+            CompatibilityBundleExporter.checkCancelled(control);
+            if (!identity.ok || !identity.output.trim().matches("[0-9]+")) {
+                unavailable = "adb_identity exit=" + identity.exitCode + " output=" + identity.output.trim()
+                        + " error=" + identity.error;
+                return;
+            }
+            adbUid = identity.output.trim();
+            CommandResult stat = text.run("stat -Lc '%d:%i:%s' " + ContinuousLogcatRecorder.LOG_PATH);
+            CompatibilityBundleExporter.checkCancelled(control);
+            String value = stat.output.trim();
+            if (!stat.ok && stat.exitCode == 1 && value.contains("No such file or directory")) return;
+            try {
+                if (!stat.ok || !value.matches("[0-9]+:[0-9]+:[0-9]+"))
+                    throw new IOException("stat continuous Logcat exit=" + stat.exitCode + " output="
+                            + value + " error=" + stat.error);
+                int split = value.lastIndexOf(':');
+                size = Long.parseLong(value.substring(split + 1));
+                inode = value.substring(0, split);
+                remote = stream;
+            } catch (IOException | NumberFormatException error) {
+                failure = error;
+            }
+        }
+
+        void recordCoverage(org.json.JSONObject state) throws org.json.JSONException {
+            state.put("system_logs", hasSystemLogs).put("system_source_errors", sourceErrors)
+                    .put("logcat_expected", size).put("logcat_archived", archived);
+            if (adbUid != null) state.put("adb_uid", adbUid);
+            if (unavailable != null) state.put("adb_error", unavailable);
+        }
+
+        private void copyRemote(CountingOutputStream out, ProgressTracker progress) throws IOException {
+            // Open once, verify the descriptor belongs to the original file, ignore subsequent appends.
+            String command = "( [ \"$(stat -Lc '%d:%i' /proc/self/fd/0)\" = '" + inode
+                    + "' ] && head -c " + size + " ) 2>/dev/null < " + ContinuousLogcatRecorder.LOG_PATH;
+            try {
+                CommandResult result = remote.run(command, out);
+                if (!result.ok) throw new IOException("continuous Logcat read exit=" + result.exitCode
+                        + " error=" + result.error);
+                if (out.count != size) throw new java.io.EOFException("Logcat ended at " + out.count + " of " + size);
+            } catch (LocalAdbClient.OutputSinkException sink) {
+                throw sink;
+            } catch (IOException error) {
+                progress.check();
+                failure = error;
+            }
+        }
 
         LogcatSnapshot(File file) {
             try {
@@ -424,28 +541,18 @@ final class DiagnosticLogExporter {
                 throws IOException {
             SourceRecord record = new SourceRecord("system", ENTRY, ENTRY, size);
             records.add(record);
+            if (unavailable != null) {
+                record.status = "unavailable";
+                record.error = unavailable;
+                return;
+            }
             if (size >= 0) {
                 progress.stage(ENTRY, Math.addExact(progress.bytes, size));
                 zip.setLevel(java.util.zip.Deflater.BEST_SPEED);
                 zip.putNextEntry(new ZipEntry(ENTRY));
-                java.nio.ByteBuffer buffer = java.nio.ByteBuffer.allocate(64 * 1024);
                 CountingOutputStream out = new CountingOutputStream(zip, progress);
-                while (out.count < size) {
-                    progress.check();
-                    buffer.clear();
-                    buffer.limit((int) Math.min(buffer.capacity(), size - out.count));
-                    int n;
-                    try {
-                        n = channel.read(buffer);
-                        if (n <= 0) throw new java.io.EOFException("Logcat ended at " + out.count + " of " + size);
-                    } catch (IOException error) {
-                        progress.check();
-                        failure = error;
-                        break;
-                    }
-                    // Archive failures and cancellation must abort the entire export.
-                    out.write(buffer.array(), 0, n);
-                }
+                if (remote != null) copyRemote(out, progress);
+                else copyLocal(out, progress);
                 zip.closeEntry();
                 record.archivedBytes = out.count;
                 archived = out.count;
@@ -454,9 +561,27 @@ final class DiagnosticLogExporter {
             }
             if (failure != null) {
                 record.status = record.archivedBytes > 0 ? "partial" : "error";
-                java.io.StringWriter trace = new java.io.StringWriter();
-                failure.printStackTrace(new java.io.PrintWriter(trace));
-                record.error = trace.toString();
+                record.error = summary(failure);
+            }
+        }
+
+        private void copyLocal(CountingOutputStream out, ProgressTracker progress) throws IOException {
+            java.nio.ByteBuffer buffer = java.nio.ByteBuffer.allocate(64 * 1024);
+            while (out.count < size) {
+                progress.check();
+                buffer.clear();
+                buffer.limit((int) Math.min(buffer.capacity(), size - out.count));
+                int n;
+                try {
+                    n = channel.read(buffer);
+                    if (n <= 0) throw new java.io.EOFException("Logcat ended at " + out.count + " of " + size);
+                } catch (IOException error) {
+                    progress.check();
+                    failure = error;
+                    break;
+                }
+                // Archive failures and cancellation must abort the entire export.
+                out.write(buffer.array(), 0, n);
             }
         }
 
@@ -582,7 +707,9 @@ final class DiagnosticLogExporter {
 
     private static CommandResult fromAdbResult(LocalAdbClient.Result result) {
         if (result.ok) return CommandResult.success(result.output);
-        String error = result.authorizationRequired ? "authorization_required" : result.error;
+        String error = (result.authorizationRequired ? "authorization_required: " : "")
+                + AdbRecoveryDiagnostics.safeText(result.error);
+        if (result.cause != null) error += "\n" + HelperStartupDiagnostics.describe(result.cause);
         return CommandResult.failure(result.output, error, result.exitCode);
     }
 
@@ -614,9 +741,9 @@ final class DiagnosticLogExporter {
     }
 
     private static String summary(Throwable error) {
-        String message = error.getMessage();
-        return error.getClass().getSimpleName()
-                + (message == null || message.isEmpty() ? "" : ": " + message);
+        java.io.StringWriter trace = new java.io.StringWriter();
+        error.printStackTrace(new java.io.PrintWriter(trace));
+        return trace.toString();
     }
 
     static final class Snapshot {

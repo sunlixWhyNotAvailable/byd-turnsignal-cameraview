@@ -32,7 +32,9 @@
     <string name="log_share_limit_title">Превышен размер архива для отправки через Sentry</string>
     <string name="log_share_limit_body">ZIP: %1$d МБ. Для Sentry — менее 39 МБ. Этот же архив можно передать через другое приложение.</string>
     <string name="log_share_close_hint">Закрытие карточки не останавливает отправку. Остановить можно только подготовку архива.</string>
-    <string name="log_share_no_adb">Без ADB отправляются только доступные журналы приложения. Системных журналов в отчёте не будет.</string>
+    <string name="log_share_sources_hint">Для системных журналов нужен работающий хелпер или авторизованный ADB.</string>
+    <string name="log_share_app_only">Собраны только журналы приложения.</string>
+    <string name="log_share_incomplete_sources">Часть системных журналов собрать не удалось.</string>
     <string name="log_share_unconfirmed">Доставка не подтверждена</string>
     <string name="log_share_failed">Не удалось отправить журналы</string>
     <string name="log_share_ready">Архив готов</string>

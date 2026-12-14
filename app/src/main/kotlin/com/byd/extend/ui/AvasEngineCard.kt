@@ -126,6 +126,8 @@ internal fun AvasEngineCard(
                 strings.resource(R.string.avas_engine_button_only_hint), state.buttonOnly,
                 { send(AvasActionKind.SetEngineButtonOnly, enabled = it) }, colors,
                 enabled = state.enabled && state.binding.keyCode >= 0)
+            if (state.testErrorRes != 0) Text(strings.resource(state.testErrorRes),
+                color = colors.red, fontSize = 13.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ActionButton(strings.resource(R.string.avas_engine_start), colors,
                     Modifier.weight(1f), icon = Icons.Outlined.PlayArrow, primary = true,

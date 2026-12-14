@@ -13,7 +13,7 @@ import java.io.*;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 
-/** Writes only the user-confirmed diagnostic archive to the public Download directory. */
+/** Writes only the user-confirmed diagnostic or compatibility archive to the public Download directory. */
 final class DownloadsArchiveWriter {
     interface Pending { void created(String kind, String target) throws Exception; }
 
@@ -102,7 +102,8 @@ final class DownloadsArchiveWriter {
             File file = new File(target);
             File directory = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).getCanonicalFile();
             boolean reservation = "legacy_reservation".equals(kind);
-            boolean validName = reservation ? file.getName().startsWith("byd-extend-diagnostics-") && file.getName().endsWith(".zip")
+            boolean validName = reservation ? (file.getName().startsWith("byd-extend-diagnostics-")
+                    || file.getName().startsWith("byd-extend-compatibility-")) && file.getName().endsWith(".zip")
                     : file.getName().startsWith("byd-extend-export-") && file.getName().endsWith(".zip.part");
             if (!directory.equals(file.getCanonicalFile().getParentFile()) || !validName)
                 throw new IOException("Unexpected pending Download path");

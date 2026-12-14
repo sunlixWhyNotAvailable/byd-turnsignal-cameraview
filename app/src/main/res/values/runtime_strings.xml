@@ -204,4 +204,6 @@
     <string name="camera_channel_bindings">Camera channel assignment</string>
     <string name="camera_channel_left">Left</string>
     <string name="camera_channel_right">Right</string>
+    <string name="avas_test_unavailable">Playback service unavailable</string>
+    <string name="avas_test_failed">Could not play sound</string>
 </resources>

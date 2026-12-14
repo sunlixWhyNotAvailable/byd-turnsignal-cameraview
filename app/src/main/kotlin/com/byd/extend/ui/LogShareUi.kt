@@ -103,8 +103,8 @@ internal fun LogShareUi(colors: UiPalette, strings: UiStrings) {
         }
     }
     val cooldown = now.let { runtime.cooldownSeconds() }
-    val ready = jobs.firstOrNull { sessionReady && it.id != saveId && !it.handled && runtime.archiveReady(it.id) &&
-        (it.phase == "ready" || (it.needsConfirmation() && it.shareRequested)) }
+    val ready = jobs.firstOrNull { sessionReady && saveId == null && !it.handled &&
+        (it.phase == "ready" || (it.needsConfirmation() && it.shareRequested)) && runtime.archiveReady(it.id) }
     LaunchedEffect(ready?.id, resumed, fallback?.id) {
         if (ready != null && resumed && fallback == null) {
             try {
@@ -142,7 +142,7 @@ internal fun LogShareUi(colors: UiPalette, strings: UiStrings) {
                 Column(Modifier.width(460.dp).height(170.dp).clip(RoundedCornerShape(8.dp))
                     .background(colors.surface.copy(alpha = .90f)).border(1.dp, colors.borderStrong, RoundedCornerShape(8.dp)).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(strings.resource(R.string.log_share_upload_title) + " · " + SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(job.createdAt)),
+                    Text(strings.resource(if (job.compatibility) R.string.runtime_car_compat_title else R.string.log_share_upload_title) + " · " + SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(job.createdAt)),
                         color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (job.active) CircularProgressIndicator(Modifier.size(26.dp), color = colors.accent)
@@ -164,10 +164,10 @@ internal fun LogShareUi(colors: UiPalette, strings: UiStrings) {
             } }
         }
     }
-    if (fallback != null && resumed && !open && detailsId == null && jobs.none { it.needsConfirmation() && !it.shareRequested }) {
+    if (fallback != null && resumed && !open && saveId == null && detailsId == null && jobs.none { it.needsConfirmation() && !it.shareRequested }) {
         val job = fallback
         ShareModal(560.dp, colors, { runtime.finish(job.id, "cancelled", null) }) {
-            Heading(strings.resource(R.string.log_share_save_as), colors)
+            Heading(strings.resource(if (job.compatibility) R.string.runtime_car_compat_title else R.string.log_share_save_as), colors)
             Text(strings.resource(R.string.log_share_download_prompt), color = colors.text, fontSize = 16.sp)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
                 ActionButton(strings.resource(R.string.log_share_download), colors, Modifier.weight(1f), primary = true,
@@ -193,7 +193,7 @@ internal fun LogShareUi(colors: UiPalette, strings: UiStrings) {
             .border(1.dp, colors.border, RoundedCornerShape(8.dp)).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(strings.resource(R.string.log_share_selection), color = colors.yellow, fontSize = 16.sp, fontWeight = FontWeight.Bold)
             listOf(R.string.log_share_archive_hint, R.string.log_share_sensitive, R.string.log_share_sentry_notice,
-                R.string.log_share_no_adb, R.string.log_share_save_hint).forEach { resource ->
+                R.string.log_share_sources_hint, R.string.log_share_save_hint).forEach { resource ->
                 Text(strings.resource(resource), color = if (resource == R.string.log_share_sensitive) colors.yellow else colors.text, fontSize = 15.sp, lineHeight = 21.sp)
             }
         }
@@ -249,16 +249,19 @@ internal fun LogShareUi(colors: UiPalette, strings: UiStrings) {
     }
     jobs.firstOrNull { it.id == detailsId }?.let { job ->
         ShareModal(560.dp, colors, { detailsId = null }) {
-            Heading(strings.resource(R.string.log_share_title), colors)
+            Heading(strings.resource(if (job.compatibility) R.string.runtime_car_compat_title else R.string.log_share_title), colors)
             Text(strings.resource(phaseLabel(job.phase, job.destination)), color = colors.text, fontSize = 16.sp)
             Text(job.title, color = colors.text, fontSize = 15.sp)
             if (job.comment.isNotEmpty()) Text(job.comment, color = colors.text, fontSize = 15.sp)
             Text(summary(job), color = colors.muted, fontSize = 14.sp)
-            if (!job.systemLogs) Text(strings.resource(R.string.log_share_no_adb), color = colors.yellow, fontSize = 14.sp)
+            if (job.coverageKnown && (!job.systemLogs || job.sourceErrors)) {
+                Text(strings.resource(if (job.systemLogs) R.string.log_share_incomplete_sources
+                    else R.string.log_share_app_only), color = colors.yellow, fontSize = 14.sp)
+            }
             if (job.eventId.isNotEmpty()) Text("Event ID: ${job.eventId}", color = colors.muted, fontSize = 13.sp)
             if (job.detail.isNotEmpty()) Text(job.detail, color = colors.muted, fontSize = 13.sp)
             if (job.path.isNotEmpty()) Text(job.path, color = colors.muted, fontSize = 13.sp)
-            Text(strings.resource(R.string.log_share_close_hint), color = colors.muted, fontSize = 13.sp)
+            if (!job.compatibility) Text(strings.resource(R.string.log_share_close_hint), color = colors.muted, fontSize = 13.sp)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 ActionButton(strings.resource(R.string.update_dialog_close), colors, Modifier.width(138.dp)) { detailsId = null }
             }

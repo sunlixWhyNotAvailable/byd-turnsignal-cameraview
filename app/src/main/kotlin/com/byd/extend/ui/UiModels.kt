@@ -540,6 +540,7 @@ data class AvasProfileUiState @JvmOverloads constructor(
     val onlyWhenLockingPoweredOff: Boolean = false,
     val internalSpeaker: Boolean = false,
     val oncePerPowerCycle: Boolean = false,
+    val testErrorRes: Int = 0,
 ) {
     val hasReadySelection: Boolean get() = selectedAssetId != null &&
         assets.any { it.id == selectedAssetId && it.ready }
@@ -591,6 +592,7 @@ data class AvasEngineUiState @JvmOverloads constructor(
     val navigationPriority: Boolean = true,
     val buttonOnly: Boolean = false,
     val soundInPark: Boolean = true,
+    val testErrorRes: Int = 0,
 ) {
     val hasOutput: Boolean get() = exteriorEnabled || interiorEnabled
     val busy: Boolean get() = state == "starting" || state == "active" || state == "stopping"

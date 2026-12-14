@@ -18,14 +18,26 @@ final class AvasPcmDecoder {
 
     private AvasPcmDecoder() {}
 
-    static void decodeToPcm16Wav(File source, File output) throws IOException {
+    static void decodeToPcm16Wav(File source, File output, AvasImportDiagnostics diagnostic) throws IOException {
         MediaExtractor extractor = new MediaExtractor();
         MediaCodec codec = null;
+        Throwable primary = null;
         try (RandomAccessFile wav = new RandomAccessFile(output, "rw")) {
+            diagnostic.stage = "extractor_source";
             extractor.setDataSource(source.getAbsolutePath());
+            diagnostic.stage = "audio_track";
             int track = audioTrack(extractor);
             MediaFormat inputFormat = extractor.getTrackFormat(track);
             String mime = inputFormat.getString(MediaFormat.KEY_MIME);
+            diagnostic.mime = mime;
+            try {
+                if (inputFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE))
+                    diagnostic.rate = inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE);
+                if (inputFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT))
+                    diagnostic.channels = inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+                if (inputFormat.containsKey(MediaFormat.KEY_PCM_ENCODING))
+                    diagnostic.encoding = inputFormat.getInteger(MediaFormat.KEY_PCM_ENCODING);
+            } catch (RuntimeException metadata) { diagnostic.metadataFailure(metadata); }
             if (mime == null || !mime.startsWith("audio/")) {
                 throw new IOException("unsupported audio file");
             }
@@ -33,12 +45,19 @@ final class AvasPcmDecoder {
             // WAV PCM already comes out of MediaExtractor decoded. There is no
             // audio/raw MediaCodec decoder on many DiLink/Android builds.
             if ("audio/raw".equals(mime)) {
+                diagnostic.stage = "raw_pcm";
                 copyRawTrack(extractor, inputFormat, wav);
                 return;
             }
+            diagnostic.stage = "decoder_create";
             codec = MediaCodec.createDecoderByType(mime);
+            try { diagnostic.codec = codec.getName(); }
+            catch (RuntimeException metadata) { diagnostic.metadataFailure(metadata); }
+            diagnostic.stage = "decoder_configure";
             codec.configure(inputFormat, null, null, 0);
+            diagnostic.stage = "decoder_start";
             codec.start();
+            diagnostic.stage = "decode_pcm";
             wav.setLength(0);
             wav.write(new byte[44]);
 
@@ -80,6 +99,9 @@ final class AvasPcmDecoder {
                     int newEncoding = format.containsKey(MediaFormat.KEY_PCM_ENCODING)
                             ? format.getInteger(MediaFormat.KEY_PCM_ENCODING)
                             : AudioFormat.ENCODING_PCM_16BIT;
+                    diagnostic.rate = newSampleRate;
+                    diagnostic.channels = newChannels;
+                    diagnostic.encoding = newEncoding;
                     validateOutput(newSampleRate, newChannels, newEncoding);
                     if (pcmBytes > 0 && (sampleRate != newSampleRate || channels != newChannels
                             || encoding != newEncoding)) {
@@ -98,6 +120,9 @@ final class AvasPcmDecoder {
                                 encoding = format.containsKey(MediaFormat.KEY_PCM_ENCODING)
                                         ? format.getInteger(MediaFormat.KEY_PCM_ENCODING)
                                         : AudioFormat.ENCODING_PCM_16BIT;
+                                diagnostic.rate = sampleRate;
+                                diagnostic.channels = channels;
+                                diagnostic.encoding = encoding;
                                 validateOutput(sampleRate, channels, encoding);
                             }
                             ByteBuffer buffer = codec.getOutputBuffer(outputIndex);
@@ -116,14 +141,27 @@ final class AvasPcmDecoder {
                 }
             }
             if (sampleRate == 0 || pcmBytes == 0) throw new IOException("audio contains no PCM data");
+            diagnostic.stage = "wav_header";
             writeWavHeader(wav, sampleRate, channels, pcmBytes);
             wav.getFD().sync();
+        } catch (IOException | RuntimeException failure) {
+            primary = failure;
+            throw failure;
         } finally {
+            RuntimeException cleanup = null;
             if (codec != null) {
-                try { codec.stop(); } catch (RuntimeException ignored) {}
-                codec.release();
+                try { codec.stop(); } catch (RuntimeException error) { cleanup = error; }
+                try { codec.release(); } catch (RuntimeException error) {
+                    if (cleanup == null) cleanup = error; else cleanup.addSuppressed(error);
+                }
             }
-            extractor.release();
+            try { extractor.release(); } catch (RuntimeException error) {
+                if (cleanup == null) cleanup = error; else cleanup.addSuppressed(error);
+            }
+            if (cleanup != null) {
+                if (primary != null) primary.addSuppressed(cleanup);
+                else android.util.Log.w("BydExtendAVAS", "AVAS decoder cleanup", cleanup);
+            }
         }
     }
 

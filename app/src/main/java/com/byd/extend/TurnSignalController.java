@@ -2210,6 +2210,8 @@ final class TurnSignalController {
                 launchFailed("helper_namespace_migration_failed");
                 return;
             }
+            HelperStartupDiagnostics startup = new HelperStartupDiagnostics(
+                    HelperStartupDiagnostics.Helper.GUARD, null);
             LocalAdbClient.Result launch = LocalAdbClient.executeAuthorized(
                     context, launchCommand(context.getApplicationInfo().sourceDir,
                             Process.myUid(), BuildConfig.VERSION_CODE),
@@ -2224,20 +2226,31 @@ final class TurnSignalController {
                 launchFailed("helper_launch_failed: " + launch.error
                         + (launch.output.isEmpty() ? "" : ": " + launch.output),
                         launch.transportFailed());
+                startup.failed(context, "shell_launch", launch, null);
                 return;
             }
             if (launch.commandReadTimeout) {
                 emit("helper_launch_read_timeout", "error", launch.error,
                         "fingerprint", launch.fingerprint);
             } else {
-                emit("helper_launch", "ok", true, "output", launch.output);
+                emit("helper_launch_command", "attempt", startup.id, "exit", launch.exitCode,
+                        "output", launch.output);
             }
 
             Ping started;
             try {
                 started = awaitHelperReadiness(
                         launch, replacedPid,
-                        () -> ping(resolveHelper()),
+                        () -> {
+                            Ping result;
+                            try {
+                                result = probeGuard();
+                            } catch (Exception lookup) {
+                                result = Ping.failed("lookup_failed: " + HelperStartupDiagnostics.describe(lookup));
+                            }
+                            startup.ping = result.diagnostic(replacedPid);
+                            return result;
+                        },
                         SystemClock::elapsedRealtime,
                         Thread::sleep,
                         () -> mayContinueHelperReadiness(mode, cancellationToken));
@@ -2250,6 +2263,7 @@ final class TurnSignalController {
                     launchFailed(launch.commandReadTimeout
                             ? "helper_binder_timeout_after_command_read_timeout: " + launch.error
                             : "helper_binder_timeout");
+                    startup.failed(context, "binder_readiness", launch, null);
                 } else {
                     reportHelperReadinessAbort(mode, cancellationToken);
                 }
@@ -2260,10 +2274,10 @@ final class TurnSignalController {
                 return;
             }
             lastLaunchFailureAt = 0;
-            if (launch.commandReadTimeout) {
-                emit("helper_launch", "ok", true, "output", launch.output,
-                        "command_read_timeout", launch.error, "helper_pid", started.pid);
-            }
+            emit("helper_launch", "ok", true, "attempt", startup.id, "output", launch.output,
+                    "command_exit", launch.exitCode,
+                    "command_read_timeout", launch.commandReadTimeout ? launch.error : "",
+                    "helper_pid", started.pid);
             attach(started);
         }
     }
@@ -2289,7 +2303,8 @@ final class TurnSignalController {
     }
 
     static boolean shouldAwaitHelperReadiness(LocalAdbClient.Result launch) {
-        return launch.ok || launch.commandReadTimeout;
+        return launch.ok || launch.commandReadTimeout
+                || (launch.exitCode == 1 && launch.output.trim().endsWith("service_unconfirmed"));
     }
 
     static Ping awaitHelperReadiness(
@@ -3202,8 +3217,15 @@ final class TurnSignalController {
         reply.readException();
     }
 
+    static Ping probeGuard() throws Exception {
+        IBinder binder = (IBinder) Class.forName("android.os.ServiceManager")
+                .getMethod("getService", String.class).invoke(null, TurnSignalShellProtocol.SERVICE_NAME);
+        return ping(binder);
+    }
+
     static Ping ping(IBinder value) {
-        if (value == null || !value.isBinderAlive()) return Ping.failed("helper_unavailable");
+        if (value == null) return Ping.failed("helper_unavailable");
+        if (!value.isBinderAlive()) return Ping.failed("binder_dead");
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();
         try {
@@ -3215,10 +3237,11 @@ final class TurnSignalController {
             int protocol = reply.readInt();
             int build = reply.readInt();
             int pid = reply.readInt();
+            String incompatible = TurnSignalShellProtocol.compatibilityError(protocol, build);
             return new Ping(value, protocol, build, pid,
-                    TurnSignalShellProtocol.compatibilityError(protocol, build));
+                    incompatible.isEmpty() && pid <= 0 ? "invalid_pid" : incompatible);
         } catch (Throwable error) {
-            return Ping.failed("ping_failed: " + summary(error));
+            return Ping.failed("ping_failed: " + HelperStartupDiagnostics.describe(error));
         } finally {
             data.recycle();
             reply.recycle();
@@ -4676,8 +4699,7 @@ final class TurnSignalController {
                 + TurnSignalShellProtocol.HELPER_CLASS + " " + appUid + " " + apk + " "
                 + versionCode + " </dev/null >" + TurnSignalShellProtocol.LOG_PATH
                 + " 2>&1 & "
-                + "for i in 1 2 3; do service list 2>/dev/null | grep -q "
-                + TurnSignalShellProtocol.SERVICE_NAME + " && break; sleep 1; done; fi";
+                + HelperStartupDiagnostics.Helper.GUARD.registrationCheck() + "; fi";
     }
 
     static String cameraLaunchCommand(String apkPath, int appUid, int versionCode,
@@ -5251,7 +5273,13 @@ final class TurnSignalController {
         }
 
         boolean healthy() {
-            return binder != null && error.isEmpty();
+            return binder != null && pid > 0 && error.isEmpty();
+        }
+
+        String diagnostic(int replacedPid) {
+            String reason = !error.isEmpty() ? error : pid <= 0 ? "invalid_pid"
+                    : pid == replacedPid ? "previous_process" : "ready";
+            return reason + " protocol=" + protocol + " build=" + build + " pid=" + pid;
         }
     }
 

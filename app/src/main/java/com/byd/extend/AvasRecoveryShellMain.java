@@ -59,9 +59,12 @@ public final class AvasRecoveryShellMain {
         RandomAccessFile ownerFile = new RandomAccessFile(
                 AvasRecoveryDaemonProtocol.LOCK_PATH, "rw");
         FileLock owner = ownerFile.getChannel().tryLock();
+        if (!clearLogcat) System.err.println("helper_entry uid=" + android.os.Process.myUid()
+                + " pid=" + android.os.Process.myPid() + " build=" + BuildConfig.VERSION_CODE);
         if (owner == null) {
             ownerFile.close();
             if (clearLogcat) throw new IllegalStateException("Recovery daemon became active; retry Clear");
+            System.err.println("helper_lock_busy");
             return;
         }
         Looper.prepareMainLooper();
@@ -105,7 +108,9 @@ public final class AvasRecoveryShellMain {
             settings.putInt(AvasRecoveryDaemonProtocol.ENABLED_SETTING, 1);
             Method addService = Class.forName("android.os.ServiceManager")
                     .getMethod("addService", String.class, IBinder.class);
+            System.err.println("helper_register_begin");
             addService.invoke(null, AvasRecoveryDaemonProtocol.SERVICE_NAME, binder);
+            System.err.println("helper_register_returned");
             journal("daemon_start", "app_uid", appUid, "apk_identity", apkIdentity,
                     "keep_wifi_car_off", keepWifiCarOff, "recording_requested", recording,
                     "control_id", startupControl.id, "reason", startupControl.reason,

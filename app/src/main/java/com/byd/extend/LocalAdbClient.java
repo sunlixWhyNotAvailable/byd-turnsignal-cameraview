@@ -495,19 +495,19 @@ final class LocalAdbClient {
                 }
             }
         } catch (TooLargeException tooLarge) {
-            result = Result.failed("too_large", "", -1, "unavailable");
+            result = Result.failed("too_large", "", -1, "unavailable").withCause(tooLarge);
         } catch (OutputSinkException sinkError) {
             result = Result.failed(summary(sinkError), "", -1,
-                    operationFingerprint.isEmpty() ? "unavailable" : operationFingerprint);
+                    operationFingerprint.isEmpty() ? "unavailable" : operationFingerprint).withCause(sinkError);
         } catch (AuthorizationSupersededException superseded) {
-            result = Result.superseded();
+            result = Result.superseded().withCause(superseded);
         } catch (Throwable error) {
             if (connection != null && connection.authorizationPreempted()) {
                 result = Result.superseded();
             } else if (cancellation != null && cancellation.isCancellationRequested()) {
                 result = Result.cancelled();
             } else {
-                result = Result.failed(summary(error), "", -1, "unavailable");
+                result = Result.failed(summary(error), "", -1, "unavailable").withCause(error);
             }
         } finally {
             if (connection != null) connection.close();

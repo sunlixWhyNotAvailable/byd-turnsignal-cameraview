@@ -118,11 +118,31 @@ public final class LogShareRuntime {
                 } catch (Exception e) { LogShareFiles.diagnostic(dir, "snapshot_progress", e); }
             }, () -> new File(dir, "cancel").exists());
             IBinder helper = null;
-            try { helper = LogShareShellClient.available(); }
-            catch (Exception unavailable) { LogShareFiles.diagnostic(dir, "helper_lookup", unavailable); }
-            state.put("system_logs", helper != null);
-            File appArchive = DiagnosticLogExporter.export(dir, DiagnosticLogExporter.snapshot(context),
-                    DiagnosticLogExporter.deviceIdentity(), null, null, state.getLong("created_at"), control);
+            try {
+                TurnSignalController.Ping ping = TurnSignalController.probeGuard();
+                if (ping.healthy()) helper = ping.binder;
+                else LogShareFiles.diagnostic(dir, "helper_ping", ping.diagnostic(-1));
+            } catch (Exception unavailable) { LogShareFiles.diagnostic(dir, "helper_lookup", unavailable); }
+            state.put("guard_available", helper != null);
+            DiagnosticLogExporter.Snapshot sources = DiagnosticLogExporter.snapshot(context);
+            File appArchive;
+            if (helper != null) {
+                state.put("collector", "guard");
+                appArchive = DiagnosticLogExporter.export(dir, sources, DiagnosticLogExporter.deviceIdentity(),
+                        null, null, state.getLong("created_at"), control);
+            } else {
+                DiagnosticLogExporter.LogcatSnapshot logcat = new DiagnosticLogExporter.LogcatSnapshot();
+                appArchive = DiagnosticLogExporter.exportDirect(context, dir, sources, state.getLong("created_at"),
+                        control, logcat);
+                logcat.recordCoverage(state);
+                state.put("collector", state.has("adb_error") ? "app" : "adb");
+                if (state.has("adb_error")) LogShareFiles.diagnostic(dir, "adb_probe", state.getString("adb_error"));
+                if (logcat.failure() != null) state.put("logcat_failure",
+                        LogShareFiles.diagnostic(dir, "read_continuous_logcat", logcat.failure()));
+                LogShareFiles.event(dir, "collection", "collector=" + state.getString("collector")
+                        + " adb_uid=" + state.optString("adb_uid", "unavailable")
+                        + " system_source_errors=" + state.getInt("system_source_errors"));
+            }
             File snapshot = new File(dir, "snapshot.zip");
             if (!appArchive.renameTo(snapshot)) throw new IOException("Cannot prepare snapshot descriptor");
             CompatibilityBundleExporter.checkCancelled(control);
@@ -165,7 +185,7 @@ public final class LogShareRuntime {
                     synchronized (this) { states.put(job.id, state); }
                 }
                 Job current = find(job.id);
-                if (current != null && LogShareFiles.available(current.phase)
+                if (current != null && !current.compatibility && LogShareFiles.available(current.phase)
                         && !archive(job.id).isFile()) fetchArchive(current);
             } catch (Exception error) { failure(job.id, "status", error); }
         }
@@ -191,10 +211,36 @@ public final class LogShareRuntime {
         JSONObject state = states.get(id);
         return state == null ? null : new Job(state, ui.get(id));
     }
-    public File archive(String id) throws IOException {
-        Job job = find(id);
-        if (job == null) throw new IOException("Log operation missing");
-        return new File(LogShareFiles.directory(root, id), DiagnosticLogExporter.archiveName(job.createdAt));
+    // The compatibility exporter owns the original cache file and its fixed completion deadline.
+    void retainCompatibility(File archive, String title, Throwable error) {
+        String id = LogShareFiles.newId();
+        try {
+            File dir = LogShareFiles.directory(root, id);
+            long expiry = CompatibilityExportArtifacts.archiveExpiry(archive);
+            if (expiry <= System.currentTimeMillis()) throw new IOException("Compatibility ZIP missing or expired");
+            boolean missingPicker = error instanceof android.content.ActivityNotFoundException;
+            long now = SystemClock.elapsedRealtime();
+            JSONObject state = new JSONObject().put("id", id).put("destination", "save")
+                    .put("title", title).put("compatibility", archive.getName())
+                    .put("created_at", expiry - CompatibilityExportArtifacts.RETENTION_MS)
+                    .put("started_at", now).put("ended_at", now).put("bytes", archive.length())
+                    .put("save_retry_expires_at", expiry).put("download_only", missingPicker)
+                    .put("detail", LogShareFiles.diagnostic(dir, "compatibility_save", error));
+            LogShareFiles.retainSaveFailure(state, missingPicker, System.currentTimeMillis());
+            writeState(dir, state);
+            scheduleRetryCleanup();
+        } catch (Exception secondary) {
+            error.addSuppressed(secondary);
+            android.util.Log.e("BydExtendLogShare", "Could not retain compatibility archive", error);
+        }
+    }
+
+    public synchronized File archive(String id) throws IOException {
+        JSONObject state = states.get(id);
+        if (state == null) throw new IOException("Log operation missing");
+        File file = archiveFile(LogShareFiles.directory(root, id), state);
+        if (file == null) throw new IOException("Compatibility ZIP missing or expired");
+        return file;
     }
     public boolean archiveReady(String id) {
         try { return archive(id).isFile(); } catch (IOException ignored) { return false; }
@@ -213,7 +259,8 @@ public final class LogShareRuntime {
                 synchronized (this) {
                     if (!canRetrySave(id)) return;
                     File dir = LogShareFiles.directory(root, id);
-                    JSONObject state = LogShareFiles.read(dir).put("phase", "ready");
+                    JSONObject state = LogShareFiles.read(dir);
+                    state.put("phase", state.optBoolean("download_only") ? "save_fallback" : "ready");
                     writeUi(id, "handled", false); writeUi(id, "hidden", false);
                     writeState(dir, state);
                 }
@@ -231,13 +278,18 @@ public final class LogShareRuntime {
                 File dir = LogShareFiles.directory(root, id);
                 JSONObject state = LogShareFiles.read(dir);
                 LogShareFiles.retainSaveFailure(state, missingPicker, System.currentTimeMillis());
+                if (missingPicker && state.has("compatibility")) state.put("download_only", true);
                 // Release old staging before publishing a new action the user can confirm.
                 try { release(id); } catch (Exception cleanup) { error.addSuppressed(cleanup); }
                 state.put("ended_at", SystemClock.elapsedRealtime())
                         .put("detail", LogShareFiles.diagnostic(dir, missingPicker ? "save_picker" : "save", error));
-                synchronized (this) { saves.remove(id); writeState(dir, state); }
+                synchronized (this) {
+                    releaseCompatibility(id);
+                    saves.remove(id);
+                    writeState(dir, state);
+                }
             } catch (Exception secondary) {
-                synchronized (this) { saves.remove(id); }
+                synchronized (this) { releaseCompatibility(id); saves.remove(id); }
                 error.addSuppressed(secondary); android.util.Log.e("BydExtendLogShare", "Cannot retain archive save " + id, error);
             } finally {
                 changed(); scheduleRetryCleanup();
@@ -249,9 +301,17 @@ public final class LogShareRuntime {
         if (saves.contains(id)) return null;
         File dir = LogShareFiles.directory(root, id);
         JSONObject state = LogShareFiles.read(dir);
-        LogShareFiles.beginSave(state, archive(id), System.currentTimeMillis());
-        writeUi(id, "local_action", true);
-        writeState(dir, state); saves.add(id);
+        File source = archive(id);
+        if (state.has("compatibility")) CompatibilityExportArtifacts.protect(source);
+        try {
+            LogShareFiles.beginSave(state, source, System.currentTimeMillis());
+            writeUi(id, "local_action", true);
+            writeState(dir, state);
+            saves.add(id);
+        } catch (Exception failure) {
+            if (state.has("compatibility")) CompatibilityExportArtifacts.unprotect(source);
+            throw failure;
+        }
         return state;
     }
 
@@ -328,11 +388,17 @@ public final class LogShareRuntime {
                 state.put("phase", phase).put("ended_at", SystemClock.elapsedRealtime());
                 if (phase.equals("shared")) state.put("shared_at", System.currentTimeMillis());
                 writeState(dir, state);
-                if (!phase.equals("shared")) archive(id).delete();
+                File owned = archiveFile(dir, state);
+                if (!phase.equals("shared") && owned != null && owned.exists() && !owned.delete())
+                    LogShareFiles.diagnostic(dir, "cleanup", "Could not remove private export");
                 release(id);
                 if (after != null) main.post(after);
             } catch (Exception e) { failure(id, "finish", e); }
-            finally { synchronized (this) { saves.remove(id); } scheduleRetryCleanup(); }
+            finally {
+                synchronized (this) { saves.remove(id); }
+                releaseCompatibility(id);
+                scheduleRetryCleanup();
+            }
         });
     }
 
@@ -437,8 +503,9 @@ public final class LogShareRuntime {
                 }
                 if (LogShareFiles.active(state.optString("phase"))
                         && (!extra.optBoolean("remote") || extra.optBoolean("local_action"))) {
+                    File retained = archiveFile(dir, state);
                     if ("save".equals(state.optString("destination")) && extra.optBoolean("local_action")
-                            && archiveFile(dir, state).isFile()) {
+                            && retained != null && retained.isFile()) {
                         IOException interrupted = new IOException("Archive save interrupted; no automatic retry");
                         cleanupPendingSave(dir, state, interrupted);
                         LogShareFiles.retainSaveFailure(state, false, System.currentTimeMillis());
@@ -448,7 +515,8 @@ public final class LogShareRuntime {
                     LogShareFiles.write(dir, state);
                 }
                 synchronized (this) { states.put(dir.getName(), state); ui.put(dir.getName(), extra); }
-                if (!LogShareFiles.holdsSaveRetry(state) && !LogShareFiles.needsArchive(state.optString("phase"))
+                if (!state.has("compatibility") && !LogShareFiles.holdsSaveRetry(state)
+                        && !LogShareFiles.needsArchive(state.optString("phase"))
                         && System.currentTimeMillis() - state.optLong("shared_at", state.optLong("created_at")) >= LogShareFiles.RETENTION_MS) {
                     File archive = archive(dir.getName()); if (archive.isFile()) archive.delete();
                     LogShareFiles.cleanupArchive(dir);
@@ -482,7 +550,7 @@ public final class LogShareRuntime {
                         finally { states.put(job.id, state); changed(); }
                         continue;
                     }
-                    if (LogShareFiles.needsArchive(state.optString("phase"))) continue;
+                    if (job.compatibility || LogShareFiles.needsArchive(state.optString("phase"))) continue;
                     if (System.currentTimeMillis() - state.optLong("shared_at", job.createdAt) < LogShareFiles.RETENTION_MS) continue;
                     File archive = archive(job.id);
                     if (archive.isFile() && !archive.delete()) throw new IOException("Cannot remove expired shared archive");
@@ -493,8 +561,24 @@ public final class LogShareRuntime {
         scheduleRetryCleanup();
     }
 
-    private static File archiveFile(File directory, JSONObject state) {
+    // A compatibility ZIP can expire in its own cleanup job even while this process is stopped.
+    private File archiveFile(File directory, JSONObject state) {
+        if (state.has("compatibility")) {
+            File archive = ArchiveDocumentWriter.restore(context.getCacheDir(), state.optString("compatibility"));
+            // Never let an old job delete another export that reused the same name.
+            if (archive != null && CompatibilityExportArtifacts.archiveExpiry(archive)
+                    == state.optLong("save_retry_expires_at", -1)) return archive;
+            return null;
+        }
         return new File(directory, DiagnosticLogExporter.archiveName(state.optLong("created_at")));
+    }
+
+    private void releaseCompatibility(String id) {
+        Job job = find(id);
+        if (job == null || !job.compatibility) return;
+        File file = new File(new File(context.getCacheDir(), "shared_logs"), job.archiveName);
+        CompatibilityExportArtifacts.unprotect(file);
+        CompatibilityExportArtifacts.checkAsync(context);
     }
 
     private void cleanupPendingSave(File dir, JSONObject state, Throwable primary) {
@@ -523,7 +607,9 @@ public final class LogShareRuntime {
         public final String id, title, comment, phase, detail, eventId, destination, path;
         public final long logcatExpected, logcatArchived;
         public final long createdAt, startedAt, endedAt, bytes, total, retryExpiresAt;
-        public final boolean active, preparing, hidden, handled, remote, systemLogs, shareRequested;
+        private final String archiveName;
+        public final boolean active, preparing, hidden, handled, remote, coverageKnown, systemLogs,
+                sourceErrors, shareRequested, compatibility;
         Job(JSONObject state, JSONObject ui) {
             if (ui == null) ui = new JSONObject();
             id = state.optString("id"); title = state.optString("title"); comment = state.optString("comment");
@@ -536,6 +622,10 @@ public final class LogShareRuntime {
             retryExpiresAt = state.optLong("save_retry_expires_at");
             active = LogShareFiles.active(phase); preparing = LogShareFiles.preparing(phase);
             hidden = ui.optBoolean("hidden"); handled = ui.optBoolean("handled"); remote = ui.optBoolean("remote");
+            archiveName = state.optString("compatibility");
+            compatibility = !archiveName.isEmpty();
+            coverageKnown = state.has("system_source_errors");
+            sourceErrors = state.optInt("system_source_errors") > 0;
             systemLogs = state.optBoolean("system_logs"); shareRequested = ui.optBoolean("share_requested");
         }
     }

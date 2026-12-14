@@ -756,6 +756,8 @@ private fun FormScope.AvasIntegration(
                                     profile.internalSpeaker, {
                                         send(profile.id, AvasActionKind.SetInternalSpeaker, boolean = it)
                                     }, colors, enabled = profile.enabled)
+                                if (profile.testErrorRes != 0) Text(strings.resource(profile.testErrorRes),
+                                    color = colors.red, fontSize = 13.sp)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     ActionButton(strings.text("Старт", "Start", "开始"), colors,
                                         Modifier.weight(1f).testTag("avas-start-${profile.id}"),

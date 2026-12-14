@@ -32,7 +32,9 @@
     <string name="log_share_limit_title">Перевищено розмір архіву для надсилання через Sentry</string>
     <string name="log_share_limit_body">ZIP: %1$d МБ. Для Sentry — менше 39 МБ. Цей самий архів можна передати через інший застосунок.</string>
     <string name="log_share_close_hint">Закриття картки не зупиняє надсилання. Зупинити можна лише підготовку архіву.</string>
-    <string name="log_share_no_adb">Без ADB надсилаються лише доступні журнали застосунку. Системних журналів у звіті не буде.</string>
+    <string name="log_share_sources_hint">Для системних журналів потрібен робочий хелпер або авторизований ADB.</string>
+    <string name="log_share_app_only">Зібрано лише журнали застосунку.</string>
+    <string name="log_share_incomplete_sources">Частину системних журналів не вдалося зібрати.</string>
     <string name="log_share_unconfirmed">Доставку не підтверджено</string>
     <string name="log_share_failed">Не вдалося надіслати журнали</string>
     <string name="log_share_ready">Архів готовий</string>

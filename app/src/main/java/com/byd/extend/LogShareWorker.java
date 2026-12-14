@@ -34,7 +34,6 @@ public final class LogShareWorker {
                 state.put("pid_start", LogShareShellHost.processStart(android.os.Process.myPid()));
                 state.put("boot", LogShareShellHost.bootId());
             }
-            state.put("system_logs", shell);
             save("archiving");
             CompatibilityBundleExporter.ExportControl control = new CompatibilityBundleExporter.ExportControl(progress -> {
                 long now = SystemClock.elapsedRealtime();
@@ -47,16 +46,16 @@ public final class LogShareWorker {
             }, () -> new File(dir, "cancel").exists());
             File snapshot = new File(dir, "snapshot.zip");
             File archive;
-            Exception logcatFailure = null;
+            String logcatFailure = state.optString("logcat_failure");
             if (shell) {
                 try (DiagnosticLogExporter.LogcatSnapshot logcat = new DiagnosticLogExporter.LogcatSnapshot(
                         new File(ContinuousLogcatRecorder.LOG_PATH))) {
                     archive = DiagnosticLogExporter.export(dir, new DiagnosticLogExporter.Snapshot(snapshot),
                             DiagnosticLogExporter.deviceIdentity(), this::textCommand, this::streamCommand,
                             state.getLong("created_at"), control, logcat);
-                    logcatFailure = logcat.failure();
-                    if (logcatFailure != null) state.put("logcat_expected", logcat.expectedBytes())
-                            .put("logcat_archived", logcat.archivedBytes());
+                    logcat.recordCoverage(state);
+                    if (logcat.failure() != null) logcatFailure =
+                            LogShareFiles.diagnostic(dir, "read_continuous_logcat", logcat.failure());
                 }
                 File target = new File(dir, "archive.zip");
                 if (!archive.renameTo(target)) throw new IOException("Cannot publish prepared log archive");
@@ -67,8 +66,8 @@ public final class LogShareWorker {
             }
             CompatibilityBundleExporter.checkCancelled(control);
             state.put("bytes", archive.length()).put("total", archive.length()).put("path", "");
-            if (logcatFailure != null) {
-                state.put("detail", LogShareFiles.diagnostic(dir, "read_continuous_logcat", logcatFailure));
+            if (!logcatFailure.isEmpty()) {
+                state.put("detail", logcatFailure);
                 save("partial");
                 return;
             }
@@ -84,7 +83,7 @@ public final class LogShareWorker {
                 }
             }
             SentryLogUploader.Result result = SentryLogUploader.upload(dir, archive,
-                    state.getString("title"), state.optString("comment"), shell, eventId -> {
+                    state.getString("title"), state.optString("comment"), state.optBoolean("system_logs"), eventId -> {
                         try { state.put("event_id", eventId); save("uploading"); }
                         catch (Exception e) { LogShareFiles.diagnostic(dir, "persist_event_id", e); }
                     });

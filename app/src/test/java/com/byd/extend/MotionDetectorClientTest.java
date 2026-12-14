@@ -2,6 +2,8 @@ package com.byd.extend;
 
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertFalse;
 import org.junit.Test;
 
@@ -47,6 +49,25 @@ public class MotionDetectorClientTest {
                 () -> MotionDetectorClient.stopObsoleteWorkerCommand(0));
         assertThrows(IllegalArgumentException.class,
                 () -> MotionDetectorClient.stopObsoleteWorkerCommand(-1));
+    }
+
+    @Test public void failureEvidenceIsReadOnlyScopedAndDistinguishesNewCauses() {
+        for (HelperStartupDiagnostics.Helper helper : HelperStartupDiagnostics.Helper.values()) {
+            String registration = helper.registrationCheck();
+            assertTrue(registration.endsWith("service_unconfirmed; false; fi"));
+            assertTrue(registration.contains("child_exit=$?"));
+            assertTrue(registration.contains("service_list_exit="));
+            String command = helper.snapshotCommand("/data/app/Extend's base.apk");
+            assertTrue(command.contains("Extend'\\''s base.apk"));
+            assertTrue(command.contains("service check " + helper.service));
+            assertTrue(command.contains("command -v"));
+            assertTrue(command.contains("tail -c 3072"));
+            assertFalse(command.contains("kill "));
+            assertFalse(command.contains("rm "));
+            assertNull(helper.repeated("missing", "a"));
+            assertEquals("a", helper.repeated("missing", "b"));
+            assertNull(helper.repeated("rejected", "c"));
+        }
     }
 
     @Test public void nativeEnvironmentBelongsToTheSpawnedRuntimeAndPathsAreQuoted() {

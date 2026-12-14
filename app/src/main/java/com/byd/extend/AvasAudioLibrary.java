@@ -280,38 +280,52 @@ public final class AvasAudioLibrary {
             throw new IllegalArgumentException("invalid import request");
         }
         File profileRoot = new File(sourceRoot, profileId);
-        if ((!profileRoot.isDirectory() && !profileRoot.mkdirs())
-                || (!preparedRoot.isDirectory() && !preparedRoot.mkdirs())) {
-            return new ImportResult(Collections.emptyList(), uris.size());
-        }
         List<AvasConfig.Asset> added = new ArrayList<>();
         Set<String> names = existingDisplayNames(profileId);
+        int index = 0;
         for (Uri uri : uris) {
+            index++;
+            AvasImportDiagnostics info = new AvasImportDiagnostics();
             File sourceTemp = null;
             File preparedTemp = null;
             File sourceFinal = null;
             File preparedFinal = null;
             try {
+                if (!profileRoot.isDirectory() && !profileRoot.mkdirs())
+                    throw new IOException("cannot create AVAS source directory");
+                if (!preparedRoot.isDirectory() && !preparedRoot.mkdirs())
+                    throw new IOException("cannot create AVAS prepared directory");
+                info.stage = "metadata";
                 if (uri == null) throw new IOException("missing source URI");
-                String displayName = uniqueName(displayName(uri), names);
+                if (context != null) {
+                    try { info.providerMime = context.getContentResolver().getType(uri); }
+                    catch (RuntimeException error) { info.metadataFailure(error); }
+                }
+                info.displayName = displayName(uri, info);
+                String displayName = uniqueName(info.displayName, names);
                 AvasConfig.Asset asset = uniqueAsset(displayName, profileRoot);
                 sourceTemp = new File(profileRoot, "." + asset.id + ".source.tmp");
                 preparedTemp = new File(preparedRoot, "." + asset.id + ".wav.tmp");
-                copy(uri, sourceTemp);
-                AvasPcmDecoder.decodeToPcm16Wav(sourceTemp, preparedTemp);
+                info.stage = "open_source";
+                copy(uri, sourceTemp, info);
+                info.stage = "extractor";
+                AvasPcmDecoder.decodeToPcm16Wav(sourceTemp, preparedTemp, info);
+                info.stage = "publish_source";
                 sourceFinal = new File(profileRoot, asset.id + ".source");
                 preparedFinal = preparedFile(asset.id);
                 moveReady(sourceTemp, sourceFinal);
+                info.stage = "publish_wav";
                 if (!preparedTemp.renameTo(preparedFinal)) {
-                    sourceFinal.delete();
                     throw new IOException("cannot publish prepared AVAS file");
                 }
                 names.add(displayName);
                 added.add(asset);
             } catch (Exception error) {
-                delete(sourceTemp);
-                delete(preparedTemp);
-                if (preparedFinal != null && !addedContains(added, preparedFinal)) delete(preparedFinal);
+                cleanupImport(sourceTemp, error);
+                cleanupImport(preparedTemp, error);
+                if ("publish_wav".equals(info.stage)) cleanupImport(sourceFinal, error);
+                if (preparedFinal != null && !addedContains(added, preparedFinal)) cleanupImport(preparedFinal, error);
+                info.report(context, profileId, index, uri, error);
                 if (error instanceof InterruptedIOException
                         || Thread.currentThread().isInterrupted()) break;
             }
@@ -319,31 +333,45 @@ public final class AvasAudioLibrary {
         return new ImportResult(added, uris.size() - added.size());
     }
 
-    private void copy(Uri uri, File output) throws IOException {
+    private static void cleanupImport(File file, Throwable error) {
+        try {
+            if (file != null && file.exists() && !file.delete())
+                error.addSuppressed(new IOException("cannot clean up incomplete AVAS asset"));
+        } catch (SecurityException cleanup) { error.addSuppressed(cleanup); }
+    }
+
+    private void copy(Uri uri, File output, AvasImportDiagnostics info) throws IOException {
         if (context == null) throw new IOException("content resolver is unavailable");
         try (InputStream input = context.getContentResolver().openInputStream(uri);
                 FileOutputStream target = new FileOutputStream(output)) {
             if (input == null) throw new IOException("cannot open audio source");
+            info.stage = "copy_source";
+            info.bytes = 0;
             byte[] buffer = new byte[COPY_BUFFER_BYTES];
             int count;
             while ((count = input.read(buffer)) >= 0) {
                 if (Thread.currentThread().isInterrupted()) {
                     throw new InterruptedIOException("AVAS import cancelled");
                 }
-                if (count > 0) target.write(buffer, 0, count);
+                if (count > 0) {
+                    target.write(buffer, 0, count);
+                    info.bytes += count;
+                }
             }
             target.getFD().sync();
         }
     }
 
-    private String displayName(Uri uri) {
+    private String displayName(Uri uri, AvasImportDiagnostics info) {
         try (Cursor cursor = context.getContentResolver().query(
                 uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
             if (cursor != null && cursor.moveToFirst()) {
                 String value = cursor.getString(0);
                 if (validDisplayName(value)) return value;
             }
-        } catch (RuntimeException ignored) {}
+        } catch (RuntimeException error) {
+            info.metadataFailure(error);
+        }
         String value = uri.getLastPathSegment();
         return validDisplayName(value) ? value : "Audio";
     }

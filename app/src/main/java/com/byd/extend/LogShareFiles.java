@@ -89,7 +89,8 @@ final class LogShareFiles {
         try { state.put("phase", "save_expired"); }
         catch (org.json.JSONException error) { throw new IOException("Cannot expire save retry", error); }
         write(dir, state);
-        if (archive.exists() && !archive.delete()) throw new IOException("Cannot remove expired save archive");
+        if (archive != null && archive.exists() && !archive.delete())
+            throw new IOException("Cannot remove expired save archive");
         cleanupArchive(dir);
         return true;
     }

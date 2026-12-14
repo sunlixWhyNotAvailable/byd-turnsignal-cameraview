@@ -32,7 +32,9 @@
     <string name="log_share_limit_title">Archive size limit for sending via Sentry exceeded</string>
     <string name="log_share_limit_body">ZIP: %1$d MB. Sentry requires less than 39 MB. You can share the same archive through another app.</string>
     <string name="log_share_close_hint">Closing the card does not stop sending. Stop is available only while preparing the archive.</string>
-    <string name="log_share_no_adb">Without ADB, only available application logs are sent. System logs are not included.</string>
+    <string name="log_share_sources_hint">System logs require a working helper or authorized ADB access.</string>
+    <string name="log_share_app_only">Only application logs were collected.</string>
+    <string name="log_share_incomplete_sources">Some system logs could not be collected.</string>
     <string name="log_share_unconfirmed">Delivery not confirmed</string>
     <string name="log_share_failed">Could not send logs</string>
     <string name="log_share_ready">Archive ready</string>

@@ -37,7 +37,7 @@ final class LogShareShellHost {
                     if (!id.equals(state.getString("id"))) throw new IOException("Operation ID mismatch");
                     if (!Set.of("developer", "share", "save").contains(state.getString("destination")))
                         throw new IOException("Unknown log destination");
-                    state.put("phase", "copying").put("system_logs", true);
+                    state.put("phase", "copying");
                     LogShareFiles.write(dir, state);
                     stagingIds.add(id);
                     ParcelFileDescriptor owned = descriptor;

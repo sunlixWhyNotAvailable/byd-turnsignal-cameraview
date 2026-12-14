@@ -8,10 +8,10 @@ import java.io.*;
 
 final class LogShareShellClient {
     static IBinder available() throws Exception {
-        IBinder binder = (IBinder) Class.forName("android.os.ServiceManager")
-                .getMethod("getService", String.class).invoke(null, TurnSignalShellProtocol.SERVICE_NAME);
-        return TurnSignalController.ping(binder).healthy() ? binder : null;
+        TurnSignalController.Ping ping = TurnSignalController.probeGuard();
+        return ping.healthy() ? ping.binder : null;
     }
+
 
     static JSONObject call(IBinder binder, int action, String id, JSONObject request, File snapshot, File archive) throws Exception {
         Parcel data = Parcel.obtain(), reply = Parcel.obtain();

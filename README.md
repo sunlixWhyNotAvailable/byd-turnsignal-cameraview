@@ -37,6 +37,7 @@ BYD Extend adds blind-zone, parking and reverse cameras, a rearview mirror, a di
   - [Calls](#calls)
   - [Music, lighting, and weather](#music-lighting-and-weather)
   - [AVAS: event sounds, microphone, and engine simulation](#avas-event-sounds-microphone-and-engine-simulation)
+  - [Tire pressure sensors (TPMS, Preview)](#tire-pressure-sensors-tpms-preview)
 - [Presets and diagnostics](#presets-and-diagnostics)
 - [Background operation and updates](#background-operation-and-updates)
 - [Dialogs and widgets](#dialogs-and-widgets)
@@ -583,6 +584,17 @@ Ferrari V8 and the Arimo composition font are included in the app. Other engine 
 High microphone volume can cause acoustic feedback; suppression does not guarantee its removal. AVAS features do not replace the stock pedestrian-warning system, and audible behaviour after vehicle sleep can vary by firmware.
 
 ![BYD Extend AVAS audio settings](docs/screenshots/en/avas.png)
+
+### Tire pressure sensors (TPMS, Preview)
+
+This feature is currently a demo in the separate Preview app. It uses sample IDs and leaves the vehicle settings unchanged.
+
+- **Apply set** shows which IDs would change in the vehicle module. In Preview, confirming the changes updates only the demo data.
+- **Save set** replaces the IDs in the selected set with the IDs from the car.
+
+> **You write sensor IDs to the vehicle at your own risk.** Check each ID against its wheel position before confirming.
+
+**Technical reference.** The approach to registering sensor IDs and managing seasonal sets is based on [BYDMate by AndyShaman](https://github.com/AndyShaman/BYDMate).
 
 ## Presets and diagnostics
 

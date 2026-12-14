@@ -136,6 +136,8 @@ final class AvasRecoveryDaemonController implements AutoCloseable {
                     "remaining_ms", retryAfterMs - now, "status", current.error);
             return;
         }
+        HelperStartupDiagnostics startup = new HelperStartupDiagnostics(
+                HelperStartupDiagnostics.Helper.KEEPALIVE, request.id);
         LocalAdbClient.Result launch = LocalAdbClient.executeAuthorized(
                 context, launchCommand(context.getApplicationInfo().sourceDir,
                         android.os.Process.myUid(), apkIdentity, recovery, recording, keepWifi, request), this::emit);
@@ -157,12 +159,14 @@ final class AvasRecoveryDaemonController implements AutoCloseable {
                     "error", launch.error, "output", launch.output,
                     "transport_failure", transportFailureBackoff,
                     "error_stack", launch.cause == null ? "" : android.util.Log.getStackTraceString(launch.cause));
+            inspectDaemon(startup, apkIdentity);
+            startup.failed(context, "shell_launch", launch, null);
             return;
         }
         DaemonPing started;
         boolean[] cancellationReported = {false};
         try {
-            started = awaitReadiness(launch, apkIdentity, () -> ping(resolve()),
+            started = awaitReadiness(launch, apkIdentity, () -> inspectDaemon(startup, apkIdentity),
                     SystemClock::elapsedRealtime, Thread::sleep,
                     () -> readinessCancellationReason(generation), cancellationReason -> {
                         cancellationReported[0] = true;
@@ -203,6 +207,7 @@ final class AvasRecoveryDaemonController implements AutoCloseable {
         emit("avas_recovery_daemon_launch", "ok", false,
                 "control_id", request.id, "reason", reason, "generation", generation,
                 "error", "readiness_timeout", "output", launch.output);
+        startup.failed(context, "binder_readiness", launch, null);
     }
 
     static boolean shouldAwaitReadiness(LocalAdbClient.Result launch) {
@@ -329,8 +334,21 @@ final class AvasRecoveryDaemonController implements AutoCloseable {
                 "shutdown", shutdown, "recording_requested", recording, "keep_wifi", keepWifi);
     }
 
+    private DaemonPing inspectDaemon(HelperStartupDiagnostics startup, String identity) {
+        try {
+            DaemonPing result = ping(lookupDaemon());
+            startup.ping = (result.error.isEmpty() ? (result.healthy(identity) ? "ready" : "identity_mismatch")
+                    : result.error) + " pid=" + result.pid + " apk_matches=" + identity.equals(result.identity);
+            return result;
+        } catch (Exception lookup) {
+            startup.ping = "lookup_failed: " + HelperStartupDiagnostics.describe(lookup);
+            return DaemonPing.failed(startup.ping);
+        }
+    }
+
     private DaemonPing ping(IBinder binder) {
-        if (binder == null || !binder.isBinderAlive()) return DaemonPing.failed("unavailable");
+        if (binder == null) return DaemonPing.failed("unavailable");
+        if (!binder.isBinderAlive()) return DaemonPing.failed("binder_dead");
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();
         try {
@@ -343,22 +361,26 @@ final class AvasRecoveryDaemonController implements AutoCloseable {
             int pid = reply.readInt();
             String identity = reply.readString();
             if (version != AvasRecoveryDaemonProtocol.VERSION) {
-                return new DaemonPing(binder, pid, identity, "protocol_mismatch");
+                return new DaemonPing(binder, pid, identity, "protocol_mismatch received=" + version);
             }
             return new DaemonPing(binder, pid, identity, "");
         } catch (Throwable failure) {
-            return DaemonPing.failed("ping_failed: " + summary(failure));
+            return DaemonPing.failed("ping_failed: " + HelperStartupDiagnostics.describe(failure));
         } finally {
             data.recycle();
             reply.recycle();
         }
     }
 
+    private static IBinder lookupDaemon() throws Exception {
+        Method getService = Class.forName("android.os.ServiceManager")
+                .getMethod("getService", String.class);
+        return (IBinder) getService.invoke(null, AvasRecoveryDaemonProtocol.SERVICE_NAME);
+    }
+
     private static IBinder resolve() {
         try {
-            Method getService = Class.forName("android.os.ServiceManager")
-                    .getMethod("getService", String.class);
-            return (IBinder) getService.invoke(null, AvasRecoveryDaemonProtocol.SERVICE_NAME);
+            return lookupDaemon();
         } catch (Throwable ignored) {
             return null;
         }
@@ -445,11 +467,7 @@ final class AvasRecoveryDaemonController implements AutoCloseable {
                 + " " + (keepWifi ? "1" : "0")
                 + " " + shellQuote(request.id) + " " + shellQuote(request.reason) + " " + request.generation
                 + " </dev/null >>" + AvasRecoveryDaemonProtocol.BOOT_LOG_PATH + " 2>&1 & "
-                + "for i in 1 2 3 4 5 6; do service list 2>/dev/null | grep -q "
-                + AvasRecoveryDaemonProtocol.SERVICE_NAME
-                + " && { echo READY; break; }; sleep 0.5; done; "
-                + "service list 2>/dev/null | grep -q "
-                + AvasRecoveryDaemonProtocol.SERVICE_NAME + "; fi";
+                + HelperStartupDiagnostics.Helper.KEEPALIVE.registrationCheck() + "; fi";
     }
 
     private static String shellQuote(String value) {
@@ -495,7 +513,7 @@ final class AvasRecoveryDaemonController implements AutoCloseable {
         }
 
         boolean healthy(String expectedIdentity) {
-            return binder != null && error.isEmpty() && identity.equals(expectedIdentity);
+            return binder != null && pid > 0 && error.isEmpty() && identity.equals(expectedIdentity);
         }
     }
 

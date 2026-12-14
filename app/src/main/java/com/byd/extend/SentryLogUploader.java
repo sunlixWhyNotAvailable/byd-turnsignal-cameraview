@@ -59,7 +59,7 @@ final class SentryLogUploader {
         event.setRelease(BuildConfig.APPLICATION_ID + "@" + BuildConfig.VERSION_NAME + "+" + BuildConfig.VERSION_CODE);
         event.setTag("bydextend_manual_upload", "true");
         event.setTag("upload_id", id);
-        event.setTag("system_logs", systemLogs ? "requested" : "unavailable_without_adb");
+        event.setTag("system_logs", systemLogs ? "included" : "app_only");
         event.setExtra("user_comment", comment);
         event.setFingerprints(Collections.singletonList("manual-diagnostic-upload:" + id));
         return event;

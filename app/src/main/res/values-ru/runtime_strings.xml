@@ -204,4 +204,6 @@
     <string name="camera_channel_bindings">Привязка каналов камер</string>
     <string name="camera_channel_left">Левая</string>
     <string name="camera_channel_right">Правая</string>
+    <string name="avas_test_unavailable">Служба воспроизведения недоступна</string>
+    <string name="avas_test_failed">Не удалось воспроизвести звук</string>
 </resources>

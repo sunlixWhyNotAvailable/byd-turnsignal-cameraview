@@ -204,4 +204,6 @@
     <string name="camera_channel_bindings">摄像头通道分配</string>
     <string name="camera_channel_left">左侧</string>
     <string name="camera_channel_right">右侧</string>
+    <string name="avas_test_unavailable">播放服务不可用</string>
+    <string name="avas_test_failed">无法播放声音</string>
 </resources>

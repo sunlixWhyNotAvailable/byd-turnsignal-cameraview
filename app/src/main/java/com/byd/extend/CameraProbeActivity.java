@@ -488,6 +488,7 @@ public final class CameraProbeActivity extends ComponentActivity
     private final Map<String, AvasPlaybackUiState> avasPlayback = new HashMap<>();
     private AvasAuditionUiState avasAudition = new AvasAuditionUiState();
     private String avasEngineState = "stopped";
+    private final AvasTestFeedback avasTestFeedback = new AvasTestFeedback();
     private String avasEngineError = "";
     private boolean avasEngineTestActive;
     private String lastStoppedAvasSession = "";
@@ -2044,10 +2045,17 @@ public final class CameraProbeActivity extends ComponentActivity
                     .putExtra(Intent.EXTRA_TITLE, archive.getName()), ARCHIVE_SAVE_REQUEST);
         } catch (RuntimeException error) {
             pendingArchiveDocument = null;
-            archive.delete();
+            if (compatibility) retainCompatibilitySave(archive, error);
+            else archive.delete();
             record("archive_document_save", "state", "picker_failed", "error", error.toString());
-            finishArchiveDocument(compatibility, R.string.runtime_archive_picker_failed, StatusTone.Error);
+            boolean fallback = compatibility && error instanceof android.content.ActivityNotFoundException;
+            finishArchiveDocument(compatibility, fallback ? R.string.runtime_archive_choose_destination
+                    : R.string.runtime_archive_picker_failed, fallback ? StatusTone.Warning : StatusTone.Error);
         }
+    }
+
+    private void retainCompatibilitySave(File archive, Throwable failure) {
+        LogShareRuntime.get(this).retainCompatibility(archive, runtimeText(R.string.runtime_car_compat_title), failure);
     }
 
     private void acceptArchiveDocument(int resultCode, Intent data) {
@@ -2078,6 +2086,7 @@ public final class CameraProbeActivity extends ComponentActivity
         final Context appContext = getApplicationContext();
         try {
             logExportExecutor.execute(() -> {
+                if (compatibility) CompatibilityExportArtifacts.protect(archive);
                 Throwable failure = null;
                 try (OutputStream output = appContext.getContentResolver().openOutputStream(destination, "w")) {
                     ArchiveDocumentWriter.copy(archive, output, copyControl);
@@ -2089,10 +2098,17 @@ public final class CameraProbeActivity extends ComponentActivity
                 if (failure != null) {
                     // This URI is the new document just created by the picker, never an existing archive.
                     try {
-                        android.provider.DocumentsContract.deleteDocument(appContext.getContentResolver(), destination);
-                    } catch (Exception ignored) { /* Some providers cannot remove an incomplete document. */ }
+                        if (!android.provider.DocumentsContract.deleteDocument(appContext.getContentResolver(), destination))
+                            failure.addSuppressed(new java.io.IOException("Unfinished archive document not removed"));
+                    } catch (Exception cleanup) { failure.addSuppressed(cleanup); }
                 }
-                archive.delete();
+                if (failure == null || canceled || !compatibility) archive.delete();
+                else LogShareRuntime.get(appContext).retainCompatibility(archive,
+                        appContext.getString(R.string.runtime_car_compat_title), failure);
+                if (compatibility) {
+                    CompatibilityExportArtifacts.unprotect(archive);
+                    CompatibilityExportArtifacts.checkAsync(appContext);
+                }
                 Throwable error = failure;
                 mainHandler.post(() -> {
                     record("archive_document_save", "state", error == null ? "saved" : "failed",
@@ -2103,7 +2119,8 @@ public final class CameraProbeActivity extends ComponentActivity
                 });
             });
         } catch (RuntimeException error) {
-            archive.delete();
+            if (compatibility) retainCompatibilitySave(archive, error);
+            else archive.delete();
             record("archive_document_save", "state", "start_failed", "error", error.toString());
             finishArchiveDocument(compatibility, R.string.runtime_archive_save_failed, StatusTone.Error);
         }
@@ -3142,7 +3159,7 @@ public final class CameraProbeActivity extends ComponentActivity
                     selectedName, assets, profile.volume, avasPlayback(profile.id),
                     profile.selectedAssetId.isEmpty() ? null : profile.selectedAssetId,
                     profile.skipConcurrentLockUnlock, profile.onlyWhenLockingPoweredOff,
-                    profile.internalSpeaker, profile.oncePerPowerCycle));
+                    profile.internalSpeaker, profile.oncePerPowerCycle, avasTestFeedback.message(profile.id)));
         }
         String importing = preferences == null ? null
                 : preferences.getString(PREF_AVAS_IMPORT_PROFILE, null);
@@ -3162,7 +3179,8 @@ public final class CameraProbeActivity extends ComponentActivity
                         config.engine.interiorEnabled, config.engine.interiorVolume,
                         avasEngineState, avasEngineError, avasEngineTestActive,
                         CameraButtonBindings.load(preferences, CameraButtonBindings.Action.AvasEngine),
-                        config.engine.navigationPriority, config.engine.buttonOnly, config.engine.soundInPark));
+                        config.engine.navigationPriority, config.engine.buttonOnly, config.engine.soundInPark,
+                        avasTestFeedback.message("engine")));
     }
 
     @Override
@@ -3238,7 +3256,9 @@ public final class CameraProbeActivity extends ComponentActivity
                         && playback != AvasPlaybackUiState.ManualQueued
                         && playback != AvasPlaybackUiState.ManualPlaying
                         && avasLibrary.preparedFile(profile.selectedAssetId).isFile()) {
+                    avasTestFeedback.start(profileId);
                     avasPlayback.put(profileId, AvasPlaybackUiState.ManualQueued);
+                    if (productionUi != null) productionUi.refreshAvasState();
                     stopAvasListAudition(avasAudition.getSessionId());
                     CameraHelperService.startAvasManual(this, profileId);
                 }
@@ -3292,11 +3312,12 @@ public final class CameraProbeActivity extends ComponentActivity
                 if (productionUi != null) productionUi.refreshAvasState();
             }
             if (action.getKind() == AvasActionKind.StartManual) {
+                avasTestFeedback.failure(profileId, "manual_start", "");
                 avasPlayback.put(profileId, AvasPlaybackUiState.Idle);
                 if (productionUi != null) productionUi.refreshAvasState();
             }
             record("avas_ui_action_failed", "profile_id", profileId,
-                    "action", action.getKind().name(), "error", invalid.toString());
+                    "action", action.getKind().name(), "error", HelperStartupDiagnostics.describe(invalid));
             Toast.makeText(this, runtimeText(R.string.runtime_avas_action_failed),
                     Toast.LENGTH_LONG).show();
         }
@@ -3311,6 +3332,8 @@ public final class CameraProbeActivity extends ComponentActivity
             if (kind == AvasActionKind.StartManual) {
                 if (engine.enabled && (engine.exteriorEnabled || engine.interiorEnabled)
                         && !avasEngineTestActive && !"stopping".equals(avasEngineState)) {
+                    avasTestFeedback.start("engine");
+                    if (productionUi != null) productionUi.refreshAvasState();
                     CameraHelperService.startAvasEngine(this);
                 }
                 return;
@@ -3368,8 +3391,12 @@ public final class CameraProbeActivity extends ComponentActivity
             }
             CameraHelperService.configureAvas(this);
         } catch (RuntimeException invalid) {
+            if (action.getKind() == AvasActionKind.StartManual) {
+                avasTestFeedback.failure("engine", "engine_start", "");
+                if (productionUi != null) productionUi.refreshAvasState();
+            }
             record("avas_engine_ui_action_failed", "action", action.getKind().name(),
-                    "error", invalid.toString());
+                    "error", HelperStartupDiagnostics.describe(invalid));
             Toast.makeText(this, runtimeText(R.string.runtime_avas_action_failed),
                     Toast.LENGTH_LONG).show();
         }
@@ -3622,7 +3649,9 @@ public final class CameraProbeActivity extends ComponentActivity
             addedCount = result.added.size();
             CameraHelperService.configureAvas(this);
         } catch (Throwable failed) {
-            record("avas_import_failed", "profile_id", profileId, "error", failed.toString());
+            AvasRecoveryJournal.event(this, "avas_import_failed", "profile_id", profileId,
+                    "stage", error == null ? "merge_or_configure" : "batch",
+                    "error", AvasImportDiagnostics.describe(failed, "", ""));
             error = failed;
         } finally {
             if (profileId.equals(avasImportInFlightProfile)) avasImportInFlightProfile = null;
@@ -12152,6 +12181,7 @@ public final class CameraProbeActivity extends ComponentActivity
     private void acceptAvasError(JSONObject event) {
         String profileId = event.optString("profile_id");
         String stage = event.optString("stage");
+        avasTestFeedback.failure(profileId, stage, event.optString("error"));
         if ("audition".equals(stage)) {
             if (!event.optString("session_id").equals(avasAudition.getSessionId())) return;
             avasAudition = new AvasAuditionUiState();

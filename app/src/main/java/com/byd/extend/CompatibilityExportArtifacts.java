@@ -191,6 +191,13 @@ final class CompatibilityExportArtifacts {
         return next;
     }
 
+    static long archiveExpiry(File archive) {
+        Matcher name = OWNED.matcher(archive.getName());
+        if (!name.matches() || !archive.getName().equals(name.group(1))
+                || Files.isSymbolicLink(archive.toPath()) || !archive.isFile()) return 0;
+        return readExpiry(metadata(archive));
+    }
+
     private static long readExpiry(File metadata) {
         try {
             if (!metadata.isFile() || metadata.length() > 1024L

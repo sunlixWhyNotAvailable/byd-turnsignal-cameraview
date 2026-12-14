@@ -57,6 +57,8 @@ public final class MotionDetectorShellMain {
 
     public static void main(String[] args) {
         try {
+            System.err.println("helper_entry uid=" + android.os.Process.myUid()
+                    + " pid=" + android.os.Process.myPid() + " build=" + BuildConfig.VERSION_CODE);
             if (args.length != 2 || !args[0].matches("[0-9]{1,10}") || args[1].isEmpty())
                 throw new IllegalArgumentException("Expected app UID and Extend APK identity");
             if (Process.myUid() != 2000) throw new SecurityException("Motion worker must run as shell UID 2000");
@@ -77,7 +79,9 @@ public final class MotionDetectorShellMain {
                 MotionDetectorShellMain daemon = new MotionDetectorShellMain(appUid, identity, system);
                 System.out.println("motion_native_environment LD_LIBRARY_PATH=" + System.getenv("LD_LIBRARY_PATH")
                         + " java.library.path=" + System.getProperty("java.library.path"));
+                System.err.println("helper_register_begin");
                 daemon.publish();
+                System.err.println("helper_register_returned");
                 synchronized (daemon) { daemon.wait(); }
                 }
             }

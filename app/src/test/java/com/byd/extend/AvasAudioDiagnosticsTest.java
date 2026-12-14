@@ -4,6 +4,39 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class AvasAudioDiagnosticsTest {
+    @Test public void manualErrorsAreIndependentAndSurviveAutomaticEvents() {
+        AvasTestFeedback feedback = new AvasTestFeedback();
+        feedback.failure("lock", "manual_start", "helper_unavailable");
+        feedback.failure("engine", "engine_start", "configuration_failed");
+        feedback.failure("unlock", "automatic_playback", "helper_unavailable");
+        feedback.failure("engine", "engine_toggle", "helper_unavailable");
+        feedback.failure("lock", "audition", "other");
+        assertEquals(R.string.avas_test_unavailable, feedback.message("lock"));
+        assertEquals(R.string.avas_test_failed, feedback.message("engine"));
+        assertEquals(0, feedback.message("unlock"));
+        feedback.start("engine");
+        assertEquals(0, feedback.message("engine"));
+        assertEquals(R.string.avas_test_unavailable, feedback.message("lock"));
+        feedback.start("lock");
+        assertEquals(0, feedback.message("lock"));
+        feedback.failure("lock", "manual_playback", "decoder_failed");
+        assertEquals(R.string.avas_test_failed, feedback.message("lock"));
+    }
+
+    @Test public void importFailureRetainsCausesAndSuppressionsWithoutDocumentIdentity() {
+        String uri = "content://private.provider/7/test-user.mp3";
+        Throwable primary = new java.io.IOException("open failed " + uri,
+                new SecurityException("denied /storage/emulated/0/test-user.mp3"));
+        primary.addSuppressed(new java.io.IOException("cleanup failed"));
+        String trace = AvasImportDiagnostics.describe(primary, uri, "test-user.mp3");
+        assertFalse(trace.contains("test-user"));
+        assertFalse(trace.contains("private.provider"));
+        assertTrue(trace.contains("open failed"));
+        assertTrue(trace.contains("SecurityException: denied"));
+        assertTrue(trace.contains("Suppressed: java.io.IOException: cleanup failed"));
+        assertTrue(trace.contains("  at "));
+    }
+
     @Test public void failureTimelineIsBoundedAndBelongsToOneRequest() {
         AvasAudioDiagnostics.Context first = new AvasAudioDiagnostics.Context(1, "power", "auto", 20, 1, 2);
         AvasAudioDiagnostics.Context second = new AvasAudioDiagnostics.Context(2, "lock", "auto", 20, 3, 4);

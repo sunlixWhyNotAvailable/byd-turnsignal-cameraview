@@ -66,6 +66,111 @@ public class LogShareArchiveTest {
         }
     }
 
+    @Test public void directCollectionUsesTheBoundAndPreservesReadErrors() throws Exception {
+        for (String mode : new String[]{"complete", "short", "denied", "missing", "changed"}) {
+            DiagnosticLogExporter.LogcatSnapshot source = new DiagnosticLogExporter.LogcatSnapshot();
+            DiagnosticLogExporter.CommandRunner text = command -> {
+                if ("id -u".equals(command)) return DiagnosticLogExporter.CommandResult.success("2000\n");
+                if (command.startsWith("stat ")) {
+                    if ("denied".equals(mode))
+                        return DiagnosticLogExporter.CommandResult.failure("Permission denied", "shell_exit_1", 1);
+                    if ("missing".equals(mode))
+                        return DiagnosticLogExporter.CommandResult.failure("No such file or directory", "shell_exit_1", 1);
+                    return DiagnosticLogExporter.CommandResult.success("509:617:4\n");
+                }
+                return DiagnosticLogExporter.CommandResult.success("system source");
+            };
+            DiagnosticLogExporter.StreamCommandRunner stream = (command, out) -> {
+                if (command.contains("/proc/self/fd/0")) {
+                    assertTrue(command.contains("'509:617'"));
+                    assertTrue(command.contains("head -c 4 "));
+                    if ("changed".equals(mode))
+                        return DiagnosticLogExporter.CommandResult.failure("", "shell_exit_1", 1);
+                    out.write(new byte["short".equals(mode) ? 2 : 4]);
+                } else out.write(1);
+                return DiagnosticLogExporter.CommandResult.success("");
+            };
+            source.prepareDirect(text, stream, null);
+            File zip = DiagnosticLogExporter.export(temporary.newFolder(mode), DiagnosticLogExporter.snapshot(),
+                    identity, text, stream, 123456789L, null, source);
+            JSONObject state = new JSONObject();
+            source.recordCoverage(state);
+            assertTrue(state.getBoolean("system_logs"));
+            assertEquals(!mode.equals("complete") && !mode.equals("missing"), source.failure() != null);
+            assertEquals(source.failure() == null ? 0 : 1, state.getInt("system_source_errors"));
+            assertEquals(mode.equals("complete") ? 4 : mode.equals("short") ? 2 : 0, source.archivedBytes());
+            assertTrue(entry(zip, "system/bydextend_helper.log").length > 0);
+            assertEquals(1, entry(zip, "system/dropbox-tombstones.zip").length);
+            assertEquals(1, entry(zip, "system/logcat-all.txt").length);
+            if (mode.equals("short"))
+                assertEquals(2, entry(zip, "system/logcat-continuous.txt").length);
+        }
+    }
+
+    @Test public void deniedAdbKeepsAppLogsWithActualFailureAndNoSecondProbe() throws Exception {
+        File logs = temporary.newFolder();
+        Files.write(new File(logs, "diagnostic.jsonl").toPath(), "{}\n".getBytes(StandardCharsets.UTF_8));
+        DiagnosticLogExporter.LogcatSnapshot source = new DiagnosticLogExporter.LogcatSnapshot();
+        source.prepareDirect(command -> {
+            assertEquals("id -u", command);
+            return DiagnosticLogExporter.CommandResult.failure("", "authorization_required", -1);
+        }, null, null);
+        File archive = DiagnosticLogExporter.export(temporary.newFolder(), DiagnosticLogExporter.snapshot(logs),
+                identity, null, null, 123456789L, null, source);
+        JSONObject state = new JSONObject();
+        source.recordCoverage(state);
+        assertFalse(state.getBoolean("system_logs"));
+        assertTrue(state.getString("adb_error").contains("authorization_required"));
+        String manifest = new String(entry(archive, "manifest.json"), StandardCharsets.UTF_8);
+        assertTrue(manifest.contains("diagnostic.jsonl"));
+        assertTrue(manifest.contains("authorization_required"));
+        assertFalse(manifest.contains("adb_not_available"));
+    }
+
+    @Test public void cancelledDirectReadNeverPublishesArchive() throws Exception {
+        DiagnosticLogExporter.LogcatSnapshot source = new DiagnosticLogExporter.LogcatSnapshot();
+        CompatibilityBundleExporter.ExportControl control = new CompatibilityBundleExporter.ExportControl(null);
+        source.prepareDirect(cmd -> DiagnosticLogExporter.CommandResult.success(
+                "id -u".equals(cmd) ? "2000" : "1:2:100"), (cmd, output) -> {
+                    output.write(0);
+                    control.cancel();
+                    output.write(1);
+                    return DiagnosticLogExporter.CommandResult.success("");
+                }, control);
+        File dir = temporary.newFolder();
+        assertThrows(CompatibilityBundleExporter.CancellationException.class, () ->
+                DiagnosticLogExporter.export(dir, DiagnosticLogExporter.snapshot(), identity,
+                        null, null, 123456789L, control, source));
+        assertEquals(0, new File(dir, "shared_logs").list().length);
+    }
+
+    @Test public void compatibilityRetryUsesCompletionTimeAndProtectsActiveCopy() throws Exception {
+        File cache = temporary.newFolder();
+        File dir = LogShareFiles.directory(temporary.newFolder(), LogShareFiles.newId());
+        File zip = new File(cache, "byd-extend-compatibility-20261214-123000-123.zip");
+        Files.copy(export(temporary.newFolder(), DiagnosticLogExporter.snapshot(), null).toPath(), zip.toPath());
+        byte[] bytes = Files.readAllBytes(zip.toPath());
+        CompatibilityExportArtifacts.completed(zip, 1_000);
+        long expiry = CompatibilityExportArtifacts.archiveExpiry(zip);
+        assertEquals(901_000L, expiry);
+        JSONObject state = new JSONObject().put("destination", "save")
+                .put("save_retry_expires_at", expiry).put("compatibility", zip.getName());
+        LogShareFiles.retainSaveFailure(state, true, 10_000);
+        assertEquals("save_fallback", state.getString("phase"));
+        LogShareFiles.write(dir, state);
+        JSONObject reopened = LogShareFiles.read(dir);
+        LogShareFiles.retainSaveFailure(reopened, false, 750_000);
+        assertTrue(LogShareFiles.canRetrySave(reopened, zip, expiry - 1));
+        assertFalse(LogShareFiles.canRetrySave(reopened, zip, expiry));
+        LogShareFiles.beginSave(reopened, zip, expiry - 1);
+        CompatibilityExportArtifacts.sweep(cache, expiry, java.util.Collections.singleton(zip.getAbsolutePath()), line -> {});
+        assertFalse(LogShareFiles.expireSaveRetry(dir, reopened, zip, expiry));
+        File publicZip = DownloadsArchiveWriter.writeLegacy(temporary.newFolder(), zip, null, (kind, path) -> {});
+        CompatibilityExportArtifacts.sweep(cache, expiry, java.util.Collections.emptySet(), line -> {});
+        assertFalse(zip.exists());
+        assertArrayEquals(bytes, Files.readAllBytes(publicZip.toPath()));
+    }
+
     @Test public void snapshotKeepsWholeRowsAndNextExportKeepsPreviousArchive() throws Exception {
         File logs = temporary.newFolder("logs");
         File file = new File(logs, "guard-camera-session.jsonl");
@@ -133,7 +238,8 @@ public class LogShareArchiveTest {
         io.sentry.SentryEvent event = SentryLogUploader.event("operation", title, comment, false);
         assertEquals(comment, event.getExtras().get("user_comment"));
         assertEquals(title, event.getMessage().getMessage());
-        assertEquals("unavailable_without_adb", event.getTag("system_logs"));
+        assertEquals("app_only", event.getTag("system_logs"));
+        assertEquals("included", SentryLogUploader.event("operation", title, comment, true).getTag("system_logs"));
         assertEquals("BYD Extend 1.10.2 — Logs", LogShareFiles.title("1.10.2", " \n", "Logs"));
     }
 

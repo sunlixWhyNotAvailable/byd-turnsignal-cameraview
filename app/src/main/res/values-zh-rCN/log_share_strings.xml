@@ -32,7 +32,9 @@
     <string name="log_share_limit_title">压缩包超出 Sentry 发送大小限制</string>
     <string name="log_share_limit_body">ZIP：%1$d MB。Sentry 要求小于 39 MB。您可以通过其他应用分享同一个压缩包。</string>
     <string name="log_share_close_hint">关闭卡片不会停止发送。只能在准备压缩包时停止。</string>
-    <string name="log_share_no_adb">没有 ADB 时，仅发送可用的应用日志，不包含系统日志。</string>
+    <string name="log_share_sources_hint">收集系统日志需要可用的辅助服务或已授权的 ADB 连接。</string>
+    <string name="log_share_app_only">仅收集了应用日志。</string>
+    <string name="log_share_incomplete_sources">未能收集部分系统日志。</string>
     <string name="log_share_unconfirmed">尚未确认送达</string>
     <string name="log_share_failed">无法发送日志</string>
     <string name="log_share_ready">归档已准备好</string>
