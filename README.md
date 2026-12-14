@@ -37,7 +37,7 @@ BYD Extend adds blind-zone, parking and reverse cameras, a rearview mirror, a di
   - [Calls](#calls)
   - [Music, lighting, and weather](#music-lighting-and-weather)
   - [AVAS: event sounds, microphone, and engine simulation](#avas-event-sounds-microphone-and-engine-simulation)
-  - [Tire pressure sensors (TPMS, Preview)](#tire-pressure-sensors-tpms-preview)
+  - [Tire pressure sensors (TPMS)](#tire-pressure-sensors-tpms)
 - [Presets and diagnostics](#presets-and-diagnostics)
 - [Background operation and updates](#background-operation-and-updates)
 - [Dialogs and widgets](#dialogs-and-widgets)
@@ -71,6 +71,7 @@ Here, **Yes** means authorized local ADB is needed to start/restart a privileged
 | Turn-signal guard, manual controls and thank-you flash | **Yes** to start the vehicle-control helper. A steering wheel shortcut also requires Accessibility. |
 | Blind-zone, parking, reverse, and mirror camera output | **Yes**, to start/restart camera and vehicle-state helpers, including the normal in-app camera preview. This applies to tablet and instrument-cluster output. |
 | Distance widget | **Yes** to start the helper that receives ADAS and parking sensor data. |
+| Tire pressure sensors (TPMS) | **Yes** to start the helper for reading, registering and restoring IDs. **No** to manage local sets. |
 | Cameras integration: Motion warnings, recording and remote viewing | **Yes**, to start/restart the relevant helpers. Remote viewing also needs the vehicle's internet connection; the phone/PC viewer does not need ADB. Playing already saved local videos does not need a live camera source. |
 | Music metadata, visualization/lighting, and steering-wheel player routing | **Yes**, to start/restart the music helper. Player routing also needs Accessibility. |
 | AVAS event sounds, file audition, exterior microphone speech, and engine simulation | **Yes**, to start/restart the audio helper. Microphone speech additionally needs microphone permission and the app's connected Accessibility service. |
@@ -585,16 +586,24 @@ High microphone volume can cause acoustic feedback; suppression does not guarant
 
 ![BYD Extend AVAS audio settings](docs/screenshots/en/avas.png)
 
-### Tire pressure sensors (TPMS, Preview)
-
-This feature is currently a demo in the separate Preview app. It uses sample IDs and leaves the vehicle settings unchanged.
-
-- **Apply set** shows which IDs would change in the vehicle module. In Preview, confirming the changes updates only the demo data.
-- **Save set** replaces the IDs in the selected set with the IDs from the car.
+### Tire pressure sensors (TPMS)
 
 > **You write sensor IDs to the vehicle at your own risk.** Check each ID against its wheel position before confirming.
 
-**Technical reference.** The approach to registering sensor IDs and managing seasonal sets is based on [BYDMate by AndyShaman](https://github.com/AndyShaman/BYDMate).
+Open **BYD integrations → Tire pressure sensors**. Extend reads the four IDs registered in the car. Use **Refresh** to read them again. You need the ADB helper for vehicle operations. To write IDs, turn the car on, stop in P and wait for any diagnostics or vehicle updates to finish.
+
+- **Save set** copies the car's current IDs into a local set. Summer and Winter start empty. Use **Add** for another named set. You can view, edit or delete sets without changing the car.
+- **Apply set** shows the differences for all four wheels. Confirm to register the changed IDs. Extend reads all four positions again to verify the result.
+- Tap a wheel to enter an ID or drag one wheel onto another to swap them. Each wheel needs a different eight-digit hexadecimal ID (0–9, A–F). Keep leading zeros. **Apply** submits all your edits together after confirmation.
+- **Restore** returns to the last successfully applied set or the first IDs read if you have never applied a set. Manual changes and edits to saved sets leave this restore point intact.
+
+After an interruption, use **Refresh** to check what the module accepted. Extend never repeats a write automatically. If only part of the change was applied and Extend recognizes the intermediate state, **Restore** offers the IDs from just before that operation.
+
+Sets and recovery data stay on this tablet. Extend excludes them from export and import. Clearing app data or uninstalling the app removes them.
+
+Writing is enabled for the HE family and the specific K1 revision tested on the Denza N7. A separate probe verified registration on one SL07 and one Denza N7. Other HE revisions still need testing. Other modules are read-only when they respond. Registration changes the IDs stored in the vehicle module. It does not program the physical sensors or verify radio reception.
+
+**Technical reference.** Sensor ID registration and seasonal sets follow the approach used by [BYDMate by AndyShaman](https://github.com/AndyShaman/BYDMate).
 
 ## Presets and diagnostics
 

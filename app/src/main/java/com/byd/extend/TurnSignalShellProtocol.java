@@ -13,7 +13,7 @@ final class TurnSignalShellProtocol {
             "com.byd.extend.ITurnSignalShellCallback";
     static final String LOCK_PATH = "/data/local/tmp/bydextend_helper.lock";
     static final String LOG_PATH = "/data/local/tmp/bydextend_helper.log";
-    static final int VERSION = 68;
+    static final int VERSION = 69;
     static final int CAMERA_INIT_TERMINAL = -1001;
     static final int MOTION_BIND_REJECTED = -1002;
     static final int MOTION_BIND_REJECTED_TERMINAL = -1003;
@@ -34,6 +34,10 @@ final class TurnSignalShellProtocol {
     static final int TX_REPLAY_STEERING_KEY = IBinder.FIRST_CALL_TRANSACTION + 35;
     static final int TX_LEGACY_ACCESSIBILITY_RESTART = IBinder.FIRST_CALL_TRANSACTION + 36;
     static final int TX_RECORDING_WIDGET_REFRESH = IBinder.FIRST_CALL_TRANSACTION + 37;
+    static final int TX_TPMS_READ = IBinder.FIRST_CALL_TRANSACTION + 38;
+    static final int TX_TPMS_WRITE = IBinder.FIRST_CALL_TRANSACTION + 39;
+    static final int TX_TPMS_RESTORE = IBinder.FIRST_CALL_TRANSACTION + 40;
+    static final int TX_TPMS_STATUS = IBinder.FIRST_CALL_TRANSACTION + 41;
     static final int TX_START_AVAS_MANUAL = IBinder.FIRST_CALL_TRANSACTION + 11;
     static final int TX_STOP_AVAS_MANUAL = IBinder.FIRST_CALL_TRANSACTION + 12;
     static final int TX_REPORT_AVAS_STATUS = IBinder.FIRST_CALL_TRANSACTION + 13;

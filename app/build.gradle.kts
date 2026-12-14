@@ -84,7 +84,23 @@ kotlin {
     jvmToolchain(17)
 }
 
+// Two framework signatures are needed to subclass the OEM callback. The vehicle supplies
+// both classes at runtime. Do not include substitutes in the APK.
+val tpmsFrameworkSignatures by tasks.registering(JavaCompile::class) {
+    source(fileTree("src/tpmsSignatures/java") { include("**/*.java") })
+    classpath = files(android.bootClasspath)
+    destinationDirectory.set(layout.buildDirectory.dir("tpms/signatures"))
+    sourceCompatibility = "1.8"
+    targetCompatibility = "1.8"
+}
+val tpmsSignatureJar by tasks.registering(Jar::class) {
+    from(tpmsFrameworkSignatures)
+    archiveFileName.set("tpms-signatures.jar")
+    destinationDirectory.set(layout.buildDirectory.dir("tpms"))
+}
+
 dependencies {
+    compileOnly(files(tpmsSignatureJar))
     implementation("io.sentry:sentry-android-core:8.43.0")
     implementation("com.android.tools.smali:smali-dexlib2:3.0.9")
     implementation(platform("androidx.compose:compose-bom:2024.10.00"))

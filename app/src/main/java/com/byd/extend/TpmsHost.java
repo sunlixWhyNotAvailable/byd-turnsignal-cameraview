@@ -1,0 +1,87 @@
+package com.byd.extend;
+
+import android.content.Context;
+import android.os.Binder;
+import android.os.Parcel;
+import android.os.Process;
+import android.util.Log;
+import java.util.Collections;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.LinkedBlockingQueue;
+import static com.byd.extend.TpmsClient.*;
+import static com.byd.extend.TurnSignalShellProtocol.*;
+
+/** One diagnostic session at a time. Only the authenticated app can inspect its results. */
+final class TpmsHost {
+    interface LogEvent { void emit(String kind, Object... fields); }
+    private final ThreadPoolExecutor worker = new ThreadPoolExecutor(0, 1, 5, TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(1), r -> new Thread(r, "tpms-session"));
+    private String owner;
+    private volatile Result state;
+    private volatile boolean stopping;
+
+    synchronized void transact(int code, Parcel data, Parcel reply, Context system, int appUid, LogEvent log) {
+        if (Binder.getCallingUid() != appUid || stopping) throw new SecurityException("TPMS caller or lifecycle");
+        if (data.dataAvail() > 2048) throw new IllegalArgumentException("TPMS request too large");
+        String ref = data.readString();
+        if (ref == null || !ref.matches("[a-f0-9-]{36}")) throw new IllegalArgumentException("Invalid TPMS reference");
+        Plan plan = code == TX_TPMS_WRITE || code == TX_TPMS_RESTORE
+                ? Plan.read(data, code == TX_TPMS_RESTORE) : null;
+        if (data.dataAvail() != 0) throw new IllegalArgumentException("Unexpected TPMS data");
+        if (ref.equals(owner)) {
+            state.send(reply);
+        } else if (state != null && state.phase != Phase.DONE) {
+            Result.progress(Phase.BUSY, -1).send(reply);
+        } else if (code == TX_TPMS_STATUS) {
+            interrupted().send(reply);
+        } else {
+            owner = ref;
+            state = Result.progress(plan == null ? Phase.READING : Phase.CHECKING, -1);
+            try {
+                worker.execute(() -> run(system, appUid, plan, ref, log));
+            } catch (RuntimeException error) {
+                state = interrupted();
+                throw error;
+            }
+            state.send(reply);
+        }
+    }
+
+    private static Result interrupted() {
+        return new Result(Phase.DONE, Problem.INTERRUPTED, "", Collections.emptyList(), -1, false);
+    }
+
+    private void run(Context system, int appUid, Plan plan, String ref, LogEvent log) {
+        Result result;
+        try {
+            if (Process.myUid() != 2000 || Binder.getCallingUid() != Process.myUid())
+                throw new SecurityException("Unexpected TPMS worker identity uid=" + Process.myUid());
+            Context shell = system.createPackageContext("com.android.shell", 0);
+            log.emit("tpms_begin", "reference", ref, "operation", plan == null ? "read" : "change",
+                    "app_uid", appUid, "uid", Process.myUid(), "pid", Process.myPid(),
+                    "user", Process.myUserHandle().toString(), "package", shell.getPackageName());
+            result = new TpmsJob(this, appUid, plan, ref, log).run(shell);
+        } catch (Throwable failure) {
+            report(log, ref, "session", failure);
+            result = plan == null
+                    ? new Result(Phase.DONE, Problem.READ_FAILED, "", Collections.emptyList(), -1, false)
+                    : interrupted();
+        }
+        state = result;
+        log.emit("tpms_end", "reference", ref, "result", result.problem.name(), "slot", result.slot,
+                "write_attempted", result.writeAttempted, "positions", result.ids.size());
+    }
+
+    static void report(LogEvent log, String ref, String operation, Throwable failure) {
+        java.io.StringWriter text = new java.io.StringWriter();
+        failure.printStackTrace(new java.io.PrintWriter(text));
+        String safe = text.toString().replaceAll("(?i)[0-9a-f]{8,}", "[redacted]");
+        Log.e("Tpms", operation + " " + ref + " " + safe);
+        log.emit("tpms_error", "reference", ref, "operation", operation, "cause", safe);
+    }
+
+    void progress(Phase phase, int slot) { state = Result.progress(phase, slot); }
+    boolean stopping() { return stopping; }
+    synchronized void stop() { stopping = true; worker.shutdown(); }
+}

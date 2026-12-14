@@ -1,0 +1,119 @@
+package com.byd.extend
+
+import com.byd.extend.ui.Operation
+import com.byd.extend.ui.SensorIds
+import com.byd.extend.ui.Sheet
+import com.byd.extend.ui.TpmsLocal
+import com.byd.extend.ui.TpmsStore
+import com.byd.extend.ui.WheelSet
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(manifest = Config.NONE, sdk = [32])
+class TpmsIntegrationTest {
+    private val he = "62F19448450014ADF00051E0"
+    private val k1 = "62F1944B31001196F0000105"
+    private val wheels = listOf("1A82B501", "1A82B502", "1A82B503", "1A82B504")
+
+    @Test fun decodesPaddedWheelRepliesAndSeparatesGatewayErrorsFromIds() {
+        // Vehicle reply layouts, with the sensor IDs replaced for privacy.
+        val frame = TpmsData.frame("223305", TpmsData.bytes("0A07280E0101016233051A82B5010000FC00CC01005555"))
+        assertEquals(wheels[0], TpmsData.slot(0, frame.getString("uds")))
+        assertEquals(wheels[1], TpmsData.slot(1, "6233061A82B50200000B01080000"))
+        assertThrows(IllegalArgumentException::class.java) { TpmsData.slot(3, frame.getString("uds")) }
+        val off = TpmsData.frame("223308", TpmsData.bytes("0A072810010103223308058A0107200322330855555555"))
+        assertEquals("gateway_status", off.getString("kind"))
+        assertEquals(3, off.getInt("oem_result"))
+        assertThrows(IllegalStateException::class.java) {
+            TpmsData.frame("223308", TpmsData.bytes("0A072903010101623308"))
+        }
+    }
+
+    @Test fun rejectsChangedStateInvalidTargetsAndUnverifiedPark() {
+        val next = SensorIds(wheels).swap(0, 1).draft
+        for (ecu in listOf(he, he.dropLast(1) + "1", k1))
+            TpmsData.validatePlan(ecu, wheels, ecu, wheels, next, null)
+        for (ecu in listOf(k1.dropLast(1) + "6", he.replace("F0", "F1")))
+            assertThrows(IllegalStateException::class.java) {
+                TpmsData.validatePlan(ecu, wheels, ecu, wheels, next, null)
+            }
+        assertThrows(IllegalStateException::class.java) {
+            TpmsData.validatePlan(k1, wheels, he, wheels, next, null)
+        }
+        assertThrows(IllegalStateException::class.java) {
+            TpmsData.validatePlan(he, wheels.reversed(), he, wheels, next, null)
+        }
+        for (id in listOf("00000000", "FFFFFFFF", "00G00000", "111", wheels[1]))
+            assertThrows(IllegalArgumentException::class.java) {
+                TpmsClient.Plan(he, wheels, listOf(id) + wheels.drop(1), null)
+            }
+        TpmsData.requireStationary(2, 1, 0f, 1)
+        assertThrows(IllegalStateException::class.java) { TpmsData.requireStationary(0, 1, 0f, 1) }
+        assertThrows(IllegalStateException::class.java) { TpmsData.requireStationary(2, 1, 0f, 2) }
+        for (speed in listOf(0.01f, Float.NaN))
+            assertThrows(IllegalStateException::class.java) { TpmsData.requireStationary(2, 1, speed, 1) }
+    }
+
+    @Test fun restoresConfirmedSetAfterBatchEditEvenWhenThePresetIsRemoved() {
+        val start = TpmsLocal().reconcile(he, wheels)
+        val winter = wheels.reversed()
+        val preset = start.copy(sets = start.sets + WheelSet(2, "Winter tyres", winter))
+        val installing = preset.prepare(wheels, Sheet.Write(Operation.Install, SensorIds(winter)))
+        assertEquals(wheels, installing.baseline)
+        val installed = installing.reconcile(he, winter).copy(sets = emptyList())
+        val edits = SensorIds(winter).swap(0, 1).swap(2, 3).edit(1, TpmsData.id("0000000a"))
+        assertEquals(winter, edits.car)
+        val batch = installed.prepare(winter, Sheet.Write(Operation.Apply, edits.applyDraft()))
+        val result = batch.reconcile(he, edits.draft)
+        assertEquals("0000000A", edits.draft[1])
+        assertNull(result.pending)
+        assertEquals(winter, SensorIds(edits.draft, result.baseline).restore().car)
+        assertEquals(wheels, result.reconcile(k1, wheels).baseline)
+    }
+
+    @Test fun interruptedSwapSurvivesRestartWithoutAllowingUnrelatedDuplicateIds() {
+        val target = SensorIds(wheels).swap(0, 1).swap(2, 3).draft
+        val pending = TpmsLocal().reconcile(he, wheels).prepare(wheels, Sheet.Write(Operation.Install, SensorIds(target)))
+        val local = TpmsLocal.decode(pending.encode())
+        for (n in 1..3) {
+            val interrupted = target.take(n) + wheels.drop(n)
+            assertEquals(local, local.reconcile(he, interrupted))
+            assertFalse(TpmsData.partial(wheels, target, interrupted, n - 2))
+            assertTrue(TpmsData.partial(wheels, target, interrupted, n - 1))
+            TpmsClient.Plan(he, interrupted, wheels, target)
+            val undo = local.prepare(interrupted, Sheet.Write(Operation.Recover, SensorIds(wheels)))
+            val reopened = TpmsLocal.decode(undo.encode()).reconcile(he, interrupted)
+            assertEquals(target, local.pending?.expectedIds)
+            assertEquals(wheels, reopened.pending?.expectedIds)
+            assertEquals(target, reopened.pending?.target)
+            assertNull(reopened.reconcile(he, wheels).pending)
+        }
+        assertThrows(IllegalStateException::class.java) { TpmsClient.Plan(he, wheels.reversed(), wheels, target) }
+        assertThrows(IllegalArgumentException::class.java) {
+            TpmsClient.Plan(he, target.take(1) + wheels.drop(1), wheels, null)
+        }
+        assertEquals(local, local.reconcile(k1, target))
+        assertEquals(wheels, local.reconcile(he, wheels).baseline)
+        assertNull(local.reconcile(he, wheels).pending)
+        assertEquals(target, local.reconcile(he, target).baseline)
+    }
+
+    @Test fun cameraTransferAndDiagnosticPreferencesAreIndependentOfPrivateStore() {
+        val app = RuntimeEnvironment.getApplication()
+        val prefs = app.getSharedPreferences("tpms-isolation", 0)
+        val preset = CameraSettingsTransfer.exportCameraPreset(prefs)
+        val diagnostics = CompatibilityBundleExporter.sanitizedPreferences(prefs)
+        val data = TpmsLocal().reconcile(k1, wheels).copy(sets = listOf(WheelSet(3, "Local", wheels)))
+            .prepare(wheels, Sheet.Write(Operation.Install, SensorIds(wheels.reversed())))
+        TpmsStore(app.noBackupFilesDir).save(data)
+        assertEquals(preset, CameraSettingsTransfer.exportCameraPreset(prefs))
+        assertEquals(diagnostics, CompatibilityBundleExporter.sanitizedPreferences(prefs))
+        CameraSettingsTransfer.applyCameraPreset(prefs, CameraSettingsTransfer.parseCameraPreset(preset))
+        assertEquals(data, TpmsStore(app.noBackupFilesDir).load())
+    }
+}

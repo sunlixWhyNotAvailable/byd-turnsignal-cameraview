@@ -222,7 +222,7 @@ fun BydExtendApp(
                     when (state.activeTab) {
                         RootTab.Signals -> SignalsScreen(
                             state.signals, state.avas, state.adbRecovery, strings, colors, dispatchAction,
-                            sidebarScroll, cameraHost, motionArchiveState, uiSession)
+                            sidebarScroll, cameraHost, motionArchiveState, uiSession, state.header.adb.tone == StatusTone.Ok)
                         RootTab.Blind -> BlindScreen(state.blind, strings, colors, dispatchAction, cameraHost, onPreview)
                         RootTab.Parking -> ParkingScreen(state.parking, strings, colors, dispatchAction, cameraHost, onPreview)
                         RootTab.Distance -> com.byd.extend.ui.distance.DistanceWidgetScreen(colors, strings, dispatchAction)
@@ -421,6 +421,7 @@ private fun SignalsScreen(
     cameraHost: @Composable (CameraHostSlot) -> Unit,
     motionArchiveState: MotionArchiveState,
     uiSession: RuntimeUiSession.Session,
+    adbReady: Boolean,
 ) {
     var editingCallsProfile by rememberSaveable {
         mutableStateOf<com.byd.extend.CallsSettings.Profile?>(null)
@@ -433,10 +434,11 @@ private fun SignalsScreen(
         strings.text("Відновлення ADB", "ADB recovery", "ADB 恢复"),
         strings.resource(R.string.calls_title),
         strings.resource(R.string.motion_title),
+        strings.resource(R.string.tpms_title),
     )
     val icons = listOf(IntegrationIcons.TurnSignals, Icons.Outlined.MusicNote,
         IntegrationIcons.Weather, Icons.AutoMirrored.Outlined.VolumeUp, Icons.Outlined.Refresh,
-        Icons.Outlined.Call, Icons.Outlined.Videocam)
+        Icons.Outlined.Call, Icons.Outlined.Videocam, IntegrationIcons.Tpms)
     ScreenSurface(colors, scroll = false) {
         PageTitle(strings.tabs[0], strings.text("Виберіть інтеграцію для налаштування",
             "Choose an integration to configure", "选择要配置的集成功能"), colors)
@@ -571,6 +573,7 @@ private fun SignalsScreen(
                         CallsIntegrationSettings(state.calls, strings, colors, onAction,
                             onEditDestination = { editingCallsProfile = it })
                     }
+                    SignalsCategory.Tpms -> TpmsScreen(colors, strings, adbReady)
                     SignalsCategory.Motion -> LazyForm(Modifier.fillMaxSize(), LocalPrimaryLazyList.current) {
                         MotionIntegrationScreen(colors, strings, cameraHost, motionArchiveState, uiSession)
                     }

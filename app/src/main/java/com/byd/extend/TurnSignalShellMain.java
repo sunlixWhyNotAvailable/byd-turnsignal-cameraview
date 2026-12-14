@@ -155,6 +155,7 @@ public final class TurnSignalShellMain {
         private final PowerManager powerManager;
         private final Runnable processTerminator;
         private final ExecutorService recoveryWorker = Executors.newSingleThreadExecutor();
+        private final TpmsHost tpms = new TpmsHost();
         private final ExecutorService avasCloseWorker = Executors.newSingleThreadExecutor();
         private final java.util.concurrent.ThreadPoolExecutor steeringReplayWorker = new java.util.concurrent.ThreadPoolExecutor(
                 1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
@@ -259,6 +260,7 @@ public final class TurnSignalShellMain {
 
         void stop() {
             nonAvasStopped = true;
+            tpms.stop();
             rescueButtons.configure(false);
             CameraRuntimeHost cameras = cameraRuntime;
             if (cameras != null) cameras.shutdown();
@@ -292,6 +294,11 @@ public final class TurnSignalShellMain {
             }
             try {
                 data.enforceInterface(TurnSignalShellProtocol.DESCRIPTOR);
+                if (code >= TurnSignalShellProtocol.TX_TPMS_READ && code <= TurnSignalShellProtocol.TX_TPMS_STATUS) {
+                    if (nonAvasStopped) throw new IllegalStateException("TPMS helper shutting down");
+                    tpms.transact(code, data, reply, context, appUid, this::emit);
+                    return true;
+                }
                 if (code == TurnSignalShellProtocol.TX_RECORDING_WIDGET_REFRESH) {
                     android.os.Bundle snapshot = data.readBundle(getClass().getClassLoader());
                     if (snapshot == null || data.dataAvail() != 0)
@@ -789,6 +796,11 @@ public final class TurnSignalShellMain {
                 }
                 return false;
             } catch (Throwable error) {
+                if (code >= TurnSignalShellProtocol.TX_TPMS_READ && code <= TurnSignalShellProtocol.TX_TPMS_STATUS) {
+                    TpmsHost.report(this::emit, "binder-" + code, "transaction", error);
+                    if (reply != null) reply.writeException(new IllegalStateException("TPMS transaction failed: " + code));
+                    return true;
+                }
                 if (code == TurnSignalShellProtocol.TX_REPLAY_STEERING_KEY) {
                     emit("steering_replay", "status", "request_failed",
                             "error", android.util.Log.getStackTraceString(error));

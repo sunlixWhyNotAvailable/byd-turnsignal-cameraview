@@ -394,6 +394,7 @@ internal fun Section(
     header: (@Composable () -> Unit)? = null,
     titleTrailing: (@Composable () -> Unit)? = null,
     headerModifier: Modifier = Modifier,
+    contentSpacing: Dp? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val compact = LocalCompactControls.current
@@ -416,7 +417,7 @@ internal fun Section(
             trailing?.invoke()
         }
         Column(Modifier.fillMaxWidth().padding(inset),
-            verticalArrangement = Arrangement.spacedBy(if (inset == 0.dp) 0.dp else if (compact) 4.dp else 10.dp),
+            verticalArrangement = Arrangement.spacedBy(contentSpacing ?: if (inset == 0.dp) 0.dp else if (compact) 4.dp else 10.dp),
             content = content)
     }
 }
