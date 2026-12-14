@@ -25,8 +25,14 @@ internal class SrSession(
     private var target: Target? = null
     private var stage = SrWire.HIDDEN
     private var detail = ""
-    private var sequence = 0L
+    private var startedAt = 0L
+    private var readyModel: Pair<SrCar, SrPaint>? = null
+    private var budgetMs = SrWire.START_MS
+    // The UI can replay the same Surface ticket after a helper replacement in this boot.
+    private var sequence = SystemClock.elapsedRealtimeNanos()
     @Volatile private var epoch = 0L
+    val attachment: Long get() = epoch
+    private var firstBuffer = 0L
     private var sample: Sample? = null
     private val queue = LatestValueDispatcher<Sample>(worker::post) { value, _ ->
         sample = value
@@ -35,7 +41,8 @@ internal class SrSession(
     }
     private val animation = Runnable { draw() }
     private val timeout = Runnable {
-        fail(IllegalStateException("SR startup exceeded ${SrWire.START_MS} ms. Last operation $detail"))
+        fail(IllegalStateException("SR startup exceeded $budgetMs ms, epoch=$epoch target=${target?.id} " +
+            "elapsed=${SystemClock.elapsedRealtime() - startedAt}ms firstBuffer=$firstBuffer. Last operation $detail"))
     }
 
     fun show(next: Target, frame: DistanceFrame, settings: DistanceWidgetSettings) {
@@ -48,10 +55,15 @@ internal class SrSession(
         val ticket = ++sequence
         epoch = ticket
         stage = SrWire.LOADING
+        startedAt = SystemClock.elapsedRealtime()
+        firstBuffer = 0L
+        val appearance = next.settings.model to next.settings.paint
+        if (readyModel != appearance) readyModel = null
+        budgetMs = if (readyModel == null) SrWire.START_MS else SrWire.RESUME_MS
         detail = "acquire SR ${next.settings.model}/${next.settings.paint}"
         state(next.id, stage, detail)
         handler.removeCallbacks(timeout)
-        handler.postDelayed(timeout, SrWire.START_MS.toLong())
+        handler.postDelayed(timeout, budgetMs.toLong())
         if (Build.VERSION.SDK_INT < 32) {
             fail(UnsupportedOperationException("SR103 requires API 32, actual=${Build.VERSION.SDK_INT}"))
             return
@@ -60,7 +72,6 @@ internal class SrSession(
             clearMotion()
             if (epoch != ticket) return@control
             try {
-                val appearance = next.settings.model to next.settings.paint
                 if (model != appearance) retire()
                 model = appearance
                 val link = transport ?: SrTransport(shell, ::receive).also { transport = it }
@@ -77,7 +88,6 @@ internal class SrSession(
             detail = message
             when (value) {
                 SrWire.READY -> {
-                    handler.removeCallbacks(timeout)
                     stage = value
                     state(active.id, stage, message)
                 }
@@ -109,14 +119,25 @@ internal class SrSession(
         }
     }
 
-    fun stalled(id: Long, reason: String) {
-        if (target?.id == id) fail(IllegalStateException(reason))
+    fun presented(id: Long, token: Long, count: Long, stamp: Long): Boolean {
+        val active = target ?: return false
+        if (active.id != id || token != epoch || stamp <= 0 || count <= 0) return false
+        if (count == 1L) firstBuffer = stamp
+        if (count < 2 || stage != SrWire.READY) return false
+        handler.removeCallbacks(timeout)
+        readyModel = active.settings.model to active.settings.paint
+        return true
+    }
+
+    fun stalled(id: Long, token: Long, reason: String) {
+        if (target?.id == id && token == epoch) fail(IllegalStateException(reason))
     }
 
     private fun fail(e: Exception) {
         if (stage == SrWire.ERROR) return
         val active = target ?: return
         stage = SrWire.ERROR
+        readyModel = null
         handler.removeCallbacks(timeout)
         report("sr $detail", e)
         state(active.id, stage, if (e is PackageManager.NameNotFoundException ||
@@ -142,10 +163,13 @@ internal class SrSession(
     fun hide(release: Boolean) {
         if (target == null && (!release || suspended)) return
         handler.removeCallbacks(timeout)
+        if (release) readyModel = null
+        val hidden = target
         target = null
         epoch = ++sequence
         suspended = release
         stage = SrWire.HIDDEN
+        if (hidden != null) state(hidden.id, stage, "")
         queue.control {
             clearMotion()
             if (release) retire()
@@ -153,7 +177,7 @@ internal class SrSession(
                 transport?.park()
                 parked = true
             } catch (e: Exception) {
-                handler.post { report("sr_park", e) }
+                handler.post { readyModel = null; report("sr_park", e) }
                 retire()
             }
         }

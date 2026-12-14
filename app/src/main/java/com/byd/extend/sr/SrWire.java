@@ -11,7 +11,7 @@ public final class SrWire {
     public static final int VERSION=1, ATTACH=1, FRAME=2, PARK=3, RELEASE=4, STATUS=5, PAINT=6;
     public static final int WIDTH=1920, HEIGHT=1080;
     public static final int LOADING=1, READY=2, ERROR=3, RELOAD=4, HIDDEN=5;
-    public static final int START_MS=15000, STALL_MS=3000;
+    public static final int START_MS=30000, RESUME_MS=15000, STALL_MS=3000;
     public static int requirePair(PackageManager pm) throws PackageManager.NameNotFoundException {
         int app=pm.getApplicationInfo(APP,0).uid, sr=pm.getApplicationInfo(SR,0).uid;
         if(app==sr || sr/100000!=app/100000 || pm.checkSignatures(APP,SR)!=PackageManager.SIGNATURE_MATCH)

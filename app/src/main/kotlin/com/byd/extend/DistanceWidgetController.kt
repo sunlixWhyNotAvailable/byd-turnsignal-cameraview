@@ -62,6 +62,7 @@ class DistanceWidgetController internal constructor(
     private var session: SrSession? = null
     private var editor: SrSession.Target? = null
     private var editorState = SrWire.HIDDEN
+    private var editorEpoch = 0L
     private var editorCause = ""
     private var reportedFailure = false
     private fun renderer() = session ?: SrSession(identity, handler, ::sceneState, ::failure).also { session = it }
@@ -70,7 +71,13 @@ class DistanceWidgetController internal constructor(
         val id = bundle.getLong("target")
         val old = editor
         if (bundle.containsKey("stall")) {
-            session?.stalled(id, bundle.getString("stall").orEmpty())
+            surface?.release()
+            session?.stalled(id, bundle.getLong("epoch"), bundle.getString("stall").orEmpty())
+            return
+        }
+        if (bundle.containsKey("presented")) {
+            surface?.release()
+            if (old?.id == id) presented(id, bundle.getLong("epoch"), bundle.getLong("presented"), bundle.getLong("stamp"))
             return
         }
         if (surface == null && old?.id != id) return
@@ -104,14 +111,20 @@ class DistanceWidgetController internal constructor(
         editorState = SrWire.HIDDEN
     }
 
+    private fun presented(id: Long, token: Long, count: Long, stamp: Long) {
+        if (session?.presented(id, token, count, stamp) != true) return
+        reportedFailure = false
+        event.accept("distance_sr_ready", arrayOf("target", id, "epoch", token, "frames", count, "timestamp", stamp))
+    }
+
     private fun sceneState(id: Long, stage: Int, info: String) {
         if (stopped) return
         if (stage == SrWire.READY) {
-            reportedFailure = false
-            event.accept("distance_sr_ready", arrayOf("target", id, "evidence", info))
+            event.accept("distance_sr_model_ready", arrayOf("target", id, "evidence", info))
         }
         if (editor?.id == id) {
             editorState = stage
+            editorEpoch = session?.attachment ?: 0L
             editorCause = if (stage == SrWire.ERROR) info else ""
             publishPreview()
         } else {
@@ -119,7 +132,7 @@ class DistanceWidgetController internal constructor(
                 reportedFailure = true
                 event.accept("distance_sr_hidden", arrayOf("reason", info))
             }
-            hosts.values.firstOrNull { it.output?.id == id }?.scene?.updateStage(stage)
+            hosts.values.firstOrNull { it.output?.id == id }?.scene?.updateStage(stage, session?.attachment ?: 0L)
         }
     }
 
@@ -144,7 +157,8 @@ class DistanceWidgetController internal constructor(
                 host.ready = stage == SrWire.READY
                 handler.post { if (!stopped) render() }
             }
-            widget.stalled = { id, message -> session?.stalled(id, message) }
+            widget.stalled = { id, token, message -> session?.stalled(id, token, message) }
+            widget.presented = ::presented
             root.addView(widget, FrameLayout.LayoutParams(bounds))
         }
         widget.layoutParams = FrameLayout.LayoutParams(bounds)
@@ -250,6 +264,7 @@ class DistanceWidgetController internal constructor(
             putBoolean("vehicleOn", powerOn && requestedPowerOn)
             putLong("srTarget", editor?.id ?: 0)
             putInt("srState", editorState)
+            putLong("srEpoch", editorEpoch)
             putString("srCause", editorCause)
         })
     }

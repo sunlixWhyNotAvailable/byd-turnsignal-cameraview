@@ -8,16 +8,36 @@ import android.widget.FrameLayout
 import com.byd.extend.sr.SrWire
 import kotlin.math.min
 
+/** One attachment only. Require a new buffer after model validation even on a reused texture. */
+internal class SrFrameProgress {
+    var last = 0L
+        private set
+    var count = 0L
+        private set
+    fun reset() { last = 0L; count = 0L }
+    fun advance(stamp: Long): Boolean {
+        if (stamp <= last) return false
+        last = stamp
+        count++
+        return true
+    }
+}
+
 /** Both preview and overlay consume the same full buffer. Crop and zoom only affect this View. */
-internal class SrWidgetSurface(context: Context) : FrameLayout(context), TextureView.SurfaceTextureListener {
+internal class SrWidgetSurface @JvmOverloads constructor(context: Context, private val editing: Boolean = false) :
+    FrameLayout(context), TextureView.SurfaceTextureListener {
     private val texture = TextureView(context)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val shade = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xba000000.toInt() }
+    private val mask = Path()
+    private val guide = RectF()
+    private var corner = 0f
     private var radius = 0f
     private var scene = SrSceneSettings()
     private var output: Surface? = null
     private var stage = SrWire.HIDDEN
-    private var lastStamp = 0L
-    private var firstStamp = 0L
+    private val frames = SrFrameProgress()
+    private var attachment = 0L
     private var lastFrame = 0L
     private var style: DistanceWidgetProfile? = null
     private var pixels = 0f
@@ -26,7 +46,8 @@ internal class SrWidgetSurface(context: Context) : FrameLayout(context), Texture
         private set
     var target: (Long, Surface?, SrSceneSettings) -> Unit = { _, _, _ -> }
     var status: (Int) -> Unit = {}
-    var stalled: (Long, String) -> Unit = { _, _ -> }
+    var stalled: (Long, Long, String) -> Unit = { _, _, _ -> }
+    var presented: (Long, Long, Long, Long) -> Unit = { _, _, _, _ -> }
 
     init {
         clipToOutline = true
@@ -50,9 +71,9 @@ internal class SrWidgetSurface(context: Context) : FrameLayout(context), Texture
         style = settings.profile
         pixels = density
         radius = corner * density
-        paint.strokeWidth = settings.profile.borderDp * density
-        paint.color = settings.profile.borderColor
-        alpha = 1f - settings.profile.transparency / 100f
+        paint.strokeWidth = if (editing) density else settings.profile.borderDp * density
+        paint.color = if (editing) Color.WHITE else settings.profile.borderColor
+        alpha = if (editing) 1f else 1f - settings.profile.transparency / 100f
         invalidateOutline()
         transform()
         invalidate()
@@ -63,13 +84,19 @@ internal class SrWidgetSurface(context: Context) : FrameLayout(context), Texture
 
     private fun transform() {
         if (width == 0 || height == 0) return
-        val w = width * 100f / scene.width
-        val h = height * 100f / scene.height
-        val crop = scene.crop(w, h)
-        val image = scene.scene(w, h)
+        val image = scene.viewport(width.toFloat(), height.toFloat(), editing)
+        if (editing) {
+            val crop = scene.crop(width.toFloat(), height.toFloat())
+            guide.set(crop.x, crop.y, crop.x + crop.width, crop.y + crop.height)
+            corner = min(radius, min(crop.width, crop.height) / 2f)
+            mask.reset()
+            mask.fillType = Path.FillType.EVEN_ODD
+            mask.addRect(0f, 0f, width.toFloat(), height.toFloat(), Path.Direction.CW)
+            mask.addRoundRect(guide, corner, corner, Path.Direction.CW)
+        }
         texture.setTransform(Matrix().apply {
             setScale(image.width / width, image.height / height)
-            postTranslate(image.x - crop.x, image.y - crop.y)
+            postTranslate(image.x, image.y)
         })
     }
 
@@ -79,6 +106,11 @@ internal class SrWidgetSurface(context: Context) : FrameLayout(context), Texture
     }
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
+        if (editing) {
+            canvas.drawPath(mask, shade)
+            canvas.drawRoundRect(guide, corner, corner, paint)
+            return
+        }
         if (paint.strokeWidth <= 0f) return
         val half = min(paint.strokeWidth, min(width, height).toFloat()) * .5f
         val r = (radius - half).coerceAtLeast(0f)
@@ -107,35 +139,39 @@ internal class SrWidgetSurface(context: Context) : FrameLayout(context), Texture
     fun request() {
         if (output == null) return
         ticket = SystemClock.elapsedRealtimeNanos()
+        frames.reset()
         updateStage(SrWire.LOADING)
         target(ticket, output, scene)
     }
-    fun updateStage(value: Int) {
+    fun updateStage(value: Int, token: Long = 0L) {
+        if (stage == value && attachment == token) return
         removeCallbacks(checkFrames)
+        if (attachment != token) {
+            attachment = token
+            frames.reset()
+            if (value == SrWire.READY) status(SrWire.LOADING)
+        }
         stage = value
         waiting = value == SrWire.READY
-        if (waiting) {
-            firstStamp = 0
-            lastStamp = 0
-            lastFrame = SystemClock.elapsedRealtime()
-            postDelayed(checkFrames, SrWire.STALL_MS.toLong())
-        } else {
+        if (!waiting) {
+            frames.reset()
             // Keep the consumer drawing while its parent overlay is hidden or covered by the loading panel.
             texture.alpha = 1f
             status(value)
         }
     }
     override fun onSurfaceTextureUpdated(buffer: SurfaceTexture) {
+        if (stage != SrWire.LOADING && stage != SrWire.READY) return
+        if (texture.surfaceTexture !== buffer || !frames.advance(buffer.timestamp)) return
+        if (frames.count == 1L && attachment > 0) presented(ticket, attachment, frames.count, frames.last)
         if (stage != SrWire.READY) return
-        val stamp = buffer.timestamp
-        if (stamp <= lastStamp) return
-        lastStamp = stamp
         lastFrame = SystemClock.elapsedRealtime()
-        if (firstStamp == 0L) { firstStamp = stamp; return }
-        if (waiting) {
+        if (waiting && frames.count >= 2) {
             waiting = false
             texture.alpha = 1f
             status(SrWire.READY)
+            presented(ticket, attachment, frames.count, frames.last)
+            postDelayed(checkFrames, SrWire.STALL_MS.toLong())
         }
     }
     private val checkFrames = object : Runnable {
@@ -144,8 +180,10 @@ internal class SrWidgetSurface(context: Context) : FrameLayout(context), Texture
             val left = lastFrame + SrWire.STALL_MS - SystemClock.elapsedRealtime()
             if (left > 0) postDelayed(this, left)
             else {
-                updateStage(SrWire.ERROR)
-                stalled(ticket, "No advancing sr_ivi timestamp for ${SrWire.STALL_MS} ms, last=$lastStamp")
+                val evidence = "No advancing sr_ivi timestamp for ${SrWire.STALL_MS} ms, " +
+                    "frames=${frames.count} last=${frames.last} waiting=$waiting"
+                updateStage(SrWire.ERROR, attachment)
+                stalled(ticket, attachment, evidence)
             }
         }
     }

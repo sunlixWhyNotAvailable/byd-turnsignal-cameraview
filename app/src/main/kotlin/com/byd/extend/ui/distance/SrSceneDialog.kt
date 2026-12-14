@@ -81,10 +81,10 @@ internal fun SrSceneDialog(
                     Column(Modifier.weight(.65f).fillMaxHeight().clip(RoundedCornerShape(8.dp))
                         .background(palette.panelAlt).padding(8.dp)) {
                         BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            val aspect = SrSceneSettings.ASPECT * draft.width / draft.height
+                            val aspect = SrSceneSettings.ASPECT
                             val w = minOf(maxWidth.value, maxHeight.value * aspect)
                             SrLiveView(settings.copy(sr = draft), radius, Modifier.size(w.dp, (w / aspect).dp),
-                                1f, palette, strings) { busy = it }
+                                1f, palette, strings, editing = true) { busy = it }
                         }
                     }
                 }
@@ -125,7 +125,7 @@ private fun SrSlider(title: String, value: Int, range: IntRange, palette: UiPale
 
 @Composable
 internal fun SrLiveView(settings: DistanceWidgetSettings, radius: Float, modifier: Modifier, scale: Float,
-    palette: UiPalette, strings: UiStrings, onBusy: (Boolean) -> Unit = {}) {
+    palette: UiPalette, strings: UiStrings, editing: Boolean = false, onBusy: (Boolean) -> Unit = {}) {
     val status = DistanceWidgetUiFeed.scene
     var widget by remember { mutableStateOf<SrWidgetSurface?>(null) }
     var state by remember { mutableIntStateOf(SrWire.LOADING) }
@@ -133,11 +133,11 @@ internal fun SrLiveView(settings: DistanceWidgetSettings, radius: Float, modifie
     LaunchedEffect(busy) { onBusy(busy) }
     LaunchedEffect(status, widget) {
         val active = widget ?: return@LaunchedEffect
-        if (status.target == active.ticket && status.target > 0 && status.stage > 0) active.updateStage(status.stage)
+        if (status.target == active.ticket && status.target > 0 && status.stage > 0) active.updateStage(status.stage, status.epoch)
     }
     Box(modifier, contentAlignment = Alignment.Center) {
         AndroidView(factory = { context ->
-            SrWidgetSurface(context).also { view ->
+            SrWidgetSurface(context, editing).also { view ->
                 widget = view
                 view.target = { id, surface, sr ->
                     DistanceWidgetUiFeed.previewTarget(Bundle().apply {
@@ -146,9 +146,16 @@ internal fun SrLiveView(settings: DistanceWidgetSettings, radius: Float, modifie
                         putString("settings", sr.encode().toString())
                     })
                 }
-                view.stalled = { id, message -> DistanceWidgetUiFeed.previewTarget(Bundle().apply {
+                view.stalled = { id, token, message -> DistanceWidgetUiFeed.previewTarget(Bundle().apply {
                     putLong("target", id)
+                    putLong("epoch", token)
                     putString("stall", message)
+                }) }
+                view.presented = { id, token, count, stamp -> DistanceWidgetUiFeed.previewTarget(Bundle().apply {
+                    putLong("target", id)
+                    putLong("epoch", token)
+                    putLong("presented", count)
+                    putLong("stamp", stamp)
                 }) }
                 view.status = { state = it }
             }

@@ -55,15 +55,16 @@ final class CameraRuntimeClient {
         Bundle previous = sceneTarget;
         boolean stale = previous != null && target.getLong("target") < previous.getLong("target");
         if (stale) return;
-        if (!target.containsKey("stall")) sceneTarget = target;
+        boolean feedback = target.containsKey("stall") || target.containsKey("presented");
+        if (!feedback) sceneTarget = target;
         CameraRuntimeClient client = sceneClient;
         if (client != null) client.handler.post(() -> {
             if (client.detached) return;
-            if (target.containsKey("stall")) client.sendSceneIssue(target);
+            if (feedback) client.sendSceneFeedback(target);
             else if (sceneTarget == target) client.sendSceneTarget();
         });
     }
-    private synchronized void sendSceneIssue(Bundle data) {
+    private synchronized void sendSceneFeedback(Bundle data) {
         if (distancePreview) command(CameraRuntimeHost.SR_PREVIEW, false, "", data);
     }
     private synchronized void sendSceneTarget() {

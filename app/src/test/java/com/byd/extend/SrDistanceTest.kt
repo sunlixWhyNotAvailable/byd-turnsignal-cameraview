@@ -5,6 +5,43 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SrDistanceTest {
+    @Test fun editorKeepsFullFrameAndWidgetShowsExactlyTheCenteredCutout() {
+        val full = DistanceWidgetFrame(0f, 0f, 960f, 540f)
+        val defaults = DistanceWidgetSettings().selectSr(true)
+        for (w in listOf(100, 50)) for (h in listOf(100, 50)) {
+            val sr = defaults.sr.copy(width = w, height = h)
+            val crop = sr.crop(full.width, full.height)
+            assertEquals(if (w == 100) 0f else 240f, crop.x, .001f)
+            assertEquals(if (h == 100) 0f else 135f, crop.y, .001f)
+            assertEquals(if (w == 100) 960f else 480f, crop.width, .001f)
+            assertEquals(if (h == 100) 540f else 270f, crop.height, .001f)
+            val actual = defaults.copy(sr = sr).placement(defaults.profile, 1920f, 1080f)
+            assertEquals(crop.width, actual.width, .001f)
+            assertEquals(crop.height, actual.height, .001f)
+            assertEquals(full, sr.viewport(full.width, full.height, true))
+            for (config in listOf(sr, sr.copy(zoom = 135, panX = -12, panY = 8))) {
+                val editor = config.viewport(full.width, full.height, true)
+                val window = config.viewport(crop.width, crop.height, false)
+                assertEquals(editor.copy(x = editor.x - crop.x, y = editor.y - crop.y), window)
+            }
+        }
+    }
+
+    @Test fun timestampsMustAdvanceWithinOneAttachment() {
+        val frames = SrFrameProgress()
+        assertFalse(frames.advance(0))
+        assertTrue(frames.advance(70))
+        assertFalse(frames.advance(70))
+        assertFalse(frames.advance(50))
+        assertEquals(1L, frames.count)
+        assertTrue(frames.advance(71))
+        assertEquals(2L, frames.count)
+        frames.reset()
+        assertEquals(0L, frames.last)
+        assertTrue(frames.advance(10))
+        assertEquals(1L, frames.count)
+    }
+
     @Test fun legacyAndFirstSelectionKeepThreeIndependentProfiles() {
         val old = DistanceWidgetSettings(tablet = DistanceWidgetProfile(sizePercent = 22, transparency = 41,
             borderDp = 7, borderColor = 0xff776634.toInt(), x = 17.37f, y = 84f, backgroundPercent = 71))

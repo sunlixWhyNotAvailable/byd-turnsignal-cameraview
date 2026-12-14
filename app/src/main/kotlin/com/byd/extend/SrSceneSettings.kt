@@ -29,6 +29,16 @@ data class SrSceneSettings(
 ) {
     fun withModel(car: SrCar) = copy(model = car, paint = car.supportedPaint(paint))
 
+    /** The editor uses the full frame. The floating window already has the cropped dimensions. */
+    internal fun viewport(w: Float, h: Float, editing: Boolean): DistanceWidgetFrame {
+        val fullW = if (editing) w else w * 100f / width
+        val fullH = if (editing) h else h * 100f / height
+        val image = scene(fullW, fullH)
+        if (editing) return image
+        val bounds = crop(fullW, fullH)
+        return image.copy(x = image.x - bounds.x, y = image.y - bounds.y)
+    }
+
     // Clip the fixed scene AFTER zoom and pan. Changing either edge must not move the car.
     fun crop(viewWidth: Float, viewHeight: Float): DistanceWidgetFrame {
         val w = viewWidth * width / 100f
