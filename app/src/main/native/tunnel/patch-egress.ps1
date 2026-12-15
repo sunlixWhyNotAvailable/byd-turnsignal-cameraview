@@ -30,12 +30,21 @@ func (c *Conn) sendUDPBatch(addr epAddr, buffs [][]byte, offset int) (sent bool,
 '@
 $netnsDialer = Join-Path $PatchedTailscale 'net/netns/netns.go'
 Replace-Required $netnsDialer '"net"' ('"net"' + "`n`t" + $import)
-Replace-Required $netnsDialer 'd.Control = control(logf, netMon)' 'd.Control = control(logf, netMon); if apn := egress.Resolver(); apn != nil { d.Resolver = apn }'
+Replace-Required $netnsDialer 'd.Control = control(logf, netMon)' 'd.Control = control(logf, netMon); if apn := egress.Resolver(); apn != nil { d.Resolver = apn; if d.ControlContext == nil { d.ControlContext = egress.NetcheckControl(d.Control) } }'
 $dnsCache = Join-Path $PatchedTailscale 'net/dnscache/dnscache.go'
 Replace-Required $dnsCache '"net"' ('"net"' + "`n`t" + $import)
 Replace-Required $dnsCache 'func (r *Resolver) fwd() *net.Resolver {' 'func (r *Resolver) fwd() *net.Resolver { if apn := egress.Resolver(); apn != nil && (r.Forward == nil || r.Forward == net.DefaultResolver) { return apn }'
 $netcheck = Join-Path $PatchedTailscale 'net/netcheck/netcheck.go'
 Replace-Required $netcheck '"net"' ('"net"' + "`n`t" + $import)
+# Classify the caller, not the address: an active DERP session can use the same IP.
+Replace-Required $netcheck 'txID := stun.NewTxID()' @'
+if err := egress.PrepareNetcheck(ctx, addr.Addr().String()); err != nil {
+        c.vlogf("APN3 STUN preparation: %v", err)
+        return
+    }
+    txID := stun.NewTxID()
+'@
+Replace-Required $netcheck 'dc.DialRegionTLS(ctx, reg)' 'dc.DialRegionTLS(egress.NetcheckContext(ctx), reg)'
 Replace-Required $netcheck 'net.DefaultResolver.LookupIPAddr' 'egress.LookupIPAddr'
 Replace-Required $netcheck 'Forward:     net.DefaultResolver,' 'Forward:     egress.Resolver(),'
 foreach ($module in @('github.com/openziti/transport/v2@v2.0.194', 'github.com/openziti/edge-api@v0.26.48', 'github.com/openziti/sdk-golang@v1.2.8')) {
@@ -53,6 +62,21 @@ foreach ($module in @('github.com/openziti/transport/v2@v2.0.194', 'github.com/o
         Replace-Required $file '"net/http"' ('"net/http"' + "`n`t" + $import)
         Replace-Required $file 'httpClientTransport := &http.Transport{' 'httpClientTransport := &http.Transport{ DialContext: egress.DialContext,'
     } else {
+        # SDK v1.2.8 waits only on timeout/establishment, even after Close() stops its router loop.
+        # Make provider cancellation interrupt the wait and stop further bind attempts.
+        $sdk = Join-Path $destination 'ziti/ziti.go'
+        Replace-Required $sdk '"errors"' ('"errors"' + "`n`t" + 'stdctx "context"')
+        Replace-Required $sdk 'case <-time.After(timeout):' @'
+case <-self.mgr.context.closeNotify:
+        return stdctx.Canceled
+    case <-time.After(timeout):
+'@
+        Replace-Required $sdk 'only had %v", self.count, self.mgr.listener.GetEstablishedCount())' 'only had %v: %w", self.count, self.mgr.listener.GetEstablishedCount(), stdctx.DeadlineExceeded)'
+        Replace-Required $sdk 'for mgr.session == nil {' 'for mgr.session == nil { if mgr.context.closed.Load() || mgr.listener.IsClosed() { return }'
+        Replace-Required $sdk 'latestSvc, _ := context.services.Get(*service.Name)' @'
+if context.closed.Load() { return backoff.Permanent(stdctx.Canceled) }
+        latestSvc, _ := context.services.Get(*service.Name)
+'@
         # Controller authentication uses this SDK factory, not edge-api/rest_util.
         $file = Join-Path $destination 'edge-apis/component.go'
         Replace-Required $file '"net/http"' ('"net/http"' + "`n`t" + $import)

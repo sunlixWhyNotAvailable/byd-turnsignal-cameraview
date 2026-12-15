@@ -15,7 +15,8 @@ internal class SrSession(
     private val report: (String, Exception) -> Unit,
     private val reconcile: () -> Unit = {},
 ) {
-    data class Target(val id: Long, val surface: Surface, val settings: SrSceneSettings)
+    data class Target(val id: Long, val surface: Surface, val settings: SrSceneSettings,
+        val viewport: SrWire.Viewport? = null)
     private data class Sample(val epoch: Long, val frame: DistanceFrame, val settings: DistanceWidgetSettings)
     private val thread = HandlerThread("distance-sr").apply { start() }
     private val worker = Handler(thread.looper)
@@ -35,6 +36,8 @@ internal class SrSession(
     private var sequence = SystemClock.elapsedRealtimeNanos()
     @Volatile private var epoch = 0L
     val attachment: Long get() = epoch
+    @Volatile private var projectedEpoch = -1L
+    val projected: Boolean get() = projectedEpoch == epoch
     private var firstBuffer = 0L
     private var sample: Sample? = null
     private val queue = LatestValueDispatcher<Sample>(worker::post) { value, _ ->
@@ -116,7 +119,12 @@ internal class SrSession(
                 }
             }
         }
-        link.attach(ticket, next.settings, next.surface) { ticket == epoch }
+        link.attach(ticket, next.settings, next.surface, next.viewport) { nativeCrop ->
+            if (ticket != epoch) false else {
+                projectedEpoch = if (nativeCrop) ticket else -1L
+                true
+            }
+        }
     }
 
     @Suppress("DEPRECATION")

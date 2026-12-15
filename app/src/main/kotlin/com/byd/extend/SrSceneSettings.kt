@@ -1,5 +1,6 @@
 package com.byd.extend
 
+import com.byd.extend.sr.SrWire
 import org.json.JSONObject
 
 enum class SrPaint(val label: Int) {
@@ -28,6 +29,12 @@ data class SrSceneSettings(
     val offset: Int = 30, val strokeDp: Int = 3,
 ) {
     fun withModel(car: SrCar) = copy(model = car, paint = car.supportedPaint(paint))
+
+    internal fun viewportRequest(w: Int, h: Int) = SrWire.Viewport(w, h, width, height, zoom, panX, panY)
+
+    internal fun projectionDiffers(other: SrSceneSettings) =
+        width != other.width || height != other.height || zoom != other.zoom ||
+            panX != other.panX || panY != other.panY
 
     /** The editor uses the full frame. The floating window already has the cropped dimensions. */
     internal fun viewport(w: Float, h: Float, editing: Boolean): DistanceWidgetFrame {

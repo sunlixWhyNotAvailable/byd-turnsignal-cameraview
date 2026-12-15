@@ -20,12 +20,48 @@ func Reset() { mu.Lock(); epoch++; prepared = map[string]uint64{}; mu.Unlock() }
 // SetPrepare is installed once by JNI initialization. It does not replace a VPN protection hook.
 func SetPrepare(f func(string) error) { mu.Lock(); prepare = f; mu.Unlock() }
 
-func Prepare(address string) error {
+// Only one background measurement may enter the route owner at a time. Real dials
+// (including live DERP traffic) bypass this gate and share the same per-IP cache.
+var measuring = make(chan struct{}, 1)
+
+type netcheckKey struct{}
+
+func NetcheckContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, netcheckKey{}, true)
+}
+
+// Preserve Android's existing socket control, including VPN protection.
+func NetcheckControl(control func(string, string, syscall.RawConn) error) func(context.Context, string, string, syscall.RawConn) error {
+	return func(ctx context.Context, network, address string, c syscall.RawConn) error {
+		if ctx.Value(netcheckKey{}) == true {
+			if err := PrepareNetcheck(ctx, address); err != nil {
+				return err
+			}
+		}
+		return control(network, address, c)
+	}
+}
+
+func PrepareNetcheck(ctx context.Context, address string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if Source == nil || Source() == "" {
+		// The regular socket hook still performs the normal network checks.
+		return nil
+	}
+	return prepareAddress(ctx, address)
+}
+
+func Prepare(address string) error { return prepareAddress(nil, address) }
+
+func prepareAddress(probe context.Context, address string) error {
 	host, _, err := net.SplitHostPort(address)
 	if err == nil {
 		address = host
 	}
-	if ip := net.ParseIP(address); ip == nil || ip.IsLoopback() || ip.IsUnspecified() {
+	ip := net.ParseIP(address)
+	if ip == nil || ip.IsLoopback() || ip.IsUnspecified() {
 		return nil
 	}
 	mu.Lock()
@@ -35,6 +71,30 @@ func Prepare(address string) error {
 	mu.Unlock()
 	if ok && done == generation {
 		return nil
+	}
+	if probe != nil {
+		if ip.To4() == nil {
+			return &net.AddrError{Err: "APN3 netcheck requires IPv4", Addr: address}
+		}
+		select {
+		case <-probe.Done():
+			return probe.Err()
+		case measuring <- struct{}{}:
+		}
+		defer func() { <-measuring }()
+		if err := probe.Err(); err != nil {
+			return err
+		}
+		mu.Lock()
+		changed := epoch != generation
+		done, ok = prepared[address]
+		mu.Unlock()
+		if changed {
+			return errors.New("network changed while waiting for APN3 netcheck")
+		}
+		if ok && done == generation {
+			return nil
+		}
 	}
 	if f != nil {
 		if err := f(address); err != nil {

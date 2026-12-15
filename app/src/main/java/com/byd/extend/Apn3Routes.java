@@ -3,6 +3,8 @@ package com.byd.extend;
 import org.json.JSONObject;
 import java.io.IOException;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.function.BooleanSupplier;
 
 /** Cooperative IPv4 host routes. Kernel inventory alone never proves ownership. */
@@ -47,9 +49,9 @@ final class Apn3Routes {
     private final Owner owner;
     private String generation;
     private Apn3Link link;
-    private final Set<String> claims = new LinkedHashSet<>();
-    // Guarded by the registry lock. Recheck the registry even on a cache hit.
-    private final Set<String> verified = new HashSet<>();
+    // Claims can be added by native socket threads during a read-only validation.
+    private final Set<String> claims = new CopyOnWriteArraySet<>();
+    private final Set<String> verified = ConcurrentHashMap.newKeySet();
 
     Apn3Routes(Apn3Store store, Kernel kernel, Owner owner) {
         this.store = store;
@@ -138,28 +140,74 @@ final class Apn3Routes {
     boolean valid() throws Exception { return valid(false); }
 
     boolean valid(boolean verifyPaths) throws Exception {
-        return store.locked(state -> {
-            JSONObject routes = validate(state);
-            if (verifyPaths) verified.clear();
-            if (!current(state)) return false;
-            sweepOrphans(state);
-            String inventory = null;
-            for (String host : claims) {
-                JSONObject row = routes.optJSONObject(host);
-                if (row == null || !row.getJSONObject("owners").has(owner.session)
-                        || !generation.equals(row.getString("generation"))) return false;
-                if ("owned".equals(row.getString("state"))) {
-                    if (inventory == null) inventory = kernel.table(link.table);
-                    if ("owned".equals(Apn3Packets.routeOwnership(inventory, host, link.iface))
-                            && (!verifyPaths || selected(host, true))) continue;
-                } else if (selected(host, false)) continue;
-                markDraining(state);
-                kernel.event("route_lost", "destination=" + host + " " + link);
-                return false;
+        Set<String> checking = destinations();
+        try (Apn3Timing timing = new Apn3Timing()) {
+            try {
+                if (verifyPaths) verified.clear();
+                JSONObject before = store.snapshot();
+                JSONObject rows = validate(before);
+                if (!current(before) || !kernel.matches(link)) return false;
+                String inventory = null;
+                for (String host : checking) {
+                    String status = claimState(rows, host);
+                    if (status == null) return false;
+                    if ("owned".equals(status)) {
+                        if (inventory == null) inventory = kernel.table(link.table);
+                        if ("owned".equals(Apn3Packets.routeOwnership(inventory, host, link.iface))
+                                && (!verifyPaths || selected(host, true))) continue;
+                    } else if (selected(host, false)) continue;
+                    kernel.event("route_lost", "destination=" + host + " " + link);
+                    // Only a confirmed path loss can drain this generation. Never touch its successor.
+                    drain();
+                    return false;
+                }
+
+                if (needsRecovery(rows)) {
+                    try { recover(false); }
+                    catch (Apn3Store.RegistryBusy busy) {
+                        // Housekeeping is optional. Only a writer holding registry.lock may reap an owner.
+                        kernel.failure("orphan_cleanup_deferred", busy);
+                    }
+                }
+                // Recheck our rows, not the global revision: a peer can join or release unrelated IPs.
+                JSONObject after = store.snapshot();
+                JSONObject latest = validate(after);
+                if (!current(after) || !kernel.matches(link)) return false;
+                for (String host : checking) {
+                    if (!claimState(rows, host).equals(claimState(latest, host))) return false;
+                }
+                verified.addAll(checking);
+                return true;
+            } finally {
+                kernel.timing("validation_timing", "hosts=" + checking.size() + " full=" + verifyPaths
+                        + " " + timing.summary());
             }
-            verified.addAll(claims);
-            return true;
-        });
+        }
+    }
+
+    private String claimState(JSONObject rows, String host) throws Exception {
+        JSONObject row = rows.optJSONObject(host);
+        if (row == null || !generation.equals(row.getString("generation"))) return null;
+        JSONObject user = row.getJSONObject("owners").optJSONObject(owner.session);
+        if (user == null || user.getInt("uid") != owner.uid || user.getInt("pid") != owner.pid
+                || user.getLong("start") != owner.start || !owner.app.equals(user.getString("app"))
+                || !owner.consumer.equals(user.getString("consumer"))) return null;
+        String status = row.getString("state");
+        return "owned".equals(status) || "borrowed".equals(status) ? status : null;
+    }
+
+    private boolean needsRecovery(JSONObject rows) throws Exception {
+        Set<String> inspected = new HashSet<>();
+        for (String host : keys(rows)) {
+            JSONObject owners = rows.getJSONObject(host).getJSONObject("owners");
+            if (owners.length() == 0) return true;
+            for (String id : keys(owners)) {
+                if (owner.session.equals(id) || !inspected.add(id)) continue;
+                JSONObject user = owners.getJSONObject(id);
+                if (kernel.dead(user.getInt("pid"), user.getLong("start"))) return true;
+            }
+        }
+        return false;
     }
 
     private boolean selected(String host, boolean owned) throws Exception {
@@ -309,25 +357,32 @@ final class Apn3Routes {
 
     /** Ordinary reconnect must not silently reuse an old generation retained by a live peer. */
     Set<String> pinned() throws Exception {
-        return store.locked(state -> {
-            JSONObject rows = validate(state);
-            Set<String> hosts = new HashSet<>();
-            for (String ip : keys(rows)) {
-                JSONObject row = rows.getJSONObject(ip);
-                Apn3Link existing = Apn3Link.parse(row);
-                String path = kernel.selected(ip, "", owner.uid);
-                if (path != null && existing.iface.equals(Apn3Packets.routeDevice(path))) hosts.add(ip);
-            }
-            return hosts;
-        });
+        JSONObject rows = validate(store.snapshot());
+        Set<String> hosts = new HashSet<>();
+        for (String ip : keys(rows)) {
+            Apn3Link existing = Apn3Link.parse(rows.getJSONObject(ip));
+            String path = kernel.selected(ip, "", owner.uid);
+            if (path != null && existing.iface.equals(Apn3Packets.routeDevice(path))) hosts.add(ip);
+        }
+        // A destination introduced or replaced during the scan is unsafe until checked.
+        JSONObject latest = validate(store.snapshot());
+        for (String ip : keys(latest)) {
+            JSONObject old = rows.optJSONObject(ip), now = latest.getJSONObject(ip);
+            if (old == null || !old.getString("generation").equals(now.getString("generation"))
+                    || !old.getString("state").equals(now.getString("state"))
+                    || !Apn3Link.parse(old).same(Apn3Link.parse(now))) hosts.add(ip);
+        }
+        return hosts;
     }
 
-    void recover() throws Exception {
+    void recover() throws Exception { recover(true); }
+
+    private void recover(boolean wait) throws Exception {
         store.locked(state -> {
             validate(state);
             sweepOrphans(state);
             return null;
-        });
+        }, wait);
     }
 
     /** Called only by Extend holding the old viewing-process lock. The journal supplies the add ACK. */

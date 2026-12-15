@@ -21,6 +21,7 @@ internal class SrTransport(
 ) : Closeable {
     private var lease: Provider? = null
     private var scene: IBinder? = null
+    private var supportsViewport = false
     @Volatile private var uid = -1
     @Volatile private var current = 0L
     @Volatile private var retiring = false
@@ -140,6 +141,7 @@ internal class SrTransport(
         SrWire.check(info)
         check(info.getLong("epoch") == epoch)
         val renderer = checkNotNull(info.getBinder("scene")) { "Missing SR owner Binder" }
+        supportsViewport = info.getBoolean(SrWire.VIEWPORT)
         scene = renderer
         renderer.linkToDeath({
             ended.countDown()
@@ -158,13 +160,16 @@ internal class SrTransport(
         } finally { data.recycle(); reply.recycle() }
     }
 
-    fun attach(epoch: Long, settings: SrSceneSettings, surface: Surface, currentTarget: () -> Boolean) {
+    fun attach(epoch: Long, settings: SrSceneSettings, surface: Surface,
+               viewport: SrWire.Viewport?, currentTarget: (Boolean) -> Boolean) {
         current = epoch
         if (scene == null) open(epoch)
-        if (!currentTarget()) return
+        val requested = viewport.takeIf { supportsViewport }
+        if (!currentTarget(requested != null)) return
         check(surface.isValid) { "SR target was destroyed before attachment epoch=$epoch" }
         send(SrWire.ATTACH, SrWire.identify(epoch).apply {
             putParcelable("surface", surface)
+            requested?.put(this)
             putString("model", settings.model.name)
             putString("paint", when (settings.paint) {
                 SrPaint.BlueGrey -> "blue_grey"

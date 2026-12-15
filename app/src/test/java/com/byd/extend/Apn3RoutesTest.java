@@ -68,6 +68,82 @@ public class Apn3RoutesTest {
         assertTrue(extend.destinations().isEmpty());
     }
 
+    @Test public void activeReadsSurviveBusyRegistryButStillVerifyOwners() throws Exception {
+        extend.begin(link);
+        extend.claim(DNS);
+        collector.begin(link);
+        collector.claim(DNS);
+        int reads = kernel.reads;
+        Apn3Store peer = new Apn3Store(dir, "boot", host);
+        // Use the real registry writer. No nested exclusive acquisition may be needed to read.
+        peer.locked(state -> {
+            assertTrue(extend.valid(true));
+            assertEquals(Collections.singleton(DNS), extend.pinned());
+            assertTrue(kernel.reads > reads);
+            JSONObject owners = state.getJSONObject("routes").getJSONObject(DNS).getJSONObject("owners");
+            for (Iterator<String> it = owners.keys(); it.hasNext();) {
+                JSONObject owner = owners.getJSONObject(it.next());
+                if (owner.getInt("pid") == 41) owner.put("start", 321L);
+            }
+            peer.save(state);
+            assertFalse(extend.valid());
+            return null;
+        });
+        assertEquals(0, kernel.removes);
+    }
+
+    @Test public void optionalRecoveryDefersToWriterThenRechecksBeforeReaping() throws Exception {
+        extend.begin(link);
+        extend.claim(DNS);
+        collector.begin(link);
+        collector.claim(PEER);
+        kernel.dead.add("52:124");
+        Apn3Store writer = new Apn3Store(dir, "boot", host);
+        writer.locked(state -> {
+            assertTrue(extend.valid(true));
+            assertEquals(1, kernel.deferred);
+            assertEquals(0, kernel.removes);
+            return null;
+        });
+        assertTrue(extend.valid(true));
+        assertEquals(1, kernel.removes);
+        assertTrue(snapshot().getJSONObject("routes").has(DNS));
+        assertFalse(snapshot().getJSONObject("routes").has(PEER));
+    }
+
+    @Test public void writerCanJoinDuringPathVerificationAndGenerationChangeWins() throws Exception {
+        extend.begin(link);
+        extend.claim(DNS);
+        collector.begin(link);
+        kernel.duringSelection = () -> collector.claim(DNS);
+        assertTrue(extend.valid(true));
+        assertEquals(2, snapshot().getJSONObject("routes").getJSONObject(DNS).getJSONObject("owners").length());
+        kernel.duringSelection = collector::drain;
+        assertFalse(extend.valid(true));
+        assertEquals("DRAINING", snapshot().getString("phase"));
+    }
+
+    @Test public void pinnedScanTreatsNewlyAddedPeerPathAsUnavailable() throws Exception {
+        extend.begin(link);
+        extend.claim(DNS);
+        collector.begin(link);
+        kernel.duringSelection = () -> collector.claim(PEER);
+        assertEquals(new HashSet<>(Arrays.asList(DNS, PEER)), extend.pinned());
+    }
+
+    @Test public void lostPathMustNotDrainReplacementDuringScan() throws Exception {
+        extend.begin(link);
+        extend.claim(PEER);
+        collector.begin(link);
+        kernel.duringSelection = () -> {
+            collector.drain();
+            collector.begin(link);
+            kernel.redirected = true;
+        };
+        assertFalse(extend.valid(true));
+        assertEquals("ACTIVE", snapshot().getString("phase"));
+    }
+
     @Test public void wakeVerifiesActualSelectedUidPathEvenWithIntactInventory() throws Exception {
         extend.begin(link);
         extend.claim(DNS);
@@ -394,7 +470,7 @@ public class Apn3RoutesTest {
         boolean failBeforeDelete, failAfterWrite;
         String legacy;
         boolean redirected, boundOnly;
-        int orphans, removers;
+        int orphans, removers, deferred;
         String summary = "";
         @Override public Apn3Routes.Removal remover() throws Exception {
             removers++;
@@ -408,7 +484,14 @@ public class Apn3RoutesTest {
             rows.forEach((ip, device) -> text.append(ip).append(" dev ").append(device).append(" proto static scope link\n"));
             return text.toString();
         }
-        public String selected(String ip, String source, int uid) {
+        interface Action { void run() throws Exception; }
+        Action duringSelection;
+        public String selected(String ip, String source, int uid) throws Exception {
+            Action action = duringSelection;
+            if (action != null) {
+                duringSelection = null;
+                action.run();
+            }
             uids.add(uid);
             if (redirected || boundOnly && source.isEmpty()) return ip + " dev wlan0 table 30 uid " + uid;
             if (!rows.containsKey(ip)) return null;
@@ -433,6 +516,11 @@ public class Apn3RoutesTest {
             if (name.equals("route_cleanup")) summary = detail;
         }
         public void failure(String name, Throwable reason) {
+            if (name.equals("orphan_cleanup_deferred")) {
+                assertTrue(reason instanceof Apn3Store.RegistryBusy);
+                deferred++;
+                return;
+            }
             if (name.startsWith("orphan_cleanup_table_")) { orphans++; return; }
             assertEquals("route_remove_already_absent", name);
             absent++;

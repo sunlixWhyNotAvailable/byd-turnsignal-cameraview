@@ -9,7 +9,6 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"sync"
 	"time"
 
 	"github.com/go-openapi/runtime"
@@ -25,27 +24,24 @@ import (
 )
 
 const (
-	zrokAPIEndpoint      = "https://api-v2.zrok.io"
-	zrokSecretPrefix     = "tunnel.zrok."
-	zrokEnvironmentKey   = zrokSecretPrefix + "environment"
-	zrokIdentityKey      = zrokSecretPrefix + "identity.environment"
-	zrokShareKey         = zrokSecretPrefix + "active_share"
-	zrokOperationTimeout = 30 * time.Second
+	zrokAPIEndpoint    = "https://api-v2.zrok.io"
+	zrokSecretPrefix   = "tunnel.zrok."
+	zrokEnvironmentKey = zrokSecretPrefix + "environment"
+	zrokIdentityKey    = zrokSecretPrefix + "identity.environment"
+	zrokShareKey       = zrokSecretPrefix + "active_share"
 )
 
 type zrokProvider struct {
-	instanceID      string
-	serving         *servingRun
-	zitiContext     ziti.Context
-	runtimeDir      string
-	listener        edge.Listener
-	httpServer      *http.Server
-	name            string
-	address         string
-	share           *storedZrokShare
-	operationMu     sync.Mutex
-	operationCancel context.CancelFunc
-	cancelPending   bool
+	instanceID  string
+	serving     *servingRun
+	zitiContext ziti.Context
+	runtimeDir  string
+	listener    edge.Listener
+	httpServer  *http.Server
+	name        string
+	address     string
+	share       *storedZrokShare
+	zrokOperations
 }
 
 type storedZrokEnvironment struct {
@@ -68,42 +64,6 @@ func newZrokProvider(runtimeDir string) *zrokProvider {
 	return &zrokProvider{runtimeDir: runtimeDir}
 }
 
-func (p *zrokProvider) beginOperation() (context.Context, func()) {
-	ctx, cancel := context.WithTimeout(context.Background(), zrokOperationTimeout)
-	p.operationMu.Lock()
-	cancelPending := p.cancelPending
-	p.cancelPending = false
-	p.operationCancel = cancel
-	p.operationMu.Unlock()
-	if cancelPending {
-		cancel()
-	}
-	return ctx, func() {
-		cancel()
-		p.operationMu.Lock()
-		p.operationCancel = nil
-		p.operationMu.Unlock()
-	}
-}
-
-func (p *zrokProvider) cancelOperation() {
-	p.operationMu.Lock()
-	cancel := p.operationCancel
-	if cancel == nil {
-		p.cancelPending = true
-	}
-	p.operationMu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-}
-
-func (p *zrokProvider) clearPendingCancellation() {
-	p.operationMu.Lock()
-	p.cancelPending = false
-	p.operationMu.Unlock()
-}
-
 func withZrokCleanupContext(root *memoryRoot, cleanup func() error) error {
 	if root == nil {
 		return cleanup()
@@ -122,7 +82,7 @@ func zrokOperationFailure(ctx context.Context, code, stage string, err error, ro
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return tunnelResult{State: "cancelled", ErrorDetail: nativeErrorDetail(stage, errors.Join(ctx.Err(), err), secrets...)}
 	}
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || (stage == "start.open_share_listener" && errors.Is(err, context.DeadlineExceeded)) {
 		return zrokFailure("zrok_operation_timeout", stage, errors.Join(ctx.Err(), err), root, secrets...)
 	}
 	return zrokFailure(code, stage, err, root, secrets...)
@@ -265,7 +225,7 @@ func (p *zrokProvider) Start(name string, localPort int, public bool, _ string) 
 			return *failed
 		}
 	}
-	ctx, finish := p.beginOperation()
+	lifetime, ctx, finish := p.beginStart()
 	defer finish()
 	if ctx.Err() != nil {
 		return zrokOperationFailure(ctx, "zrok_share_failed", "start", ctx.Err(), nil)
@@ -293,6 +253,7 @@ func (p *zrokProvider) Start(name string, localPort int, public bool, _ string) 
 	if !root.IsEnabled() {
 		return failure("not_authorized")
 	}
+	apiStart := time.Now()
 	savedShare, loadErr := loadZrokShare()
 	if loadErr != nil {
 		return zrokFailure("secure_store_error", "start.load_previous_share", loadErr, root)
@@ -368,7 +329,11 @@ func (p *zrokProvider) Start(name string, localPort int, public bool, _ string) 
 		}
 		return result
 	}
-	listener, zctx, err := openZrokListener(share.Token)
+	if err := ctx.Err(); err != nil {
+		return zrokOperationFailure(ctx, "zrok_share_failed", stage, err, root, share.Token)
+	}
+	diagnostic += fmt.Sprintf(" api_ms=%d", time.Since(apiStart).Milliseconds())
+	listener, zctx, err := openZrokListener(lifetime, share.Token, &diagnostic)
 	if zctx != nil {
 		defer func() {
 			if p.zitiContext != zctx {
@@ -377,14 +342,14 @@ func (p *zrokProvider) Start(name string, localPort int, public bool, _ string) 
 		}()
 	}
 	if err != nil {
-		return zrokOperationFailure(ctx, "zrok_identity_listener_failed", "start.open_share_listener", err, root, share.Token)
+		return zrokOperationFailure(lifetime, "zrok_identity_listener_failed", "start.open_share_listener", err, root, share.Token)
 	}
-	if ctx.Err() != nil {
+	if lifetime.Err() != nil {
 		if err := listener.Close(); err != nil {
-			result := zrokOperationFailure(ctx, "zrok_identity_listener_failed", "start.open_share_listener", ctx.Err(), root, share.Token)
+			result := zrokOperationFailure(lifetime, "zrok_identity_listener_failed", "start.open_share_listener", lifetime.Err(), root, share.Token)
 			return zrokSecondary(result, "start.close_listener_after_cancellation", err, root, share.Token)
 		}
-		return zrokOperationFailure(ctx, "zrok_identity_listener_failed", "start.open_share_listener", ctx.Err(), root, share.Token)
+		return zrokOperationFailure(lifetime, "zrok_identity_listener_failed", "start.open_share_listener", lifetime.Err(), root, share.Token)
 	}
 	proxy, err := newLoopbackProxy(localPort, "zrok", p.instanceID)
 	if err != nil {
@@ -641,7 +606,7 @@ func (r *memoryRoot) ZitiIdentityNamed(name string) (string, error) {
 	return "", errors.New("identity paths are unsupported; use the owned in-memory Ziti context")
 }
 
-func openZrokListener(token string) (edge.Listener, ziti.Context, error) {
+func openZrokListener(lifetime context.Context, token string, diagnostic *string) (edge.Listener, ziti.Context, error) {
 	data, err := readSecret(zrokIdentityKey)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read Ziti identity: %w", err)
@@ -661,13 +626,27 @@ func openZrokListener(token string) (edge.Listener, ziti.Context, error) {
 			ctx.Close()
 		}
 	}()
+	// Closing the Ziti context also wakes the SDK's listener wait (patch-egress.ps1).
+	stopCancel := context.AfterFunc(lifetime, ctx.Close)
+	defer stopCancel()
+	if err := lifetime.Err(); err != nil {
+		return nil, nil, err
+	}
 	// ListenWithOptions would authenticate this new context and flatten the cause with %v.
-	if err := ctx.Authenticate(); err != nil {
+	authStart := time.Now()
+	err = ctx.Authenticate()
+	*diagnostic += fmt.Sprintf(" auth_ms=%d", time.Since(authStart).Milliseconds())
+	if err != nil {
 		return nil, nil, fmt.Errorf("authenticate Ziti: %w", err)
 	}
+	if err := lifetime.Err(); err != nil {
+		return nil, nil, err
+	}
+	bindStart := time.Now()
 	listener, err := ctx.ListenWithOptions(token, &ziti.ListenOptions{
-		ConnectTimeout: 30 * time.Second, WaitForNEstablishedListeners: 1,
+		ConnectTimeout: zrokListenTimeout, WaitForNEstablishedListeners: 1,
 	})
+	*diagnostic += fmt.Sprintf(" bind_ms=%d", time.Since(bindStart).Milliseconds())
 	if err != nil {
 		return nil, nil, fmt.Errorf("listen Ziti: %w", err)
 	}

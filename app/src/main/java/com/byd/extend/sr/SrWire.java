@@ -12,6 +12,49 @@ public final class SrWire {
     public static final int WIDTH=1920, HEIGHT=1080;
     public static final int LOADING=1, READY=2, ERROR=3, RELOAD=4, HIDDEN=5;
     public static final int START_MS=30000, RESUME_MS=15000, STALL_MS=3000;
+    // Optional ATTACH extension. A peer without the capability still exchanges a full frame.
+    public static final String VIEWPORT = "srViewportV1";
+
+    public static final class Viewport {
+        public final int width, height, cropWidth, cropHeight, zoom, panX, panY;
+
+        public Viewport(int width, int height, int cropWidth, int cropHeight, int zoom, int panX, int panY) {
+            this.width = width;
+            this.height = height;
+            this.cropWidth = cropWidth;
+            this.cropHeight = cropHeight;
+            this.zoom = zoom;
+            this.panX = panX;
+            this.panY = panY;
+            if (width <= 0 || height <= 0 || cropWidth < 1 || cropWidth > 100 ||
+                    cropHeight < 1 || cropHeight > 100 || zoom < 20 || zoom > 200 ||
+                    panX < -100 || panX > 100 || panY < -100 || panY > 100)
+                throw new IllegalArgumentException("Invalid SR viewport " + this);
+        }
+
+        public void put(Bundle attach) {
+            attach.putIntArray(VIEWPORT, new int[]{width, height, cropWidth, cropHeight, zoom, panX, panY});
+        }
+
+        public static Viewport read(Bundle attach) {
+            if (!attach.containsKey(VIEWPORT)) return null;
+            int[] a = attach.getIntArray(VIEWPORT);
+            if (a == null || a.length != 7) throw new IllegalArgumentException("Malformed SR viewport");
+            return new Viewport(a[0], a[1], a[2], a[3], a[4], a[5], a[6]);
+        }
+
+        // Original 16:9 clip coordinates -> visible window. Android Y increases downwards.
+        public float scaleX() { return (float) zoom / cropWidth; }
+        public float scaleY() { return (float) zoom / cropHeight; }
+        public float shiftX() { return (float) panX / cropWidth; }
+        public float shiftY() { return -(float) panY / cropHeight; }
+
+        @Override public String toString() {
+            return width + "x" + height + " crop=" + cropWidth + "x" + cropHeight +
+                    "% zoom=" + zoom + "% pan=" + panX + "," + panY;
+        }
+    }
+
     public static int requirePair(PackageManager pm) throws PackageManager.NameNotFoundException {
         int app=pm.getApplicationInfo(APP,0).uid, sr=pm.getApplicationInfo(SR,0).uid;
         if(app==sr || sr/100000!=app/100000 || pm.checkSignatures(APP,SR)!=PackageManager.SIGNATURE_MATCH)

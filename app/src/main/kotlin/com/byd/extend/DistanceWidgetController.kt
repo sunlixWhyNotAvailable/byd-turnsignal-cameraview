@@ -136,7 +136,10 @@ class DistanceWidgetController internal constructor(
                 reportedFailure = true
                 event.accept("distance_sr_hidden", arrayOf("reason", info))
             }
-            hosts.values.firstOrNull { it.output?.id == id }?.scene?.updateStage(stage, session?.attachment ?: 0L)
+            hosts.values.firstOrNull { it.output?.id == id }?.scene?.let { view ->
+                if (stage == SrWire.READY) view.useProjection(session?.projected == true)
+                view.updateStage(stage, session?.attachment ?: 0L)
+            }
         }
     }
 
@@ -150,10 +153,10 @@ class DistanceWidgetController internal constructor(
             host.ready = false
             return
         }
-        val widget = host.scene ?: SrWidgetSurface(context).also { widget ->
+        val widget = host.scene ?: SrWidgetSurface(context, floating = true).also { widget ->
             host.scene = widget
             widget.target = { id, surface, scene ->
-                host.output = surface?.let { SrSession.Target(id, it, scene) }
+                host.output = surface?.let { SrSession.Target(id, it, scene, widget.viewport) }
                 if (surface == null) host.ready = false
                 handler.post { if (!stopped) render() }
             }
@@ -368,7 +371,13 @@ class DistanceWidgetController internal constructor(
                 flushHostTiming(host, "generation_changed"); host.generation = frame.generation
             }
             if (settings.usesSr) {
-                val target = host.output
+                // prepareScene changes layout before TextureView delivers the new buffer size.
+                // Do not reattach the previous crop when returning from the editor in that gap.
+                val bounds = host.view.layoutParams
+                val target = host.output?.takeIf {
+                    it.viewport?.width == bounds.width && it.viewport.height == bounds.height &&
+                        it.settings == settings.sr
+                }
                 if (target != null) renderer().show(target, frame, settings)
                 if (!host.ready || target == null) {
                     if (host.visible) { host.overlay.setStrictVisible(false, 0f); host.visible = false }

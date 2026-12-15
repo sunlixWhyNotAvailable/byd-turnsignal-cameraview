@@ -23,8 +23,9 @@ internal class SrFrameProgress {
     }
 }
 
-/** Both preview and overlay consume the same full buffer. Crop and zoom only affect this View. */
-internal class SrWidgetSurface @JvmOverloads constructor(context: Context, private val editing: Boolean = false) :
+/** Only the floating window requests a native crop. Both in-app previews keep their live transforms. */
+internal class SrWidgetSurface @JvmOverloads constructor(context: Context, private val editing: Boolean = false,
+    private val floating: Boolean = false) :
     FrameLayout(context), TextureView.SurfaceTextureListener {
     private val texture = TextureView(context)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -35,6 +36,26 @@ internal class SrWidgetSurface @JvmOverloads constructor(context: Context, priva
     private var radius = 0f
     private var scene = SrSceneSettings()
     private var output: Surface? = null
+    private var bufferWidth = 0
+    private var bufferHeight = 0
+    private var projected = false
+    private val black = Paint().apply { color = Color.BLACK }
+    private val outside = Path()
+    val viewport: SrWire.Viewport?
+        get() = if (floating && output != null) scene.viewportRequest(bufferWidth, bufferHeight) else null
+
+    fun useProjection(enabled: Boolean) {
+        if (projected == enabled || !floating) return
+        projected = enabled
+        texture.surfaceTexture?.let { setBufferSize(it) }
+        transform()
+        invalidate()
+    }
+
+    private fun setBufferSize(buffer: SurfaceTexture) {
+        if (projected) buffer.setDefaultBufferSize(bufferWidth, bufferHeight)
+        else buffer.setDefaultBufferSize(SrWire.WIDTH, SrWire.HEIGHT)
+    }
     private var stage = SrWire.HIDDEN
     private val frames = SrFrameProgress()
     private var attachment = 0L
@@ -63,7 +84,8 @@ internal class SrWidgetSurface @JvmOverloads constructor(context: Context, priva
 
     fun configure(settings: DistanceWidgetSettings, corner: Float, displayScale: Float) {
         val newScene = settings.sr
-        val reload = scene.model != newScene.model || scene.paint != newScene.paint
+        val reload = scene.model != newScene.model || scene.paint != newScene.paint ||
+            (floating && scene.projectionDiffers(newScene))
         val changed = newScene != scene
         scene = newScene
         val density = resources.displayMetrics.density * displayScale
@@ -78,6 +100,9 @@ internal class SrWidgetSurface @JvmOverloads constructor(context: Context, priva
         transform()
         invalidate()
         if (output != null && changed) {
+            // A size change publishes the new target in onSurfaceTextureSizeChanged.
+            if (floating && layoutParams != null &&
+                (layoutParams.width != bufferWidth || layoutParams.height != bufferHeight)) return
             if (reload) request() else target(ticket, output, scene)
         }
     }
@@ -85,6 +110,17 @@ internal class SrWidgetSurface @JvmOverloads constructor(context: Context, priva
     private fun transform() {
         if (width == 0 || height == 0) return
         val image = scene.viewport(width.toFloat(), height.toFloat(), editing)
+        outside.reset()
+        if (projected) {
+            // Pixel-for-pixel projection. Mask areas beyond the original image after zoom-out/pan.
+            texture.setTransform(null)
+            if (image.x > 0f || image.y > 0f || image.x + image.width < width || image.y + image.height < height) {
+                outside.fillType = Path.FillType.EVEN_ODD
+                outside.addRect(0f, 0f, width.toFloat(), height.toFloat(), Path.Direction.CW)
+                outside.addRect(image.x, image.y, image.x + image.width, image.y + image.height, Path.Direction.CW)
+            }
+            return
+        }
         if (editing) {
             val crop = scene.crop(width.toFloat(), height.toFloat())
             guide.set(crop.x, crop.y, crop.x + crop.width, crop.y + crop.height)
@@ -111,6 +147,7 @@ internal class SrWidgetSurface @JvmOverloads constructor(context: Context, priva
             canvas.drawRoundRect(guide, corner, corner, paint)
             return
         }
+        if (!outside.isEmpty) canvas.drawPath(outside, black)
         if (paint.strokeWidth <= 0f) return
         val half = min(paint.strokeWidth, min(width, height).toFloat()) * .5f
         val r = (radius - half).coerceAtLeast(0f)
@@ -118,14 +155,20 @@ internal class SrWidgetSurface @JvmOverloads constructor(context: Context, priva
     }
 
     override fun onSurfaceTextureAvailable(buffer: SurfaceTexture, width: Int, height: Int) {
-        buffer.setDefaultBufferSize(SrWire.WIDTH, SrWire.HEIGHT)
+        bufferWidth = width
+        bufferHeight = height
+        setBufferSize(buffer)
         output = Surface(buffer)
         transform()
         request()
     }
     override fun onSurfaceTextureSizeChanged(buffer: SurfaceTexture, w: Int, h: Int) {
-        buffer.setDefaultBufferSize(SrWire.WIDTH, SrWire.HEIGHT)
+        val resized = bufferWidth != w || bufferHeight != h
+        bufferWidth = w
+        bufferHeight = h
+        setBufferSize(buffer)
         transform()
+        if (floating && resized) request()
     }
     override fun onSurfaceTextureDestroyed(buffer: SurfaceTexture): Boolean {
         removeCallbacks(checkFrames)

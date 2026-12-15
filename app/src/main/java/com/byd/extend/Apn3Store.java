@@ -9,7 +9,7 @@ import java.nio.file.*;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
-/** Registry v1. The lock is never renamed. All cooperating helpers take it before reading or writing. */
+/** Registry v1. The stable lock covers every mutation, including the fresh read before a write. */
 final class Apn3Store {
     // Android uses process-wide POSIX locks. No sibling thread may even close a second
     // descriptor for this inode while our transaction owns the interprocess lock.
@@ -44,46 +44,53 @@ final class Apn3Store {
         trust.check(path, directory);
     }
 
-    private static FileLock take(FileChannel channel) throws Exception {
+    private static FileLock take(FileChannel channel, boolean wait) throws Exception {
         long start = System.nanoTime();
         do {
             try {
                 FileLock held = channel.tryLock();
                 if (held != null) return held;
             } catch (OverlappingFileLockException busy) { /* same VM, independent sessions */ }
+            if (!wait) throw new RegistryBusy("APN3 registry lock busy");
             Thread.sleep(10);
         } while (System.nanoTime() - start < TimeUnit.SECONDS.toNanos(3));
-        throw new IOException("Timed out waiting for APN3 registry lock");
+        throw new RegistryBusy("Timed out waiting for APN3 registry lock");
     }
 
-    <T> T locked(Work<T> work) throws Exception {
+    static final class RegistryBusy extends IOException {
+        RegistryBusy(String message) { super(message); }
+    }
+
+    <T> T locked(Work<T> work) throws Exception { return locked(work, true); }
+
+    <T> T locked(Work<T> work, boolean wait) throws Exception {
         long started = System.nanoTime();
         Apn3Timing timing = Apn3Timing.current();
         try {
-            if (local.isHeldByCurrentThread() || !local.tryLock(3, TimeUnit.SECONDS))
-                throw new IOException("APN3 local lock busy");
+            if (local.isHeldByCurrentThread() || !local.tryLock(wait ? 3 : 0, TimeUnit.SECONDS))
+                throw new RegistryBusy("APN3 local lock busy");
         } finally {
             if (timing != null) timing.lockWait += System.nanoTime() - started;
         }
-        try { return transaction(work, timing); }
+        try { return transaction(work, timing, wait); }
         finally { local.unlock(); }
     }
 
-    private static FileLock timedLock(FileChannel file, Apn3Timing timing) throws Exception {
+    private static FileLock timedLock(FileChannel file, Apn3Timing timing, boolean wait) throws Exception {
         long started = System.nanoTime();
-        try { return take(file); }
+        try { return take(file, wait); }
         finally {
             if (timing != null) timing.lockWait += System.nanoTime() - started;
         }
     }
 
-    private <T> T transaction(Work<T> work, Apn3Timing timing) throws Exception {
+    private <T> T transaction(Work<T> work, Apn3Timing timing, boolean wait) throws Exception {
         check(dir, true);
         if (!Files.notExists(lock, LinkOption.NOFOLLOW_LINKS)) check(lock, false);
         try (FileChannel file = FileChannel.open(lock, StandardOpenOption.CREATE,
                 StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
             check(lock, false);
-            try (FileLock ignored = timedLock(file, timing)) {
+            try (FileLock ignored = timedLock(file, timing, wait)) {
                 long acquired = System.nanoTime();
                 try {
                     JSONObject state = read();
@@ -97,9 +104,14 @@ final class Apn3Store {
         }
     }
 
-    boolean changed() throws Exception {
+    // v1 writers replace the whole file atomically. A snapshot never grants write access.
+    JSONObject snapshot() throws Exception {
         check(dir, true);
-        return !read().optString("revision").equals(lastRevision);
+        return read();
+    }
+
+    boolean changed() throws Exception {
+        return !snapshot().optString("revision").equals(lastRevision);
     }
 
     private JSONObject read() throws Exception {
