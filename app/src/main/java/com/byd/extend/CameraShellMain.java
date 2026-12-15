@@ -166,6 +166,7 @@ public final class CameraShellMain {
         private boolean processTerminationRequested;
         private boolean reversePrepareInProgress;
         private int preparingReverseRequestId;
+        private final LatestValueDispatcher<Runnable> steering;
         private boolean preparingReverseClusterExpected;
         private int deferredReverseSurfaceReadyRequestId;
 
@@ -206,6 +207,9 @@ public final class CameraShellMain {
                     ? new LegacyBlindWindowPeer(context, appUid, handler, this::forwardEvent, this::emit)
                     : null;
             reverseOverlays = new ShellReverseCameraOverlay[windowOwnerPid == 0 ? 2 : 0];
+            steering = new LatestValueDispatcher<>(action -> {
+                if (!handler.post(action)) throw new IllegalStateException("camera main looper stopped");
+            }, (action, ticket) -> { action.run(); });
             if (windowOwnerPid != 0) {
                 displayManager = null;
                 return;
@@ -618,13 +622,19 @@ public final class CameraShellMain {
                     if (requestId <= 0) throw new IllegalArgumentException("invalid reverse request id");
                     ReverseSteeringSample sample = new ReverseSteeringSample(
                             data.readFloat(), data.readFloat(), data.readFloat(), data.readLong());
-                    runOnMain(() -> {
-                        for (ShellReverseCameraOverlay output : reverseOverlays) {
-                            output.updateSteering(requestId, sample);
+                    IBinder owner = callback;
+                    steering.offer(() -> {
+                        if (owner == null || owner != callback) return;
+                        try {
+                            // The overlay rechecks its request fence and sample age on the UI thread.
+                            for (ShellReverseCameraOverlay output : reverseOverlays)
+                                output.updateSteering(requestId, sample);
+                        } catch (RuntimeException error) {
+                            emit("reverse_steering_unavailable", "stage", "apply", "request_id", requestId,
+                                    "error", summary(error), "stack", Log.getStackTraceString(error));
                         }
-                        return null;
                     });
-                    reply.writeNoException();
+                    if (reply != null) reply.writeNoException();
                     return true;
                 }
                 if (code == CameraShellProtocol.TX_REVERSE_CLOSE) {
@@ -999,6 +1009,7 @@ public final class CameraShellMain {
 
         private synchronized void registerCallback(IBinder value) throws RemoteException {
             if (value == null) throw new IllegalArgumentException("callback is null");
+            steering.clear();
             callback = value;
             value.linkToDeath(() -> handler.post(() -> callbackDied(value)), 0);
             if (windowOwnerPid == 0) emit("camera_shell_callback_registered", "shell_uid", Process.myUid());
@@ -1006,6 +1017,7 @@ public final class CameraShellMain {
 
         private synchronized void callbackDied(IBinder value) {
             if (callback != value) return;
+            steering.clear();
             callback = null;
             try {
                 closeAll("controller_died");

@@ -47,6 +47,9 @@ final class ReverseCameraController {
     };
     private CameraHelperMain.HelperBinder helper;
     private ReverseSteeringSample steeringSample = ReverseSteeringSample.UNKNOWN;
+    private boolean steeringAttached;
+    private long prepareStartedMs;
+    private long attachedMs;
     private boolean gearValid;
     private boolean reverse;
     private boolean panoVisible;
@@ -247,7 +250,7 @@ final class ReverseCameraController {
             String kind = event.optString("kind");
             if ("reverse_steering_state".equals(kind)) {
                 steeringSample = ReverseSteeringSample.fromEvent(event);
-                if (!shutdown && !stopping && activeRequestId > 0 && helper != null)
+                if (!shutdown && !stopping && steeringAttached && activeRequestId > 0 && helper != null)
                     helper.updateReverseSteering(activeRequestId, steeringSample);
                 return;
             } else if ("reverse_gear_state".equals(kind)) {
@@ -479,6 +482,9 @@ final class ReverseCameraController {
         emit("reverse_camera_start", "request_id", requestId);
         prioritySink.accept(true);
         CameraShellProtocol.ReverseOverlaySpec spec = buildOverlaySpec(context, settings, requestId);
+        spec.initialMode = spec.initialModeFor(direction.modeAfterTargetsReady(pendingAutomaticMode));
+        direction.accept(spec.initialMode, true, false);
+        prepareStartedMs = SystemClock.elapsedRealtime();
         expectedClusterTarget = spec.layout.containsTarget(CameraDisplayTarget.CLUSTER);
         clusterUnavailableForRequest = false;
         surfaceFallbackRequested = false;
@@ -803,6 +809,11 @@ final class ReverseCameraController {
                         value.surfaces, value.sourceIndexes, activeRequestId,
                         initialTargetActivity(value));
             }
+            steeringAttached = true;
+            attachedMs = SystemClock.elapsedRealtime();
+            if (DiagnosticLogPolicy.extended()) emit("reverse_phase_detail", "stage", "surfaces_attached",
+                    "request_id", activeRequestId, "prepare_to_surfaces_ms", attachStarted - prepareStartedMs,
+                    "attach_ms", attachedMs - attachStarted, "mode", modeName(direction.effectiveMode()));
             activeHelper.updateReverseSteering(activeRequestId, steeringSample);
             applyPendingAutomaticMode(activeHelper);
             attachCallCompleted = true;
@@ -830,15 +841,18 @@ final class ReverseCameraController {
             if (surface == null) continue;
             int sourceIndex = surfaces.sourceIndexes[i];
             int displayTarget = surfaces.displayTargets[i];
-            // The optional central Front target starts paused while the selector
-            // is in its default Rear mode.  It is resumed by the view only when
-            // Front is selected, and then waits for its fresh-frame gate.
-            boolean active = sourceIndex < 4
-                    && ReverseCameraLayout.isVisible(visibilityMask, sourceIndex)
-                    && CameraDisplayTarget.isValid(displayTarget);
-            activity[i] = active;
+            activity[i] = initiallyActive(sourceIndex, displayTarget, visibilityMask,
+                    direction.effectiveMode());
         }
         return activity;
+    }
+
+    static boolean initiallyActive(int source, int display, int mask, int mode) {
+        // Keep the rear pane live through the first-frame barrier as in applyModel().
+        return CameraDisplayTarget.isValid(display) && (source == 4
+                ? mode == ReverseGearSessionPolicy.MODE_FRONT
+                    && ReverseCameraLayout.isVisible(mask, ReverseCameraLayout.REAR_CAMERA_INDEX)
+                : source >= 0 && source < 4 && ReverseCameraLayout.isVisible(mask, source));
     }
 
     private void updateSurfaceTargetActivity(
@@ -945,6 +959,12 @@ final class ReverseCameraController {
     }
 
     private void framesReady(int requestId, int displayTarget) {
+        if (DiagnosticLogPolicy.extended() && requestId == activeRequestId && steeringAttached && !stopping) {
+            long now = SystemClock.elapsedRealtime();
+            emit("reverse_phase_detail", "stage", "first_frames", "request_id", requestId,
+                    "display_target", displayTarget, "attach_to_frames_ms", now - attachedMs,
+                    "prepare_to_frames_ms", now - prepareStartedMs);
+        }
         int[] targetGenerations = generationsForTarget(displayTarget);
         if (requestId != activeRequestId
                 || !hasPreparedDisplayTarget(displayTarget, preparedDisplayTargets)
@@ -2007,6 +2027,7 @@ final class ReverseCameraController {
     }
 
     private void clearOutputState() {
+        steeringAttached = false;
         shownGenerations.clear();
         generations = new int[0];
         clusterGenerations = new int[0];

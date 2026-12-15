@@ -1927,7 +1927,7 @@ final class TurnSignalController {
         }
     }
 
-    /** Latest angle wins while a camera operation occupies the existing worker. */
+    /** Keep steering off the Surface acquisition worker. Both queues retain only the latest sample. */
     void updateReverseSteering(int requestId, ReverseSteeringSample sample) {
         if (requestId <= 0 || sample == null) return;
         final IBinder value;
@@ -1943,7 +1943,6 @@ final class TurnSignalController {
                 if (stopped || closingReverseRequestId == requestId || cameraHelper != value || cameraHelperEpoch != epoch) return;
             }
             Parcel data = Parcel.obtain();
-            Parcel reply = Parcel.obtain();
             try {
                 data.writeInterfaceToken(CameraShellProtocol.DESCRIPTOR);
                 data.writeInt(requestId);
@@ -1951,24 +1950,23 @@ final class TurnSignalController {
                 data.writeFloat(sample.minimumDegrees);
                 data.writeFloat(sample.maximumDegrees);
                 data.writeLong(sample.observedMs);
-                requireTransact(value, CameraShellProtocol.TX_REVERSE_STEERING, data, reply);
+                if (!value.transact(CameraShellProtocol.TX_REVERSE_STEERING, data, null, IBinder.FLAG_ONEWAY))
+                    throw new IllegalStateException("camera shell rejected reverse steering");
             } catch (Throwable error) {
                 // Steering loss restores the saved crop; it must not close a working camera.
                 emit("reverse_steering_unavailable", "stage", "camera_shell",
-                        "error", summary(error));
+                        "error", com.byd.extend.remote.CameraViewingDiagnostics.describe(error));
             } finally {
                 data.recycle();
-                reply.recycle();
             }
         };
         if (pendingReverseSteering.getAndSet(latest) != null) return;
-        try {
-            worker.execute(() -> {
-                Runnable pending = pendingReverseSteering.getAndSet(null);
-                if (pending != null) pending.run();
-            });
-        } catch (RejectedExecutionException ignored) {
+        if (!handler.post(() -> {
+            Runnable pending = pendingReverseSteering.getAndSet(null);
+            if (pending != null) pending.run();
+        })) {
             pendingReverseSteering.set(null);
+            emit("reverse_steering_unavailable", "stage", "enqueue", "error", "controller looper stopped");
         }
     }
 

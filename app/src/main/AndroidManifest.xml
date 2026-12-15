@@ -36,6 +36,7 @@
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
         <package android:name="com.byd.avc" />
+        <package android:name="com.byd.sr" />
         <package android:name="com.byd.sentrymode" />
         <package android:name="com.byd.appstartmanagement" />
         <package android:name="com.byd.turnsignalguard.capture" />

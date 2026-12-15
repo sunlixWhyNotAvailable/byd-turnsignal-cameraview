@@ -65,7 +65,11 @@ class DistanceWidgetController internal constructor(
     private var editorEpoch = 0L
     private var editorCause = ""
     private var reportedFailure = false
-    private fun renderer() = session ?: SrSession(identity, handler, ::sceneState, ::failure).also { session = it }
+    private fun renderer() = session ?: SrSession(identity, handler, ::sceneState, ::failure) {
+        if (!stopped) render()
+    }.also { session = it }
+
+    fun refreshSrPackage() = dispatch { session?.refreshPackage() }
 
     fun scenePreview(bundle: Bundle, surface: Surface?) {
         val id = bundle.getLong("target")

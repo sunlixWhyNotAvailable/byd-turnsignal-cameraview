@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit
 internal class SrTransport(
     private val shell: Context,
     private val notify: (Long, Int, String) -> Unit,
+    private val disconnected: (SrTransport, Long) -> Unit,
 ) : Closeable {
     private var lease: Provider? = null
     private var scene: IBinder? = null
@@ -24,6 +25,7 @@ internal class SrTransport(
     @Volatile private var current = 0L
     @Volatile private var retiring = false
     private val ended = CountDownLatch(1)
+    val alive: Boolean get() = !retiring && ended.count != 0L && scene?.isBinderAlive == true
     private val callback = object : Binder() {
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
             if (code != SrWire.STATUS || getCallingUid() != uid) throw SecurityException("Invalid SR status sender")
@@ -141,7 +143,7 @@ internal class SrTransport(
         scene = renderer
         renderer.linkToDeath({
             ended.countDown()
-            if (!retiring) notify(current, SrWire.ERROR, "DeadObjectException SR renderer binder died")
+            if (!retiring) disconnected(this, current)
         }, 0)
     }
 

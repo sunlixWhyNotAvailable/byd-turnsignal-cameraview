@@ -181,6 +181,7 @@ public final class AvasRecoveryShellMain {
                                 Integer.toString(AvasRecoveryPolicy.userIdForUid(binder.appUid)),
                                 "--include-stopped-packages",
                                 "-a", GuardRecovery.ACTION_SHELL_RECOVERY,
+                                "--ez", GuardRecovery.EXTRA_AVAS_PERIODIC, "true",
                                 "-n", COMPONENT).redirectErrorStream(true)
                                 .redirectOutput(new File("/dev/null")).start();
                         try {

@@ -14,7 +14,7 @@ final class CameraShellProtocol {
             "com.byd.extend.ICameraShellCallback";
     static final String LOCK_PATH = "/data/local/tmp/bydextend_camera.lock";
     static final String LOG_PATH = "/data/local/tmp/bydextend_camera.log";
-    static final int VERSION = 55;
+    static final int VERSION = 56;
 
     static final int TX_PING = IBinder.FIRST_CALL_TRANSACTION;
     static final int TX_REGISTER_CALLBACK = IBinder.FIRST_CALL_TRANSACTION + 1;
@@ -415,6 +415,7 @@ final class CameraShellProtocol {
         final boolean frontDirectionGuidelines;
         final boolean rearSteeringShift;
         final boolean frontSteeringShift;
+        int initialMode = ReverseGearSessionPolicy.MODE_REAR;
         String frontSelectorLabel = "Front";
         String rearSelectorLabel = "Rear";
 
@@ -661,6 +662,7 @@ final class CameraShellProtocol {
             }
             parcel.writeString(frontSelectorLabel);
             parcel.writeString(rearSelectorLabel);
+            parcel.writeInt(initialMode);
         }
 
         static ReverseOverlaySpec readFromParcel(Parcel parcel) {
@@ -847,6 +849,9 @@ final class CameraShellProtocol {
                 result.setBorder(index, parcel.readInt(), parcel.readInt());
             }
             result.setSelectorLabels(parcel.readString(), parcel.readString());
+            result.initialMode = parcel.readInt();
+            if (result.initialMode != result.initialModeFor(result.initialMode))
+                throw new IllegalArgumentException("invalid initial reverse mode");
             return result;
         }
 
@@ -928,6 +933,13 @@ final class CameraShellProtocol {
             }
             validateFrontLayout(frontLayout);
             validateFrontLayout(frontRawFallbackLayout);
+        }
+
+        int initialModeFor(int requested) {
+            return requested == ReverseGearSessionPolicy.MODE_FRONT
+                    && (widgetVisible || switchByGear)
+                    && (centralFrontIntegrated || frontLeftIntegrated || frontRightIntegrated)
+                    ? ReverseGearSessionPolicy.MODE_FRONT : ReverseGearSessionPolicy.MODE_REAR;
         }
 
         boolean requiresCentralFrontSource() {

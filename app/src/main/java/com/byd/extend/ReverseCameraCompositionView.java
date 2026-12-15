@@ -470,7 +470,11 @@ final class ReverseCameraCompositionView extends FrameLayout {
                     spec.centralFrontIntegrated, centralFrontEnabled, spec.widgetVisible);
             setCentralFrontSourceEnabled(centralFrontEnabled);
             applyVisibility(spec.visibilityMask);
-            setSideMode(ReverseSideSelectorView.MODE_REAR);
+            // No published frame for this request yet. Configure both new and retained views
+            // before sizing direct buffers, without staging a transition from the old session.
+            if (handover != null) handover.abandon(false);
+            sideMode = spec.initialMode;
+            sideSelector.setMode(sideMode);
         } finally {
             applyingOverlayConfiguration = false;
         }
@@ -608,12 +612,9 @@ final class ReverseCameraCompositionView extends FrameLayout {
     }
 
     void setWidgetAvailable(boolean available) {
+        // Controls may live on the other display or be hidden for automatic gear selection.
+        // The direction belongs to the whole Reverse session.
         widgetAvailable = available;
-        if (!available) {
-            sideMode = ReverseSideSelectorView.MODE_REAR;
-            sideSelector.setMode(sideMode);
-            applyActiveDewarpConfigs();
-        }
         applyModel();
     }
 

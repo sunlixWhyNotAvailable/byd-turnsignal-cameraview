@@ -36,8 +36,18 @@ final class CameraRuntimeClient {
     private boolean packageRegistered;
     private final BroadcastReceiver packageReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context ignored, Intent intent) {
-            if (intent == null || intent.getData() == null
-                    || !"com.byd.avc".equals(intent.getData().getSchemeSpecificPart())) return;
+            if (intent == null || intent.getData() == null) return;
+            String name = intent.getData().getSchemeSpecificPart();
+            if (com.byd.extend.sr.SrWire.SR.equals(name)) {
+                // ACTION_PACKAGE_ADDED with REPLACING is followed by PACKAGE_REPLACED.
+                if (Intent.ACTION_PACKAGE_ADDED.equals(intent.getAction())
+                        && intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return;
+                synchronized (CameraRuntimeClient.this) {
+                    if (!detached && camera != null) command(CameraRuntimeHost.SR_PACKAGE, false, "", null);
+                }
+                return;
+            }
+            if (!"com.byd.avc".equals(name)) return;
             synchronized (CameraRuntimeClient.this) {
                 OemCameraApi.invalidateFailure();
                 reconcilePackage = true;
@@ -300,6 +310,7 @@ final class CameraRuntimeClient {
                     sendSceneTarget();
                 }
                 if (recordingWidgetEditing && visible) command(CameraRuntimeHost.RECORDING_WIDGET_EDITOR, true, "", null);
+                command(CameraRuntimeHost.SR_PACKAGE, false, "", null);
                 handler.post(this::platformAttached);
                 MotionDetectorClient.notifyCameraHostReady(context);
                 // A new host needs the viewing capability registered again, without a polling loop.

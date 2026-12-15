@@ -133,7 +133,7 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
         rearSteeringShift = spec.rearSteeringShift;
         frontSteeringShift = spec.frontSteeringShift;
         if (spec.rearDirectionGuidelines || spec.frontDirectionGuidelines)
-            emit("reverse_guidelines_unavailable", "reason", "oem_projection_not_compatible",
+            emit("reverse_guidelines_unavailable", "reason", "guidelines_not_implemented_for_overlay",
                     "request_id", requestId);
         imageAlpha = CameraOverlayHost.alphaForTransparency(spec.transparencyPercent);
         completedFrameRequestId = 0;
@@ -146,8 +146,6 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
         else {
             long[] reuseTiming = phaseStart();
             root.setCallback(this);
-            // A new automatic session starts from the safe Rear baseline.  The controller may
-            // immediately select Front for D/N/P when gear switching is enabled.
             root.applyOverlayConfiguration(spec, centralFrontSourceEnabled);
             phase("apply_configuration", requestId, reuseTiming);
             configureControls(display, size,
@@ -159,6 +157,7 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
         }
         long[] readyTiming = phaseStart();
         active = true;
+        steeringSample = ReverseSteeringSample.UNKNOWN;
         applySteering();
         phase("apply_steering", requestId, readyTiming);
         root.setDewarpStatsContext(requestId, surfaceGenerations);

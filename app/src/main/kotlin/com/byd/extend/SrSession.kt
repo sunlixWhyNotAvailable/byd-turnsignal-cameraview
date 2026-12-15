@@ -13,6 +13,7 @@ internal class SrSession(
     private val handler: Handler,
     private val state: (Long, Int, String) -> Unit,
     private val report: (String, Exception) -> Unit,
+    private val reconcile: () -> Unit = {},
 ) {
     data class Target(val id: Long, val surface: Surface, val settings: SrSceneSettings)
     private data class Sample(val epoch: Long, val frame: DistanceFrame, val settings: DistanceWidgetSettings)
@@ -22,6 +23,8 @@ internal class SrSession(
     private var transport: SrTransport? = null
     private var model: Pair<SrCar, SrPaint>? = null
     private var parked = false
+    private var installation: String? = null // SR worker only
+    private val recovery = SrRecovery()
     private var target: Target? = null
     private var stage = SrWire.HIDDEN
     private var detail = ""
@@ -46,12 +49,16 @@ internal class SrSession(
     }
 
     fun show(next: Target, frame: DistanceFrame, settings: DistanceWidgetSettings) {
-        if (target?.id != next.id) start(next)
+        if (target?.id != next.id) {
+            recovery.demand(next.id)
+            start(next)
+        }
         if (stage != SrWire.ERROR) queue.offer(Sample(epoch, frame, settings.copy(sr = next.settings)))
     }
 
     private fun start(next: Target) {
         target = next
+        suspended = false
         val ticket = ++sequence
         epoch = ticket
         stage = SrWire.LOADING
@@ -73,11 +80,90 @@ internal class SrSession(
             if (epoch != ticket) return@control
             try {
                 if (model != appearance) retire()
-                model = appearance
-                val link = transport ?: SrTransport(shell, ::receive).also { transport = it }
-                if (epoch == ticket) link.attach(ticket, next.settings, next.surface) { ticket == epoch }
+                if (transport == null) installation = installedPackage()
+                val previous = transport
+                if (previous != null && !previous.alive) {
+                    reportRetired(ticket, DeadObjectException("SR renderer unavailable before reattachment"))
+                    retire()
+                }
+                try {
+                    attach(ticket, next)
+                } catch (death: DeadObjectException) {
+                    // A parked process can disappear between isBinderAlive and transact.
+                    if (!parked || transport !== previous || previous == null || previous.alive) throw death
+                    reportRetired(ticket, death)
+                    retire()
+                    attach(ticket, next)
+                }
                 parked = false
             } catch (e: Exception) { failure(ticket, "acquire or attach", e) }
+        }
+    }
+
+    @androidx.annotation.RequiresApi(32)
+    private fun attach(ticket: Long, next: Target) {
+        if (epoch != ticket) return
+        val link = transport ?: SrTransport(shell, ::receive, ::disconnected).also {
+            transport = it
+            model = next.settings.model to next.settings.paint
+            handler.post {
+                if (epoch == ticket && stage == SrWire.LOADING && budgetMs != SrWire.START_MS) {
+                    readyModel = null
+                    budgetMs = SrWire.START_MS
+                    handler.removeCallbacks(timeout)
+                    val elapsed = SystemClock.elapsedRealtime() - startedAt
+                    handler.postDelayed(timeout, (budgetMs - elapsed).coerceAtLeast(0))
+                }
+            }
+        }
+        link.attach(ticket, next.settings, next.surface) { ticket == epoch }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun installedPackage(): String {
+        val info = shell.packageManager.getPackageInfo(SrWire.SR, 0)
+        return "${info.lastUpdateTime}/${info.applicationInfo?.sourceDir}"
+    }
+
+    // Called on package installation and app reattachment, never on the frame path.
+    fun refreshPackage() {
+        val ticket = epoch
+        if (target == null || Build.VERSION.SDK_INT < 32) return
+        worker.post {
+            if (ticket != epoch) return@post
+            try {
+                val installed = installedPackage()
+                if (installed != installation) handler.post {
+                    if (ticket == epoch && target != null) {
+                        recovery.replaced()
+                        restart()
+                    }
+                }
+            } catch (e: Exception) { handler.post { report("sr_package_check", e) } }
+        }
+    }
+
+    private fun restart() {
+        // Invalidate callbacks before scheduling teardown. The controller rechecks live demand,
+        // power, stale data and the current Surface before it can issue a fresh attachment.
+        hide(true)
+        reconcile()
+    }
+
+    private fun reportRetired(ticket: Long, error: Exception) {
+        handler.post {
+            if (target == null || ticket == epoch) readyModel = null
+            report("sr_renderer_retired epoch=$ticket", error)
+        }
+    }
+
+    // Serialize link death with attach/release. An old callback must never retire a replacement.
+    private fun disconnected(dead: SrTransport, ticket: Long) {
+        worker.post {
+            if (transport !== dead) return@post
+            val cause = DeadObjectException("SR renderer binder died epoch=$ticket")
+            retire()
+            failure(ticket, "renderer death", cause)
         }
     }
 
@@ -114,17 +200,26 @@ internal class SrSession(
 
     private fun failure(ticket: Long, operation: String, e: Exception) {
         handler.post {
-            if (ticket == epoch && target != null) fail(e)
-            else report("sr_retired_$operation", e)
+            if (ticket == epoch && target != null) {
+                if (e is DeadObjectException && stage != SrWire.ERROR && recovery.lost()) {
+                    report("sr_active_$operation epoch=$ticket", e)
+                    restart()
+                } else fail(e)
+            }
+            else {
+                if (target == null && e is DeadObjectException) readyModel = null
+                report("sr_retired_$operation", e)
+            }
         }
     }
 
     fun presented(id: Long, token: Long, count: Long, stamp: Long): Boolean {
         val active = target ?: return false
-        if (active.id != id || token != epoch || stamp <= 0 || count <= 0) return false
+        if (active.id != id || token != epoch || stamp <= 0 || count <= 0 || stage == SrWire.ERROR) return false
         if (count == 1L) firstBuffer = stamp
         if (count < 2 || stage != SrWire.READY) return false
         handler.removeCallbacks(timeout)
+        recovery.presented()
         readyModel = active.settings.model to active.settings.paint
         return true
     }
@@ -155,6 +250,7 @@ internal class SrSession(
         val old = transport
         transport = null
         model = null
+        parked = false
         if (Build.VERSION.SDK_INT >= 32) try { old?.close() }
         catch (e: Exception) { handler.post { report("sr_cleanup", e) } }
     }

@@ -790,7 +790,8 @@ final class BlindSpotOverlayController {
                             event.optString("camera_owner"))
                     && (event.optBoolean("panoramic_source") || event.optString("camera_tag").equals(panoramaTag))) {
                 int requestId = event.optInt("request_id", -1);
-                handler.post(() -> cameraOpened(requestId));
+                int producer = event.optInt("producer_epoch", -1);
+                handler.post(() -> cameraOpened(requestId, producer));
             } else if ("camera_error".equals(kind)
                     && "helper".equals(event.optString("source"))
                     && CameraHelperMain.CAMERA_OWNER_OVERLAY.equals(
@@ -1280,12 +1281,14 @@ final class BlindSpotOverlayController {
                 "request_id", cameraOpenRequestId);
     }
 
-    private void cameraOpened(int cameraRequestId) {
+    private void cameraOpened(int cameraRequestId, int producer) {
         if (!matchesCameraOpenEvent(
                 cameraOpenPending, cameraOpenRequestId, cameraRequestId)) return;
+        if (producer >= 0 && (helper == null || !helper.ownsOverlay(cameraRequestId, producer))) return;
         reconcileDisplays("camera_opened", -1);
         if (!matchesCameraOpenEvent(
                 cameraOpenPending, cameraOpenRequestId, cameraRequestId)) return;
+        if (producer >= 0 && (helper == null || !helper.ownsOverlay(cameraRequestId, producer))) return;
         cameraOpenPending = false;
         cameraSessionOpen = true;
         cancelCameraRetry("camera_opened");

@@ -249,6 +249,7 @@ public final class CameraHelperService extends Service {
         public void run() {
             if (!helperRuntimeStarted) return;
             GuardRecovery.heartbeat(CameraHelperService.this);
+            liveHeartbeat = android.os.SystemClock.elapsedRealtime();
             CameraHelperMain.HelperBinder activeHelper = helper;
             if (activeHelper != null) activeHelper.configureAvas();
             if (motionRuntime != null) motionRuntime.refresh();
@@ -280,6 +281,15 @@ public final class CameraHelperService extends Service {
     private PowerManager.WakeLock avasWakeLock;
     private volatile CameraHelperMain.HelperBinder helper;
     private volatile boolean helperRuntimeStarted;
+    // A persisted timestamp can outlive the service (including Quickboot).
+    private volatile long liveHeartbeat;
+
+    static boolean healthyForPeriodicWake(boolean periodic) {
+        CameraHelperService current = activeInstance;
+        return current != null && GuardRecovery.liveForShellWake(
+                periodic, current.foreground, current.helperRuntimeStarted,
+                android.os.SystemClock.elapsedRealtime(), current.liveHeartbeat);
+    }
     private CameraRuntimeClient cameraRuntime;
     private MotionRuntime motionRuntime;
     private WeatherRuntime weatherRuntime;
@@ -1971,6 +1981,7 @@ public final class CameraHelperService extends Service {
         controllersInitialized = false;
         helper = null;
         helperRuntimeStarted = false;
+        liveHeartbeat = 0;
         weatherAccessibilityExecutor.shutdownNow();
         List<AccessibilityRecoveryCallback> cancelledCallbacks;
         synchronized (weatherAccessibilityCallbackLock) {
@@ -1996,6 +2007,7 @@ public final class CameraHelperService extends Service {
         cameraRuntime = helper.cameraRuntime();
         cameraRuntime.setUiState(activityVisible, cameraPreviewActive);
         helperRuntimeStarted = false;
+        liveHeartbeat = 0;
     }
 
     private void ensureHelperStarted() {
@@ -2003,6 +2015,7 @@ public final class CameraHelperService extends Service {
         ensureHelperCreated();
         if (helperRuntimeStarted) return;
         GuardRecovery.sessionStarted(this);
+        liveHeartbeat = 0;
         helperRuntimeStarted = true;
         CameraHelperMain.DiscoveryResult discoveryResult = helper.discoverCameraWithResult();
         if (motionRuntime == null)
@@ -2038,6 +2051,7 @@ public final class CameraHelperService extends Service {
         controllersInitialized = false;
         helper = null;
         helperRuntimeStarted = false;
+        liveHeartbeat = 0;
         setAvasWakeLock(false, terminateShells ? "runtime_shutdown" : "runtime_stop");
         if (avasRecoveryDaemon != null && (terminateShells || (!avasDaemonRequired(
                 getSharedPreferences("settings", MODE_PRIVATE)) && !logcatRecordingRequested(

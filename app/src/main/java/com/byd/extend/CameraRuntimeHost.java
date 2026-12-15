@@ -26,7 +26,7 @@ final class CameraRuntimeHost {
     static final int VIEW_ATTACH = 22, VIEW_DETACH = 23, VIEW_REGISTER_HELPER = 24,
             VIEW_UPDATE_OUTPUT = 25, VIEW_MARK_CHANNEL_UNAVAILABLE = 26,
             VIEW_UPDATE_CABIN_MIRROR = 27, UPDATE_DISPLAY_STATE = 29, NATIVE_DIRECTION_ACK = 30, DISTANCE_PREVIEW = 31, DISTANCE_TOGGLE = 32,
-            REFRESH_OEM_PACKAGE = 35, RECORDING_WIDGET_EDITOR = 36, SR_PREVIEW = 37;
+            REFRESH_OEM_PACKAGE = 35, RECORDING_WIDGET_EDITOR = 36, SR_PREVIEW = 37, SR_PACKAGE = 38;
     static final String CALLBACK = "com.byd.extend.ICameraRuntimeClient";
     static final int POWER_QUICKBOOT = 1, POWER_SCREEN_OFF = 2, POWER_SCREEN_ON = 3,
             POWER_USER_PRESENT = 4;
@@ -86,6 +86,7 @@ final class CameraRuntimeHost {
     private volatile int viewingHelperPid;
     private final String viewingHelperApkIdentity;
     private final String motionSourceEpoch = java.util.UUID.randomUUID().toString();
+    private final CameraWakeBoundary cameraWake = new CameraWakeBoundary();
     private final MotionWakeOwnership motionWake = new MotionWakeOwnership();
     private final MotionWakeRecovery motionWakeRecovery = new MotionWakeRecovery();
     private JSONObject motionPower, motionLock, motionDisplay;
@@ -206,6 +207,13 @@ final class CameraRuntimeHost {
                 distanceHandler.post(() -> {
                     if (lifetime.client() == owner) distance.visibility(operation == VISIBILITY && flag);
                 });
+            }
+            if (operation == SR_PACKAGE) {
+                distanceHandler.post(() -> {
+                    if (!lifetime.stopped() && lifetime.client() == owner) distance.refreshSrPackage();
+                });
+                reply.writeNoException();
+                return operation;
             }
             if (operation == SR_PREVIEW) {
                 Bundle preview = data.readBundle(getClass().getClassLoader());
@@ -1240,6 +1248,9 @@ final class CameraRuntimeHost {
             acceptCameraVehiclePowerState(parsed, line);
             return;
         }
+        // Read at ingress, before queued application of power state can create a new producer.
+        int screenEpoch = parsed != null && "shell_power_state".equals(parsed.optString("kind"))
+                ? captureWakeEpoch(parsed) : -1;
         post(() -> {
             if (lifetime.stopped()) return;
             JSONObject event = parsed;
@@ -1248,9 +1259,10 @@ final class CameraRuntimeHost {
                     motionPower = event;
                     sendMotion(event);
                     if (AvasEventPolicy.normalizedPower(event.optInt("value", -1)) == 1) {
-                        if (motionWake.takeRetainedForPowerOn(helper.motionProducerEpoch())) {
+                        int retained = helper.motionProducerEpoch();
+                        if (motionWake.takeRetainedForPowerOn(retained)) {
                             event("motion_retained_source_power_on", "session", motionSession);
-                            recoverCameraSourceAfterWake();
+                            recoverCameraSourceAfterWake(retained);
                         }
                     } else if (!motionPowerOff()) motionWake.clearPending();
                 } else {
@@ -1268,11 +1280,16 @@ final class CameraRuntimeHost {
                                     event.optString("action")), android.os.SystemClock.elapsedRealtime());
                     if (owned) event("motion_owned_wake_source_retained", "session", motionSession,
                             "producer_epoch", helper.motionProducerEpoch());
-                    else recoverCameraSourceAfterWake();
+                    else if (screenEpoch >= 0) recoverCameraSourceAfterWake(screenEpoch);
                 }
             }
             if (lifetime.started()) dispatch(line, event);
         });
+    }
+
+    private synchronized int captureWakeEpoch(JSONObject event) {
+        return cameraWake.screen(event.optLong("awake_session_id", -1),
+                event.optBoolean("interactive"), helper.lastProducerEpoch());
     }
 
     private synchronized void acceptCameraVehiclePowerState(JSONObject event, String line) {
@@ -1310,6 +1327,7 @@ final class CameraRuntimeHost {
             return;
         }
         boolean wasAllowed = vehiclePower.ordinaryAllowed();
+        int previousEpoch = helper.lastProducerEpoch();
         try {
             vehiclePower.update(new CameraSourceDemand.PowerGate.Snapshot(
                     known, off, failures, revision));
@@ -1317,6 +1335,7 @@ final class CameraRuntimeHost {
             event("camera_vehicle_power_state_rejected", "reason", invalid.getMessage());
             return;
         }
+        cameraWake.power(wasAllowed, vehiclePower.ordinaryAllowed(), previousEpoch);
         boolean distanceChanged = known != vehiclePowerKnown || off != vehiclePowerOff;
         vehiclePowerSourceEpoch = sourceEpoch;
         vehiclePowerRevision = revision;
@@ -1360,13 +1379,15 @@ final class CameraRuntimeHost {
         return motionPower != null && motionPower.optInt("value", -1) == 0;
     }
 
-    private void recoverCameraSourceAfterWake() {
+    private void recoverCameraSourceAfterWake(int expectedEpoch) {
+        if (expectedEpoch != helper.lastProducerEpoch()) return;
         int producer = helper.motionProducerEpoch();
+        if (producer > 0 && producer != expectedEpoch) return;
         String session = motionSession;
         IBinder worker = motionWorker;
         if (producer <= 0 || session == null || worker == null || !worker.isBinderAlive()) {
             motionWakeRecovery.clear();
-            helper.recoverCameraSourceAfterWake();
+            helper.recoverCameraSourceAfterWake(expectedEpoch);
             return;
         }
         long request = motionWakeRecovery.begin(session, producer);

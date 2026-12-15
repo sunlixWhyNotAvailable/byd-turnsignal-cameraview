@@ -105,7 +105,7 @@ final class CameraHelperMain {
         private Object eventCallback;
         private boolean persistentPanoProducer;
         private int producerCameraId = -1;
-        private int producerEpoch;
+        private volatile int producerEpoch;
         private int sourceHubGeneration;
         private volatile DirectCameraSourceHub rawSourceHub;
         private PanoramaOutputProbe outputProbe;
@@ -1554,6 +1554,13 @@ final class CameraHelperMain {
             }
         }
 
+        int lastProducerEpoch() { return producerEpoch; }
+
+        synchronized boolean ownsOverlay(int request, int epoch) {
+            return CameraWakeBoundary.matches(epoch, producerEpoch,
+                    persistentPanoProducer && overlayGroup.attached, request, overlayGroup.requestId);
+        }
+
         synchronized int motionProducerEpoch() {
             return persistentPanoProducer && persistentSession.motionDetectionAttached ? producerEpoch : -1;
         }
@@ -2111,13 +2118,10 @@ final class CameraHelperMain {
             }
         }
 
-        synchronized void recoverCameraSourceAfterWake() {
-            if (camera == null) panorama = null;
-            if (persistentPanoProducer) tearDownPersistentProducer(VEHICLE_WAKE_RECOVERY, null);
-        }
-
         synchronized void recoverCameraSourceAfterWake(int expectedEpoch) {
-            if (persistentPanoProducer && producerEpoch == expectedEpoch)
+            if (producerEpoch != expectedEpoch) return;
+            if (camera == null) panorama = null;
+            if (persistentPanoProducer)
                 tearDownPersistentProducer(VEHICLE_WAKE_RECOVERY, null);
         }
 

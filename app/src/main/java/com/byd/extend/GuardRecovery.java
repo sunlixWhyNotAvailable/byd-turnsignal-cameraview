@@ -15,6 +15,7 @@ final class GuardRecovery {
             "com.byd.extend.action.WATCHDOG";
     static final String ACTION_SHELL_RECOVERY =
             "com.byd.extend.action.SHELL_RECOVERY";
+    static final String EXTRA_AVAS_PERIODIC = "com.byd.extend.extra.AVAS_PERIODIC";
     static final String KEY_AUTO_START = "auto_start_enabled";
     static final String KEY_USER_SHUTDOWN = "user_shutdown_active";
     private static final String KEY_ACTIVE_BOOT = "active_boot_count";
@@ -36,6 +37,10 @@ final class GuardRecovery {
         long heartbeat = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
                 .getLong("service_heartbeat_ms", 0);
         return stale(SystemClock.elapsedRealtime(), heartbeat);
+    }
+
+    static boolean liveForShellWake(boolean periodic, boolean foreground, boolean started, long now, long pulse) {
+        return periodic && foreground && started && !stale(now, pulse);
     }
 
     static boolean stale(long now, long heartbeat) {
