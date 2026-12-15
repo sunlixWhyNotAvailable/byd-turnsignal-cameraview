@@ -95,6 +95,38 @@ class SrViewportTest {
         }
     }
 
+    @Test fun lightingRoundTripsSeparatelyFromAnUnchangedContourAndRespectsStoredDraft() {
+        val context = RuntimeEnvironment.getApplication()
+        val prefs = context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
+        val saved = DistanceWidgetSettings(holdAfterObstacle = true, holdSeconds = 4,
+            sr = SrSceneSettings(theme = SrTheme.Dusk, strokeDp = 24)).selectSr(true)
+        DistanceWidgetStore.save(context, saved)
+        DistanceWidgetStore.savePreset(prefs)
+        val contour = SrWire.Contour()
+        val geometry = FloatArray(0)
+        contour.accepted(11, 1, 30, 24, geometry, 1000)
+        for (choice in SrTheme.entries) {
+            val draft = saved.sr.copy(theme = choice)
+            assertEquals(SrWire.Contour.SKIP, contour.plan(11, 30, draft.strokeDp, geometry, 1100, 900, true))
+            val packet = SrWire.lighting(11, draft.theme.name)
+            val parcel = Parcel.obtain()
+            try {
+                parcel.writeBundle(packet)
+                parcel.setDataPosition(0)
+                val decoded = parcel.readBundle()!!
+                SrWire.check(decoded)
+                assertEquals(11L, decoded.getLong("epoch"))
+                assertEquals(choice.name, decoded.getString(SrWire.THEME_MODE))
+                assertFalse(decoded.containsKey("samples"))
+            } finally { parcel.recycle() }
+            assertEquals(saved, DistanceWidgetStore.read(prefs))
+        }
+        DistanceWidgetStore.applyPreset(context, true)
+        assertEquals(SrTheme.Automatic, DistanceWidgetStore.read(prefs).sr.theme)
+        DistanceWidgetStore.applyPreset(context, false)
+        assertEquals(saved, DistanceWidgetStore.read(prefs))
+    }
+
     @Test fun attachParcelMapsOriginalIviPixelsToActualFloatingBounds() {
         for ((dw, dh) in listOf(1920 to 1080, 2560 to 1600, 1341 to 727)) {
             for (sr in listOf(SrSceneSettings(),
@@ -106,7 +138,7 @@ class SrViewportTest {
                 val w = actual.width.roundToInt()
                 val h = actual.height.roundToInt()
                 val old = sr.viewport(w.toFloat(), h.toFloat(), false)
-                val attach = SrWire.identify(11)
+                val attach = SrWire.lighting(11, sr.theme.name)
                 sr.viewportRequest(w, h).put(attach)
                 val parcel = Parcel.obtain()
                 val v = try {
@@ -114,6 +146,7 @@ class SrViewportTest {
                     parcel.setDataPosition(0)
                     val decoded = parcel.readBundle()!!
                     SrWire.check(decoded)
+                    assertEquals(sr.theme.name, decoded.getString(SrWire.THEME_MODE))
                     SrWire.Viewport.read(decoded)!!
                 } finally { parcel.recycle() }
                 assertEquals(w, v.width)
@@ -160,7 +193,18 @@ class SrViewportTest {
                 val updated = view.ticket
                 assertEquals(floating, updated != first)
                 if (floating) assertEquals(52, view.viewport!!.panY)
-                view.configure(moved.copy(sr = moved.sr.copy(strokeDp = 8)), 0f, 1f)
+                val published = mutableListOf<SrSceneSettings>()
+                view.target = { _, surface, scene -> if (surface != null) published += scene }
+                for (theme in SrTheme.entries) {
+                    val next = moved.sr.copy(strokeDp = 24, theme = theme)
+                    view.configure(moved.copy(sr = next), 0f, 1f)
+                    assertEquals(updated, view.ticket)
+                    assertEquals(next, published.last())
+                    view.configure(moved.copy(sr = next), 0f, 1f)
+                }
+                assertEquals(SrTheme.entries.size, published.size)
+                view.configure(moved, 0f, 1f)
+                assertEquals(moved.sr, published.last())
                 assertEquals(updated, view.ticket)
                 view.onSurfaceTextureSizeChanged(buffer, 377, 284)
                 assertEquals(updated, view.ticket)
@@ -174,6 +218,13 @@ class SrViewportTest {
                 }
                 view.useProjection(false)
                 assertFalse(texture.getTransform(Matrix()).isIdentity)
+                android.os.SystemClock.sleep(1)
+                val beforeModel = view.ticket
+                view.layoutParams = FrameLayout.LayoutParams(412, 306)
+                val model = moved.sr.withModel(SrCar.SK24).copy(theme = SrTheme.Night)
+                view.configure(moved.copy(sr = model), 0f, 1f)
+                assertNotEquals(beforeModel, view.ticket)
+                assertEquals(model, published.last())
             } finally {
                 view.onSurfaceTextureDestroyed(buffer)
                 buffer.release()

@@ -73,7 +73,7 @@ internal class SrSession(
         if (target?.id != next.id) {
             recovery.demand(next.id)
             start(next)
-        }
+        } else target = next
         if (stage != SrWire.ERROR) queue.offer(Sample(epoch, frame, settings.copy(sr = next.settings)))
     }
 
@@ -216,7 +216,7 @@ internal class SrSession(
             val data = if (effective.fresh(now)) motion.samples(effective, value.settings, now)
                 else FloatArray(0).also { motion.clear() }
             val expiry = if (effective.adasValid) effective.adasReceivedAt + DistanceFrame.STALE_MS else Long.MAX_VALUE
-            if (epoch == value.epoch) transport?.frame(epoch, value.settings.sr, data, expiry)
+            if (epoch == value.epoch) transport?.frame(value.epoch, value.settings.sr, data, expiry)
             if (motion.active(now)) worker.postDelayed(animation, DistanceContourMotion.FRAME_INTERVAL_MS)
             else if (effective.adasValid && effective.radarAvailable)
                 worker.postDelayed(animation, (expiry - now).coerceAtLeast(1))

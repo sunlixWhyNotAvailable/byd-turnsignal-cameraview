@@ -3,6 +3,14 @@ package com.byd.extend
 import com.byd.extend.sr.SrWire
 import org.json.JSONObject
 
+enum class SrTheme(val label: Int) {
+    Automatic(R.string.distance_sr_auto),
+    Morning(R.string.distance_sr_morning),
+    Day(R.string.distance_sr_day),
+    Dusk(R.string.distance_sr_dusk),
+    Night(R.string.distance_sr_night),
+}
+
 enum class SrPaint(val label: Int) {
     White(R.string.distance_car_color_white),
     Beige(R.string.distance_car_color_beige),
@@ -27,6 +35,7 @@ data class SrSceneSettings(
     val width: Int = 100, val height: Int = 100,
     val zoom: Int = 100, val panX: Int = 0, val panY: Int = 0,
     val offset: Int = 30, val strokeDp: Int = 3,
+    val theme: SrTheme = SrTheme.Automatic,
 ) {
     fun withModel(car: SrCar) = copy(model = car, paint = car.supportedPaint(paint))
 
@@ -63,9 +72,11 @@ data class SrSceneSettings(
     fun encode() = JSONObject().put("model", model.name).put("paint", paint.name)
         .put("width", width).put("height", height).put("zoom", zoom)
         .put("panX", panX).put("panY", panY).put("offset", offset).put("strokeDp", strokeDp)
+        .put("theme", theme.name)
 
     companion object {
         const val ASPECT = 1920f / 1080f
+        val STROKE_DP = 1..SrWire.MAX_STROKE_DP
         fun decode(data: JSONObject): SrSceneSettings {
             val defaults = SrSceneSettings()
             val model = SrCar.entries.firstOrNull { it.name == data.optString("model") } ?: defaults.model
@@ -80,7 +91,8 @@ data class SrSceneSettings(
                 panX = data.optInt("panX", defaults.panX).coerceIn(-100, 100),
                 panY = data.optInt("panY", defaults.panY).coerceIn(-100, 100),
                 offset = data.optInt("offset", defaults.offset).coerceIn(0, 100),
-                strokeDp = data.optInt("strokeDp", defaults.strokeDp).coerceIn(1, 12))
+                strokeDp = data.optInt("strokeDp", defaults.strokeDp).coerceIn(STROKE_DP),
+                theme = SrTheme.entries.firstOrNull { it.name == data.optString("theme") } ?: defaults.theme)
         }
     }
 }

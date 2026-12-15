@@ -31,6 +31,36 @@ internal fun DistanceWidgetSettings.distanceDemand(powerOn: Boolean, appVisible:
     else -> Demand.LIVE
 }
 
+/** The deadline belongs to the visible window, never to a measurement or a renderer. */
+internal class DistanceVisibility {
+    var deadline = 0L
+        private set
+
+    fun cancel() { deadline = 0L }
+
+    fun hiddenReason(now: Long, settings: DistanceWidgetSettings, frame: DistanceFrame,
+                     requestedPowerOn: Boolean, powerOn: Boolean, appVisible: Boolean,
+                     overlayFailure: Boolean, visible: Boolean): String? {
+        val reason = when {
+            !requestedPowerOn -> "power_requested_off"
+            appVisible -> "app_visible"
+            overlayFailure -> "overlay_error"
+            !settings.enabled -> "disabled"
+            settings.hiddenByButton -> "hidden_by_button"
+            !powerOn -> "power_off"
+            !frame.fresh(now) -> "source_unavailable_or_stale"
+            settings.format == DistanceDisplayFormat.Always || settings.visible(powerOn, true, frame.distances().asList()) -> null
+            else -> "outside_zones"
+        }
+        if (reason == "outside_zones" && visible && settings.holdMs > 0) {
+            if (deadline == 0L) deadline = now + settings.holdMs
+            if (now < deadline) return null
+        }
+        cancel()
+        return reason
+    }
+}
+
 /** Owned by the existing shell helper; Activity death only ends the live preview. */
 class DistanceWidgetController internal constructor(
     private val context: CameraRuntimeContext,
@@ -49,6 +79,8 @@ class DistanceWidgetController internal constructor(
     private var overlayFailure = false
     private var stopped = false
     private var demand = Demand.OFF
+    private val visibility = DistanceVisibility()
+    private val expireHold = Runnable { if (!stopped) render() }
     private val sources = DistanceSources()
     private val radarPackets = LatestValueDispatcher<ParkingRadarState.Snapshot>(handler::post) { snapshot, _ ->
         if (!stopped && demand != Demand.OFF) {
@@ -378,7 +410,15 @@ class DistanceWidgetController internal constructor(
     private fun render() {
         val now = SystemClock.elapsedRealtime()
         frame = frame.at(now)
-        val hideReason = hiddenReason(now)
+        val previousDeadline = visibility.deadline
+        val hideReason = visibility.hiddenReason(now, settings, frame, requestedPowerOn, powerOn,
+            appVisible, overlayFailure, settings.holdMs > 0 && displayCached && hosts.values.any {
+                it.visible && it.preparedSettings == settings && (!settings.usesSr || it.ready && it.output != null)
+            })
+        if (visibility.deadline != previousDeadline) {
+            handler.removeCallbacks(expireHold)
+            if (visibility.deadline > now) handler.postDelayed(expireHold, visibility.deadline - now)
+        }
         val show = hideReason == null
         try {
             val display = if (show && displayCached && cachedTarget == settings.target) cachedDisplay else null
@@ -424,6 +464,7 @@ class DistanceWidgetController internal constructor(
                 host.view.update(settings, BlindSpotOverlayController.readCornerRadius(context.settings).toFloat(), frame)
             }
             if (!requestedPowerOn || !frame.at(SystemClock.elapsedRealtime()).fresh(SystemClock.elapsedRealtime())) {
+                cancelHold()
                 host.view.stopAnimation()
                 flushHostTiming(host, "late_visibility_check")
                 if (host.visible) {
@@ -452,18 +493,9 @@ class DistanceWidgetController internal constructor(
                 "generation", host.generation, "flush_reason", reason))
         }
     }
-    private fun hiddenReason(now: Long): String? = when {
-        !requestedPowerOn -> "power_requested_off"
-        appVisible -> "app_visible"
-        overlayFailure -> "overlay_error"
-        settings.enabled && settings.hiddenByButton -> "hidden_by_button"
-        !frame.fresh(now) -> "source_unavailable_or_stale"
-        !settings.visible(powerOn, true, frame.distances().map { it.takeIf(Double::isFinite) }) -> when {
-            !settings.enabled -> "disabled"
-            !powerOn -> "power_off"
-            else -> "outside_zones"
-        }
-        else -> null
+    private fun cancelHold() {
+        visibility.cancel()
+        handler.removeCallbacks(expireHold)
     }
     private fun visibilityDiagnostic(host: Host, reason: String) {
         if (!DiagnosticLogPolicy.extended()) return
@@ -489,6 +521,8 @@ class DistanceWidgetController internal constructor(
         event.accept("distance_settings_detail", arrayOf("enabled", settings.enabled,
             "hidden_by_button", settings.hiddenByButton, "target", settings.target.name,
             "format", settings.format.name,
+            "hold_after_obstacle", settings.holdAfterObstacle, "hold_seconds", settings.holdSeconds,
+            "sr_theme", settings.sr.theme.name, "sr_stroke_dp", settings.sr.strokeDp,
             "adas_front_offset_cm", settings.adasFrontOffsetCm, "adas_rear_offset_cm", settings.adasRearOffsetCm,
             "adas_left_offset_cm", settings.adasLeftOffsetCm, "adas_right_offset_cm", settings.adasRightOffsetCm,
             "adas_front_cm", AdasDistanceModel.CENTER_X + AdasDistanceModel.LENGTH / 2 - settings.adasFrontOffsetCm,
@@ -500,6 +534,7 @@ class DistanceWidgetController internal constructor(
             })))
     }
     private fun overlayError(operation: String, error: Exception) {
+        cancelHold()
         overlayFailure = true; failure(operation, error)
         session?.hide(true)
         hosts.values.forEach { host ->
@@ -520,6 +555,7 @@ class DistanceWidgetController internal constructor(
         source.control {
             if (stopped) return@control
             stopped = true
+            cancelHold()
             closeEditor()
             session?.shutdown()
             handler.removeCallbacks(pendingDiagnostic)

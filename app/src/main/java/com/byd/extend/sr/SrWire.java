@@ -8,7 +8,9 @@ public final class SrWire {
     private SrWire() {}
     public static final String SR="com.byd.sr", APP="com.byd.extend", AUTH=SR+".extend.scene";
     public static final String TOKEN="com.byd.extend.distance.SR1";
-    public static final int VERSION=1, ATTACH=1, FRAME=2, PARK=3, RELEASE=4, STATUS=5, PAINT=6;
+    public static final int VERSION=2, ATTACH=1, FRAME=2, PARK=3, RELEASE=4, STATUS=5, PAINT=6, THEME=7;
+    public static final int MAX_STROKE_DP=24;
+    public static final String THEME_MODE="theme";
     public static final int WIDTH=1920, HEIGHT=1080;
     public static final int LOADING=1, READY=2, ERROR=3, RELOAD=4, HIDDEN=5;
     public static final int START_MS=30000, RESUME_MS=15000, STALL_MS=3000;
@@ -90,6 +92,11 @@ public final class SrWire {
         Bundle data=new Bundle();
         data.putInt("protocol",VERSION);
         data.putLong("epoch",generation);
+        return data;
+    }
+    public static Bundle lighting(long generation, String mode) {
+        Bundle data=identify(generation);
+        data.putString(THEME_MODE,mode);
         return data;
     }
     public static void check(Bundle data) {

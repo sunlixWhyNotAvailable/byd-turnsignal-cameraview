@@ -178,6 +178,19 @@ internal fun DistanceWidgetScreen(
                                 }
                             }
                         }
+                        row("obstacle-hold") {
+                            val editable = settings.format == DistanceDisplayFormat.Obstacles
+                            val title = strings.distanceText(R.string.distance_hold_widget)
+                            SwitchLine(title, strings.distanceText(R.string.distance_hold_hint), settings.holdAfterObstacle,
+                                { update(settings.copy(holdAfterObstacle = it)) }, palette, enabled = editable,
+                                beforeSwitch = {
+                                    ProductionNumericSetting(title, settings.holdSeconds.toString(),
+                                        strings.distanceText(R.string.camera_seconds_suffix), palette,
+                                        { update(settings.copy(holdSeconds = it.toFloat().roundToInt().coerceIn(1, 5))) },
+                                        range = 1f..5f, adjustable = true, inlineLabel = true, enabled = editable,
+                                        showLabel = false, compactSuffix = true, narrowInput = true)
+                                })
+                        }
                         row("visibility-binding") {
                             MirrorBindingRow(strings.distanceText(R.string.distance_visibility_button),
                                 CameraButtonBindings.Action.DistanceVisibility,

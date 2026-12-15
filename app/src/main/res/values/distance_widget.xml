@@ -55,4 +55,6 @@
 <string name="distance_calibration_integer_error">"Enter a whole number of centimetres in each field."</string>
 <string name="distance_calibration_length_error">"Front + rear correction must be less than 483 cm. Previous calibration has been kept."</string>
 <string name="distance_calibration_width_error">"Left + right correction must be less than 192.5 cm. Previous calibration has been kept."</string>
+<string name="distance_hold_widget">"Keep widget visible"</string>
+<string name="distance_hold_hint">"After the last obstacle disappears"</string>
 </resources>

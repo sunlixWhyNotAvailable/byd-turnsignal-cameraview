@@ -54,4 +54,6 @@
 <string name="distance_calibration_integer_error">"请在每个输入框中输入整数厘米数。"</string>
 <string name="distance_calibration_length_error">"前后校正值之和必须小于 483 厘米。已保留原校准设置。"</string>
 <string name="distance_calibration_width_error">"左右校正值之和必须小于 192.5 厘米。已保留原校准设置。"</string>
+<string name="distance_hold_widget">"保持显示小组件"</string>
+<string name="distance_hold_hint">"最后一个障碍物消失后"</string>
 </resources>

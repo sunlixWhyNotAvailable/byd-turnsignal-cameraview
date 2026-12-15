@@ -55,4 +55,6 @@
 <string name="distance_calibration_integer_error">"Введите целое количество сантиметров в каждом поле."</string>
 <string name="distance_calibration_length_error">"Сумма поправок переда и зада должна быть меньше 483 см. Предыдущая калибровка сохранена."</string>
 <string name="distance_calibration_width_error">"Сумма поправок левой и правой стороны должна быть меньше 192,5 см. Предыдущая калибровка сохранена."</string>
+<string name="distance_hold_widget">"Удерживать виджет"</string>
+<string name="distance_hold_hint">"После исчезновения последнего препятствия"</string>
 </resources>

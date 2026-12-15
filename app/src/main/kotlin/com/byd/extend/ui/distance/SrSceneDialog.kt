@@ -52,6 +52,9 @@ internal fun SrSceneDialog(
                         val paints = draft.model.paints
                         ChoiceField(strings.distanceText(R.string.distance_car_color), paints.map { strings.distanceText(it.label) },
                             paints.indexOf(draft.paint), { draft = draft.copy(paint = paints[it]) }, palette, enabled = !busy)
+                        SrGroup(strings.distanceText(R.string.distance_sr_theme), palette)
+                        ChoiceField("", SrTheme.entries.map { strings.distanceText(it.label) }, draft.theme.ordinal,
+                            { draft = draft.copy(theme = SrTheme.entries[it]) }, palette, enabled = !busy)
                         key(reset) {
                             SrGroup(strings.distanceText(R.string.distance_sr_framing), palette)
                             SrSlider(strings.distanceText(R.string.distance_sr_width), draft.width, 1..100, palette) {
@@ -73,7 +76,7 @@ internal fun SrSceneDialog(
                             SrSlider(strings.distanceText(R.string.distance_sr_offset), draft.offset, 0..100, palette) {
                                 draft = draft.copy(offset = it)
                             }
-                            SrSlider(strings.distanceText(R.string.distance_sr_stroke), draft.strokeDp, 1..12, palette, "dp") {
+                            SrSlider(strings.distanceText(R.string.distance_sr_stroke), draft.strokeDp, SrSceneSettings.STROKE_DP, palette, "dp") {
                                 draft = draft.copy(strokeDp = it)
                             }
                         }

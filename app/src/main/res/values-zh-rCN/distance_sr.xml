@@ -19,4 +19,10 @@
     <string name="distance_sr_ended">SR 会话已结束。请检查诊断日志。</string>
     <string name="distance_sr_power">请启动车辆以显示 SR。</string>
     <string name="distance_sr_retry">重试</string>
+    <string name="distance_sr_theme">"场景主题"</string>
+    <string name="distance_sr_auto">"自动"</string>
+    <string name="distance_sr_morning">"清晨"</string>
+    <string name="distance_sr_day">"白天"</string>
+    <string name="distance_sr_dusk">"黄昏"</string>
+    <string name="distance_sr_night">"夜间"</string>
 </resources>

@@ -19,4 +19,10 @@
     <string name="distance_sr_ended">Сеанс SR завершено. Перевірте журнал діагностики.</string>
     <string name="distance_sr_power">Для показу SR увімкніть авто.</string>
     <string name="distance_sr_retry">Повторити</string>
+    <string name="distance_sr_theme">"Тема сцени"</string>
+    <string name="distance_sr_auto">"Автоматична"</string>
+    <string name="distance_sr_morning">"Ранок"</string>
+    <string name="distance_sr_day">"День"</string>
+    <string name="distance_sr_dusk">"Сутінки"</string>
+    <string name="distance_sr_night">"Ніч"</string>
 </resources>

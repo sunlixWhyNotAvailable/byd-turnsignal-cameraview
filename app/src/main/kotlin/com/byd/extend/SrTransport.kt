@@ -24,6 +24,7 @@ internal class SrTransport(
     private var supportsViewport = false
     private var supportsDelta = false
     private val contour = SrWire.Contour()
+    private var sentTheme: SrTheme? = null
     @Volatile private var uid = -1
     @Volatile private var current = 0L
     @Volatile private var retiring = false
@@ -189,7 +190,7 @@ internal class SrTransport(
         val requested = viewport.takeIf { supportsViewport }
         if (!currentTarget(requested != null)) return
         check(surface.isValid) { "SR target was destroyed before attachment epoch=$epoch" }
-        send(SrWire.ATTACH, SrWire.identify(epoch).apply {
+        send(SrWire.ATTACH, SrWire.lighting(epoch, settings.theme.name).apply {
             putParcelable("surface", surface)
             requested?.put(this)
             putString("model", settings.model.name)
@@ -199,10 +200,16 @@ internal class SrTransport(
                 else -> settings.paint.name.lowercase()
             })
         })
+        sentTheme = settings.theme
     }
 
     fun frame(epoch: Long, settings: SrSceneSettings, samples: FloatArray, expiry: Long) {
         if (current != epoch) return
+        // Lighting is independent of the geometry revision, including SKIP and RENEW.
+        if (settings.theme != sentTheme) {
+            send(SrWire.THEME, SrWire.lighting(epoch, settings.theme.name))
+            sentTheme = settings.theme
+        }
         val offset = settings.offset
         val stroke = settings.strokeDp
         when (contour.plan(epoch, offset, stroke, samples, expiry, SystemClock.elapsedRealtime(), supportsDelta)) {

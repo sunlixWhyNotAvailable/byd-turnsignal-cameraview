@@ -72,11 +72,15 @@ data class DistanceWidgetSettings(
     val adasRearOffsetCm: Int = 0,
     val adasLeftOffsetCm: Int = 0,
     val adasRightOffsetCm: Int = 0,
+    val holdAfterObstacle: Boolean = false,
+    val holdSeconds: Int = 3,
 ) {
     init {
         AdasDistanceModel.Calibration.validate(adasFrontOffsetCm, adasRearOffsetCm, adasLeftOffsetCm, adasRightOffsetCm)
     }
     val usesSr get() = target == DistanceTarget.Tablet && tabletSr
+    val holdMs get() = if (holdAfterObstacle && format == DistanceDisplayFormat.Obstacles)
+        holdSeconds.coerceIn(1, 5) * 1000L else 0L
     val profile get() = when {
         usesSr -> srProfile ?: initialSrProfile()
         target == DistanceTarget.Tablet -> tablet
@@ -142,6 +146,8 @@ data class DistanceWidgetSettings(
         put("carColor", carColor)
         put("target", target.name)
         put("format", format.name)
+        put("holdAfterObstacle", holdAfterObstacle)
+        put("holdSeconds", holdSeconds)
         put("tablet", tablet.encode())
         put("cluster", cluster.encode())
         put("tabletSr", tabletSr)
@@ -178,6 +184,8 @@ data class DistanceWidgetSettings(
                 target = DistanceTarget.entries.firstOrNull { it.name == data.optString("target") } ?: DistanceTarget.Tablet,
                 format = DistanceDisplayFormat.entries.firstOrNull { it.name == data.optString("format") }
                     ?: DistanceDisplayFormat.Obstacles,
+                holdAfterObstacle = data.optBoolean("holdAfterObstacle", false),
+                holdSeconds = data.optInt("holdSeconds", 3).coerceIn(1, 5),
                 tablet = data.optJSONObject("tablet")?.let(DistanceWidgetProfile::decode) ?: legacy,
                 cluster = data.optJSONObject("cluster")?.let(DistanceWidgetProfile::decode) ?: legacy,
                 tabletSr = data.optBoolean("tabletSr", false),

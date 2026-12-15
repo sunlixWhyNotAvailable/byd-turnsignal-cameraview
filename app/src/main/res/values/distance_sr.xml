@@ -19,4 +19,10 @@
     <string name="distance_sr_ended">SR session ended. Check the diagnostic log.</string>
     <string name="distance_sr_power">Turn on the car to display SR.</string>
     <string name="distance_sr_retry">Retry</string>
+    <string name="distance_sr_theme">"Scene theme"</string>
+    <string name="distance_sr_auto">"Automatic"</string>
+    <string name="distance_sr_morning">"Morning"</string>
+    <string name="distance_sr_day">"Day"</string>
+    <string name="distance_sr_dusk">"Dusk"</string>
+    <string name="distance_sr_night">"Night"</string>
 </resources>
