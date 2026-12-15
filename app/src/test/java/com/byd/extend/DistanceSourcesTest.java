@@ -23,6 +23,29 @@ public class DistanceSourcesTest {
         assertTrue(state.callback(fid,value,at,1));
     }
 
+    @Test public void resumeUsesLatestRadarAndNeverReplaysPrePauseAdas() {
+        ParkingRadarState radar=radar();
+        DistanceSources sources=new DistanceSources();
+        input(radar,0x99000062,65,100);
+        sources.radar(radar.snapshot());
+        sources.adas(adas(100,81));
+        sources.pauseAdas();
+        assertEquals(65, sources.frame(101).distances()[0], 0);
+        assertTrue(Double.isNaN(sources.frame(101).distances()[1]));
+        input(radar,0x99000062,41,110);
+        sources.radar(radar.snapshot());
+        assertEquals(41, sources.frame(111).distances()[0], 0);
+        assertFalse(sources.frame(111).adasValid);
+        sources.adas(adas(112,70));
+        assertEquals(41, sources.frame(112).distances()[0], 0);
+        assertEquals(70, sources.frame(112).distances()[1], 0);
+        sources.pauseAdas();
+        radar.invalidate(0,2,"disconnected");
+        sources.radar(radar.snapshot());
+        assertTrue(Double.isNaN(sources.frame(113).distances()[0]));
+        assertFalse(sources.frame(113).adasValid);
+    }
+
     @Test public void mapsAllSixteenFieldsIntoClockwiseEightSectors() {
         ParkingRadarState state=radar();
         int[] fids={0x99000061,0x99000062,0x99000063,0x99000064,0x99000065,0x99000066,0x99000067,0x99000068,

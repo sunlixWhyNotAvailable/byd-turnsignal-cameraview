@@ -19,6 +19,7 @@ import java.util.function.Consumer;
 
 /** Read-only installed SOME/IP SDK path. Owns no video or vehicle-control resource. */
 final class DistanceAdasSource {
+    enum Demand { OFF, PAUSED, LIVE }
     private static final long SERVICE=0x000B000C000C0000L, DATA=0x0004000C000C8001L,
             AVAILABLE=0x0001000C000C0001L, UNAVAILABLE=0x0001000C000C0002L;
     private final Context identity;
@@ -43,7 +44,8 @@ final class DistanceAdasSource {
     private AdasObstacleDecoder decoder;
     private final DistanceAdasMeasurements measurements = new DistanceAdasMeasurements();
     private ClassLoader loader;
-    private volatile boolean needed, failed;
+    private volatile Demand demand=Demand.OFF;
+    private volatile boolean failed;
     private boolean started;
     private volatile long epoch;
     private volatile long generation;
@@ -58,7 +60,7 @@ final class DistanceAdasSource {
             "publish_us", "publish_cpu_us", "age_ms");
     private DistanceFrame current=DistanceFrame.unavailable(0,0,"inactive");
     private final Runnable stale=()-> {
-        if(needed && current.valid && !current.fresh(SystemClock.elapsedRealtime())) {
+        if(demand==Demand.LIVE && current.valid && !current.fresh(SystemClock.elapsedRealtime())) {
             if (DiagnosticLogPolicy.extended()) emit("distance_stale_detail", "generation", generation,
                     "frame_received_ms", current.receivedAt,
                     "expiry_late_ms", SystemClock.elapsedRealtime()-current.receivedAt-DistanceFrame.STALE_MS);
@@ -71,10 +73,26 @@ final class DistanceAdasSource {
         packets=new LatestValueDispatcher<>(handler::post, this::receive);
     }
 
-    void setNeeded(boolean next) {
-        if(needed==next) return;
-        needed=next;
-        if(!next) { close(); failed=false; return; }
+    void setDemand(Demand next) {
+        Demand previousDemand=demand;
+        if(previousDemand==next) return;
+        demand=next;
+        if(next==Demand.OFF) { close(); failed=false; return; }
+        if(previousDemand!=Demand.OFF) {
+            // Keep service, subscriptions and status callbacks alive across a visibility change.
+            packets.clear();
+            if(next==Demand.PAUSED) {
+                ++generation;
+                handler.removeCallbacks(stale);
+                measurements.clear();
+                timing.clear();
+                current=DistanceFrame.unavailable(generation,SystemClock.elapsedRealtime(),"paused");
+            } else {
+                unavailableAt=SystemClock.elapsedRealtime();
+                firstPacketPending.set(true);
+            }
+            return;
+        }
         if(failed) return;
         startedAt=SystemClock.elapsedRealtime(); count=0;
         firstPacketPending.set(true);
@@ -128,21 +146,23 @@ final class DistanceAdasSource {
                         }
                     });
                 } else if(method.getName().equals("onSomeIpEvent") && args!=null && args.length==1) {
+                    final long ticket=packets.ticket();
                     final long received=SystemClock.elapsedRealtime();
-                    final long receivedWall=DiagnosticLogPolicy.extended()?System.currentTimeMillis():0;
                     try {
                         long topic=((Number)call(getTopic,args[0])).longValue();
                         if(topic!=DATA && topic!=AVAILABLE && topic!=UNAVAILABLE) return null;
                         if (!active(connection)) return null;
                         if(topic==DATA) {
-                            if(firstPacketPending.compareAndSet(true,false))
-                                emit("distance_source_first_packet", "connection", connection,
-                                        "generation",generation,"received_ms", received);
+                            if(demand!=Demand.LIVE || ticket!=packets.ticket()) return null;
+                            long receivedWall=DiagnosticLogPolicy.extended()?System.currentTimeMillis():0;
                             Long timestamp=null;
                             if(DiagnosticLogPolicy.extended() && getTimestamp!=null) try {
                                 timestamp=((Number)call(getTimestamp,args[0])).longValue();
                             } catch(Throwable failure) { if(!timestampFailureReported) { timestampFailureReported=true; logError("optional_oem_timestamp",failure); } }
-                            packets.offer(new Packet(connection,received,receivedWall,timestamp,((byte[])call(getPayload,args[0])).clone()));
+                            Packet packet=new Packet(connection,received,receivedWall,timestamp,((byte[])call(getPayload,args[0])).clone());
+                            if(packets.offerIfCurrent(ticket,packet) && firstPacketPending.compareAndSet(true,false))
+                                emit("distance_source_first_packet", "connection", connection,
+                                        "generation",generation,"received_ms", received);
                         }
                         else packets.control(()-> { if(active(connection)) availability(topic); });
                     } catch(Throwable error) { packets.control(()-> { if(active(connection)) error("callback",error); }); }
@@ -160,13 +180,14 @@ final class DistanceAdasSource {
             if(!ready) call(api.getMethod("reBindService"),proxy);
         } catch(Throwable error) { failed=true; error("initialize",error); close(); }
     }
-    private boolean active(long connection) { return needed && !failed && proxy!=null && epoch==connection; }
+    private boolean active(long connection) { return demand!=Demand.OFF && !failed && proxy!=null && epoch==connection; }
     void control(Runnable action) { packets.control(action); }
 
     /** Called on the distance handler, serialized with packet processing. */
     void setCalibration(int front, int rear, int left, int right) {
         if (!measurements.calibrate(front, rear, left, right)) return;
         ++generation;
+        if(demand!=Demand.LIVE) return;
         handler.removeCallbacks(stale);
         try {
             current=measurements.recalculate(generation,SystemClock.elapsedRealtime());
@@ -200,7 +221,7 @@ final class DistanceAdasSource {
         try { processPacket(packet, token); } finally { CriticalOperationTrace.end(trace); }
     }
     private void processPacket(Packet packet, long token) {
-        if(!active(packet.connection) || !packets.current(token) || !started || !subscribed.contains(DATA)) return;
+        if(demand!=Demand.LIVE || !active(packet.connection) || !packets.current(token) || !started || !subscribed.contains(DATA)) return;
         long received=packet.received, now=SystemClock.elapsedRealtime();
         if(now<received || now-received>=DistanceFrame.STALE_MS) { expired++; invalidate("stale_delivery"); return; }
         boolean measure=timing.enabled();

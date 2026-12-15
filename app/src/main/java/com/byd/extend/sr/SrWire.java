@@ -14,6 +14,31 @@ public final class SrWire {
     public static final int START_MS=30000, RESUME_MS=15000, STALL_MS=3000;
     // Optional ATTACH extension. A peer without the capability still exchanges a full frame.
     public static final String VIEWPORT = "srViewportV1";
+    public static final String CONTOUR_DELTA = "srContourDeltaV1";
+    public static final String SOURCE_CLAIM = "srSourceClaimV1";
+
+    /** One ordered synchronous stream per ATTACH. Samples are immutable after submission. */
+    public static final class Contour {
+        public static final int FULL=0, SKIP=1, RENEW=2;
+        private long epoch, revision, expiry;
+        private int offset, stroke;
+        private float[] samples;
+
+        public void reset() { samples=null; revision=0; }
+        public long revision() { return revision; }
+        public int plan(long ticket, int off, int width, float[] data, long until, long now, boolean deltas) {
+            if (epoch!=ticket || samples==null || offset!=off || stroke!=width ||
+                    !java.util.Arrays.equals(samples,data)) return FULL;
+            if (expiry==until || data.length==0) return SKIP;
+            return deltas && now<expiry && now<until ? RENEW : FULL;
+        }
+        public void accepted(long ticket, long id, int off, int width, float[] data, long until) {
+            epoch=ticket; revision=id; offset=off; stroke=width; samples=data; expiry=until;
+        }
+        public boolean canRenew(long ticket, long id, long now) {
+            return samples!=null && samples.length!=0 && ticket==epoch && id>0 && id==revision && now<expiry;
+        }
+    }
 
     public static final class Viewport {
         public final int width, height, cropWidth, cropHeight, zoom, panX, panY;

@@ -7,12 +7,29 @@ import android.os.SystemClock
 import android.widget.FrameLayout
 import android.view.Surface
 import android.view.View
+import com.byd.extend.DistanceAdasSource.Demand
 import com.byd.extend.sr.SrWire
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.function.BiConsumer
 import java.util.function.Consumer
 import kotlin.math.roundToInt
+
+/** Screen coordinates belong to the window for SR, to the child for the full-screen diagram. */
+internal data class DistanceLayer(val x: Int, val y: Int, val width: Int, val height: Int)
+
+internal fun DistanceWidgetFrame.layer(displayWidth: Int, displayHeight: Int, compact: Boolean) =
+    if (compact) DistanceLayer(x.roundToInt(), y.roundToInt(), width.roundToInt(), height.roundToInt())
+    else DistanceLayer(0, 0, displayWidth, displayHeight)
+
+// "Obstacles" still needs live measurements to discover the next obstacle.
+internal fun DistanceWidgetSettings.distanceDemand(powerOn: Boolean, appVisible: Boolean, preview: Boolean) = when {
+    !powerOn -> Demand.OFF
+    appVisible && preview -> Demand.LIVE
+    !enabled -> Demand.OFF
+    hiddenByButton || appVisible -> Demand.PAUSED
+    else -> Demand.LIVE
+}
 
 /** Owned by the existing shell helper; Activity death only ends the live preview. */
 class DistanceWidgetController internal constructor(
@@ -31,10 +48,14 @@ class DistanceWidgetController internal constructor(
     private var preview = false
     private var overlayFailure = false
     private var stopped = false
-    private var needed = false
+    private var demand = Demand.OFF
     private val sources = DistanceSources()
     private val radarPackets = LatestValueDispatcher<ParkingRadarState.Snapshot>(handler::post) { snapshot, _ ->
-        if (!stopped && needed) { sources.radar(snapshot); publishFrame() }
+        if (!stopped && demand != Demand.OFF) {
+            // Radar reports changes only. Keep the last state, including invalidations, during a pause.
+            sources.radar(snapshot)
+            if (demand == Demand.LIVE) publishFrame()
+        }
     }
     private val diagnosticSampler = DistanceDiagnosticSampler()
     private val publishTiming = DiagnosticTimingWindow("work_us", "cpu_us", "view_us", "preview_us", "diagnostic_submit_us")
@@ -54,6 +75,7 @@ class DistanceWidgetController internal constructor(
     private data class Host(val displayId: Int, val overlay: CameraOverlayHost,
         val view: DistanceWidgetView, val width: Int, val height: Int,
         val timing: DiagnosticTimingWindow, val animationTiming: DiagnosticTimingWindow,
+        var layer: DistanceLayer,
         var generation: Long = -1, var visible: Boolean = false,
         var preparedSettings: DistanceWidgetSettings? = null,
         var scene: SrWidgetSurface? = null,
@@ -173,7 +195,7 @@ class DistanceWidgetController internal constructor(
     }
 
     private val source = DistanceAdasSource(identity, handler, { next ->
-        if (needed && !stopped) { sources.adas(next); publishFrame() }
+        if (demand == Demand.LIVE && !stopped) { sources.adas(next); publishFrame() }
     }, event)
 
     private fun dispatch(action: () -> Unit) {
@@ -215,7 +237,7 @@ class DistanceWidgetController internal constructor(
         if (!preview) closeEditor()
         reconcile(); publishPreview()
     }
-    fun loggingChanged() = dispatch { settingsDiagnostic(); if (needed) publishFrame() }
+    fun loggingChanged() = dispatch { settingsDiagnostic(); if (demand == Demand.LIVE) publishFrame() }
     @JvmName("radarSnapshot")
     internal fun radarSnapshot(snapshot: ParkingRadarState.Snapshot) { radarPackets.offer(snapshot) }
     fun toggle() = dispatch {
@@ -223,20 +245,24 @@ class DistanceWidgetController internal constructor(
         context.settings.edit().putBoolean(DistanceWidgetStore.HIDDEN, !settings.hiddenByButton).apply()
         settings = DistanceWidgetStore.read(context.settings)
         settingsDiagnostic()
-        render()
+        reconcile()
         event.accept("distance_button", arrayOf("hidden", settings.hiddenByButton,
             "waiting", hosts.values.none { it.visible }))
     }
     private fun reconcile() {
         schedulePreparation()
-        val next = powerOn && (settings.enabled || preview)
-        if (needed != next) {
-            needed = next
-            radarPackets.clear()
-            if (!next) sources.clear()
-            radarDemand.accept(next)
+        val next = settings.distanceDemand(powerOn, appVisible, preview)
+        if (demand != next) {
+            val previous = demand
+            demand = next
+            if (next == Demand.OFF || previous == Demand.OFF) {
+                radarPackets.clear()
+                if (next == Demand.OFF) sources.clear()
+                radarDemand.accept(next != Demand.OFF)
+            }
+            if (next == Demand.PAUSED) sources.pauseAdas()
         }
-        source.setNeeded(next)
+        source.setDemand(next)
         publishFrame()
     }
     private fun publishFrame() {
@@ -244,7 +270,7 @@ class DistanceWidgetController internal constructor(
         val start = if (measure) SystemClock.elapsedRealtimeNanos() else 0L
         val cpu = if (measure) android.os.Debug.threadCpuTimeNanos() else 0L
         val now = SystemClock.elapsedRealtime()
-        frame = if (needed) sources.frame(now) else DistanceFrame.unavailable(frame.generation, now, "inactive")
+        frame = if (demand == Demand.LIVE) sources.frame(now) else DistanceFrame.unavailable(frame.generation, now, "inactive")
         render()
         val rendered = if (measure) SystemClock.elapsedRealtimeNanos() else 0L
         if (appVisible && preview) publishPreview()
@@ -263,7 +289,7 @@ class DistanceWidgetController internal constructor(
         when (val delay = diagnosticSampler.delay(SystemClock.elapsedRealtime(), frame, sources.adas(), sources.radar())) {
             -1L -> Unit
             0L -> event.accept("distance_sources_detail", sources.diagnostic(frame))
-            else -> if (needed) handler.postDelayed(pendingDiagnostic, delay)
+            else -> if (demand == Demand.LIVE) handler.postDelayed(pendingDiagnostic, delay)
         }
     }
     private fun publishPreview() {
@@ -295,6 +321,8 @@ class DistanceWidgetController internal constructor(
             }
             val display = cachedDisplay ?: return // The existing display listener retries availability changes.
             val key = Triple(display.displayId, cachedMetrics.widthPixels, cachedMetrics.heightPixels)
+            val bounds = settings.placement(settings.profile, key.second.toFloat(), key.third.toFloat())
+            val layer = bounds.layer(key.second, key.third, settings.usesSr)
             val host = hosts.getOrPut(key) {
                 val root = FrameLayout(context)
                 val view = DistanceWidgetView(context); root.addView(view)
@@ -315,18 +343,26 @@ class DistanceWidgetController internal constructor(
                 val overlay = CameraOverlayHost.create(context, display, CameraOverlayHost.mirrorLayer()-1,
                     "distance", -1, event)
                 if (!requestedPowerOn || stopped) return
-                overlay.attach(root, cachedMetrics.widthPixels, cachedMetrics.heightPixels, 0, 0, "BYD Extend distance", false, true)
-                Host(display.displayId, overlay, view, cachedMetrics.widthPixels, cachedMetrics.heightPixels, timing, animationTiming)
+                val initial = if (overlay is WindowlessOverlayHost) layer else DistanceLayer(0, 0, key.second, key.third)
+                overlay.attach(root, initial.width, initial.height, initial.x, initial.y, "BYD Extend distance", false, true)
+                Host(display.displayId, overlay, view, key.second, key.third, timing, animationTiming, initial)
             }
-            val bounds = settings.placement(settings.profile, host.width.toFloat(), host.height.toFloat())
-            val legacy = host.overlay as? LegacyCameraOverlayHost
-            if (legacy != null) {
-                // Android 10: a WMS window obscures system dialogs over its whole frame; keep it to the widget.
-                legacy.setBounds(bounds.x.roundToInt(), bounds.y.roundToInt(),
-                    bounds.width.roundToInt(), bounds.height.roundToInt())
-                host.view.layoutParams = FrameLayout.LayoutParams(bounds.width.roundToInt(), bounds.height.roundToInt())
-            } else host.view.layoutParams = FrameLayout.LayoutParams(bounds.width.roundToInt(), bounds.height.roundToInt()).apply {
-                leftMargin = bounds.x.roundToInt(); topMargin = bounds.y.roundToInt()
+            val child = bounds.layer(key.second, key.third, true)
+            val overlay = host.overlay
+            if (overlay is WindowlessOverlayHost && layer != host.layer) {
+                if (layer.width != host.layer.width || layer.height != host.layer.height)
+                    overlay.relayout(layer.width, layer.height)
+                if (layer.x != host.layer.x || layer.y != host.layer.y)
+                    overlay.setPosition(layer.x, layer.y)
+                host.layer = layer
+            } else if (overlay is LegacyCameraOverlayHost) {
+                // Android 10: a WMS window obscures system dialogs over its whole frame.
+                overlay.setBounds(child.x, child.y, child.width, child.height)
+                host.layer = child
+            }
+            host.view.layoutParams = FrameLayout.LayoutParams(child.width, child.height).apply {
+                leftMargin = child.x - host.layer.x
+                topMargin = child.y - host.layer.y
             }
             prepareScene(host, host.view.layoutParams as FrameLayout.LayoutParams)
             // Load fonts/art on the owner thread before a telemetry callback needs to show this host.
@@ -420,10 +456,10 @@ class DistanceWidgetController internal constructor(
         !requestedPowerOn -> "power_requested_off"
         appVisible -> "app_visible"
         overlayFailure -> "overlay_error"
+        settings.enabled && settings.hiddenByButton -> "hidden_by_button"
         !frame.fresh(now) -> "source_unavailable_or_stale"
         !settings.visible(powerOn, true, frame.distances().map { it.takeIf(Double::isFinite) }) -> when {
             !settings.enabled -> "disabled"
-            settings.hiddenByButton -> "hidden_by_button"
             !powerOn -> "power_off"
             else -> "outside_zones"
         }
@@ -488,9 +524,9 @@ class DistanceWidgetController internal constructor(
             session?.shutdown()
             handler.removeCallbacks(pendingDiagnostic)
             handler.removeCallbacks(prepareWindow); prepareQueued = false
-            needed = false; radarPackets.clear(); sources.clear()
+            demand = Demand.OFF; radarPackets.clear(); sources.clear()
             radarDemand.accept(false)
-            source.setNeeded(false)
+            source.setDemand(Demand.OFF)
             displayManager?.unregisterDisplayListener(displayListener)
             hosts.values.forEach {
                 it.view.stopAnimation()

@@ -7,6 +7,24 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class LatestValueDispatcherTest {
+    @Test public void callbackCopyStartedBeforePauseCannotReplaceFirstResumedPacket() {
+        Deque<Runnable> tasks = new ArrayDeque<>();
+        List<String> delivered = new ArrayList<>();
+        LatestValueDispatcher<String> queue = new LatestValueDispatcher<>(tasks::addLast,
+                (value, token) -> delivered.add(value));
+        long beforePause = queue.ticket();
+        assertTrue(queue.offerIfCurrent(beforePause, "pending"));
+        queue.clear();
+        long paused = queue.ticket();
+        queue.control(() -> delivered.add("service"));
+        queue.clear();
+        assertTrue(queue.offerIfCurrent(queue.ticket(), "resumed"));
+        assertFalse(queue.offerIfCurrent(beforePause, "late old callback"));
+        assertFalse(queue.offerIfCurrent(paused, "late paused callback"));
+        while (!tasks.isEmpty()) tasks.removeFirst().run();
+        assertEquals(Arrays.asList("service","resumed"), delivered);
+    }
+
     @Test public void blockedRealExecutorKeepsOnlyLatestAndYieldsToControl() throws Exception {
         ExecutorService executor = Executors.newSingleThreadExecutor();
         CountDownLatch blocked = new CountDownLatch(1), release = new CountDownLatch(1), delivered = new CountDownLatch(1);

@@ -42,8 +42,9 @@ object DistanceWidgetContour {
         val parts = mutableListOf<Part>()
         readings.forEachIndexed { sector, reading ->
             if (reading == null) return@forEachIndexed
-            val winners = frame.objects.filter { it.distance(sector) == reading.cm }
-            if (frame.radarSector(sector) || winners.isEmpty() || winners.any { !it.hasCoverage() })
+            val winners = if (frame.radarSector(sector)) emptyList()
+                else frame.objects.filter { it.distance(sector) == reading.cm }
+            if (winners.isEmpty() || winners.any { !it.hasCoverage() })
                 parts += Part(sector, AdasDistanceModel.contourStart(sector).toFloat(),
                     AdasDistanceModel.contourEnd(sector).toFloat())
             else winners.forEach {

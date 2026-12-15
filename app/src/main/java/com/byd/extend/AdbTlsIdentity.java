@@ -19,7 +19,6 @@ import java.security.Provider;
 import java.security.SecureRandom;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
-import java.security.interfaces.RSAPrivateCrtKey;
 import java.security.interfaces.RSAPublicKey;
 import java.util.Date;
 
@@ -32,11 +31,15 @@ final class AdbTlsIdentity {
     final X509Certificate certificate;
 
     private AdbTlsIdentity(KeyPair keyPair, X509Certificate certificate) throws Exception {
-        if (!(keyPair.getPrivate() instanceof RSAPrivateCrtKey)
-                || !(keyPair.getPublic() instanceof RSAPublicKey)
-                || !(certificate.getPublicKey() instanceof RSAPublicKey)
-                || !((RSAPublicKey) keyPair.getPublic()).getModulus().equals(
-                        ((RSAPublicKey) certificate.getPublicKey()).getModulus())) {
+        // The loader already proved possession of the private key by signing a challenge.
+        if (!(keyPair.getPublic() instanceof RSAPublicKey)
+                || !(certificate.getPublicKey() instanceof RSAPublicKey)) {
+            throw new java.io.IOException("ADB TLS certificate requires an RSA key");
+        }
+        RSAPublicKey expected = (RSAPublicKey) keyPair.getPublic();
+        RSAPublicKey actual = (RSAPublicKey) certificate.getPublicKey();
+        if (!expected.getModulus().equals(actual.getModulus())
+                || !expected.getPublicExponent().equals(actual.getPublicExponent())) {
             throw new java.io.IOException("ADB TLS certificate does not match existing RSA key");
         }
         certificate.checkValidity();
@@ -46,8 +49,11 @@ final class AdbTlsIdentity {
     }
 
     static AdbTlsIdentity load(Context context) throws Exception {
-        KeyPair pair = LocalAdbClient.loadOrCreateKeys(context.getApplicationContext());
-        File directory = new File(context.getFilesDir(), "adb_keys");
+        return load(new File(context.getApplicationContext().getFilesDir(), "adb_keys"));
+    }
+
+    static AdbTlsIdentity load(File directory) throws Exception {
+        KeyPair pair = LocalAdbClient.loadOrCreateKeys(directory);
         File certificateFile = new File(directory, CERTIFICATE_FILE);
         if (certificateFile.isFile()) {
             try (FileInputStream input = new FileInputStream(certificateFile)) {

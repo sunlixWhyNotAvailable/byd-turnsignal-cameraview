@@ -22,6 +22,8 @@ internal class SrTransport(
     private var lease: Provider? = null
     private var scene: IBinder? = null
     private var supportsViewport = false
+    private var supportsDelta = false
+    private val contour = SrWire.Contour()
     @Volatile private var uid = -1
     @Volatile private var current = 0L
     @Volatile private var retiring = false
@@ -73,41 +75,58 @@ internal class SrTransport(
         val authority = "com.byd.sr.telemetry"
         verifyAuthority(pm, authority)
         Provider(authority).use { broker ->
-            val initial = broker.call("status")
-            val deadline = SystemClock.elapsedRealtime() + 7000
+            val brief = Bundle().apply { putBoolean("brief", true) }
+            val initial = broker.call("status", brief)
+            var deadline = SystemClock.elapsedRealtime() + 7000
             var process: java.lang.Process? = null
             val output = StringBuilder()
             fun sourceLog() = synchronized(output) { output.toString() }
             var status = initial
-            if (!initial.getBoolean("active")) {
-                val path = pm.getApplicationInfo(SrWire.SR, 0).sourceDir
-                check(File(path).isFile && !path.contains(':')) { "Invalid installed SR APK path" }
-                // Same verified shell publisher used by SR itself. Lifetime is owned by SR's broker.
-                val launcher = ProcessBuilder("/system/bin/app_process", "/system/bin", "SrTelemetryWorker")
-                launcher.environment()["CLASSPATH"] = path
-                process = launcher.redirectErrorStream(true).start()
-                Thread({
-                    try {
-                        process.inputStream.bufferedReader().useLines { lines ->
-                            lines.forEach { line -> synchronized(output) {
-                                output.appendLine(line)
-                                if (output.length > 16384) output.delete(0, output.length - 16384)
-                            } }
-                        }
-                    } catch (e: java.io.IOException) {
-                        synchronized(output) { output.appendLine(e.stackTraceToString()) }
-                    }
-                }, "SrSourceOutput").apply { isDaemon = true; start() }
-                while (!status.getBoolean("active") && SystemClock.elapsedRealtime() < deadline) {
-                    if (!process.isAlive) {
-                        status = broker.call("status")
-                        check(status.getBoolean("active")) { "SrTelemetryWorker exit=${process.exitValue()} ${sourceLog()}" }
-                        break
-                    }
+            val claim = Bundle().apply { putBinder("owner", Binder()) }
+            val coordinated = initial.getBoolean(SrWire.SOURCE_CLAIM)
+            if (coordinated) {
+                while (!status.getBoolean("active")) {
+                    status = broker.call("source.claim", claim)
+                    if (status.getLong("launchId") > 0 || status.getBoolean("active")) break
+                    check(SystemClock.elapsedRealtime() < deadline) { "SR telemetry launch already claimed for 7 s" }
                     SystemClock.sleep(50)
-                    status = broker.call("status")
                 }
-                check(status.getBoolean("active")) { "SR publisher deadline ${sourceLog()}" }
+            }
+            // Reservation wait is separate from the new worker's startup budget.
+            deadline = SystemClock.elapsedRealtime() + 7000
+            if (!status.getBoolean("active")) {
+                val release = if (coordinated) Closeable { broker.call("source.unclaim", claim) } else null
+                release.use {
+                    val path = pm.getApplicationInfo(SrWire.SR, 0).sourceDir
+                    check(File(path).isFile && !path.contains(':')) { "Invalid installed SR APK path" }
+                    // Same verified shell publisher used by SR itself. Lifetime is owned by SR's broker.
+                    val launcher = ProcessBuilder("/system/bin/app_process", "/system/bin", "SrTelemetryWorker")
+                    if (coordinated) launcher.command().add(status.getLong("launchId").toString())
+                    launcher.environment()["CLASSPATH"] = path
+                    process = launcher.redirectErrorStream(true).start()
+                    Thread({
+                        try {
+                            process.inputStream.bufferedReader().useLines { lines ->
+                                lines.forEach { line -> synchronized(output) {
+                                    output.appendLine(line)
+                                    if (output.length > 16384) output.delete(0, output.length - 16384)
+                                } }
+                            }
+                        } catch (e: java.io.IOException) {
+                            synchronized(output) { output.appendLine(e.stackTraceToString()) }
+                        }
+                    }, "SrSourceOutput").apply { isDaemon = true; start() }
+                    while (!status.getBoolean("active") && SystemClock.elapsedRealtime() < deadline) {
+                        if (!process.isAlive) {
+                            status = broker.call("status", brief)
+                            check(status.getBoolean("active")) { "SrTelemetryWorker exit=${process.exitValue()} ${sourceLog()}" }
+                            break
+                        }
+                        SystemClock.sleep(50)
+                        status = broker.call("status", brief)
+                    }
+                    check(status.getBoolean("active")) { "SR publisher deadline ${sourceLog()}" }
+                }
             }
             if (!status.getBoolean("foreground")) {
                 val service = ProcessBuilder("/system/bin/am", "start-foreground-service", "--user", "0", "-a", "com.byd.extend.SR_DISTANCE", "-n",
@@ -119,7 +138,7 @@ internal class SrTransport(
                 }
             }
             do {
-                status = broker.call("status")
+                status = broker.call("status", brief)
                 if (status.getBoolean("foreground") && status.getBoolean("client_active") && status.getBoolean("telemetry_ready")) return
                 check(status.getBoolean("active")) { "SR publisher disappeared, exit=${process?.takeUnless { it.isAlive }?.exitValue()} ${sourceLog()}" }
                 SystemClock.sleep(60)
@@ -142,6 +161,7 @@ internal class SrTransport(
         check(info.getLong("epoch") == epoch)
         val renderer = checkNotNull(info.getBinder("scene")) { "Missing SR owner Binder" }
         supportsViewport = info.getBoolean(SrWire.VIEWPORT)
+        supportsDelta = info.getBoolean(SrWire.CONTOUR_DELTA)
         scene = renderer
         renderer.linkToDeath({
             ended.countDown()
@@ -149,7 +169,7 @@ internal class SrTransport(
         }, 0)
     }
 
-    private fun send(operation: Int, bundle: Bundle) {
+    private fun send(operation: Int, bundle: Bundle, renewal: Boolean = false): Boolean {
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
         try {
@@ -157,11 +177,13 @@ internal class SrTransport(
             data.writeBundle(bundle)
             check(checkNotNull(scene).transact(operation, data, reply, 0)) { "SR rejected transaction $operation" }
             reply.readException()
+            return !renewal || reply.readInt() == 1
         } finally { data.recycle(); reply.recycle() }
     }
 
     fun attach(epoch: Long, settings: SrSceneSettings, surface: Surface,
                viewport: SrWire.Viewport?, currentTarget: (Boolean) -> Boolean) {
+        contour.reset()
         current = epoch
         if (scene == null) open(epoch)
         val requested = viewport.takeIf { supportsViewport }
@@ -181,17 +203,41 @@ internal class SrTransport(
 
     fun frame(epoch: Long, settings: SrSceneSettings, samples: FloatArray, expiry: Long) {
         if (current != epoch) return
+        val offset = settings.offset
+        val stroke = settings.strokeDp
+        when (contour.plan(epoch, offset, stroke, samples, expiry, SystemClock.elapsedRealtime(), supportsDelta)) {
+            SrWire.Contour.SKIP -> return
+            SrWire.Contour.RENEW -> {
+                val id = contour.revision()
+                val accepted = send(SrWire.FRAME, SrWire.identify(epoch).apply {
+                    putLong(SrWire.CONTOUR_DELTA, id)
+                    putLong("expiry", expiry)
+                }, renewal = true)
+                if (accepted) {
+                    contour.accepted(epoch, id, offset, stroke, samples, expiry)
+                    return
+                }
+                // The previous geometry expired in transit. Re-send this sample in full.
+            }
+        }
+        val id = contour.revision() + 1
         send(SrWire.FRAME, SrWire.identify(epoch).apply {
-            putInt("offset", settings.offset)
-            putInt("stroke", settings.strokeDp)
+            if (supportsDelta) putLong(SrWire.CONTOUR_DELTA, id)
+            putInt("offset", offset)
+            putInt("stroke", stroke)
             putFloatArray("samples", samples)
             putLong("expiry", expiry)
         })
+        contour.accepted(epoch, id, offset, stroke, samples, expiry)
     }
 
-    fun park() { if (scene != null) send(SrWire.PARK, SrWire.identify(current)) }
+    fun park() {
+        contour.reset()
+        if (scene != null) send(SrWire.PARK, SrWire.identify(current))
+    }
 
     override fun close() {
+        contour.reset()
         retiring = true
         val renderer = scene
         var primary: Exception? = null

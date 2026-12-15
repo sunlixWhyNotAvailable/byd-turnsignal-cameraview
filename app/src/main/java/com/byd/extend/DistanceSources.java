@@ -12,6 +12,7 @@ final class DistanceSources {
 
     void adas(DistanceFrame value) { adas = value; }
     void radar(ParkingRadarState.Snapshot value) { radar = value; }
+    void pauseAdas() { adas = DistanceFrame.unavailable(adas.generation, 0, "paused"); }
     void clear() {
         adas = DistanceFrame.unavailable(adas.generation, 0, "inactive");
         radar = new ParkingRadarState().snapshot();

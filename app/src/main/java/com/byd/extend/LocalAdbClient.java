@@ -22,15 +22,19 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.security.KeyFactory;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.MessageDigest;
 import java.security.PrivateKey;
+import java.security.SecureRandom;
 import java.security.Signature;
 import java.security.interfaces.RSAPrivateCrtKey;
+import java.security.interfaces.RSAPrivateKey;
 import java.security.interfaces.RSAPublicKey;
 import java.security.spec.PKCS8EncodedKeySpec;
+import java.security.spec.RSAKeyGenParameterSpec;
 import java.security.spec.RSAPublicKeySpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.Arrays;
@@ -62,6 +66,8 @@ final class LocalAdbClient {
     private static AsyncServiceLog transportLog;
     private static final Object KEY_LOCK = new Object();
     private static final BouncyCastleProvider RSA_KEY_PROVIDER = new BouncyCastleProvider();
+    // Guarded by KEY_LOCK. This proves only that the two files match, never ADB authorization.
+    private static byte[] verifiedPairDigest;
     private static final Object AUTHORIZATION_LOCK = new Object();
     private static final Object ACCESS_STATE_LOCK = new Object();
     private static final String AUTHORIZED_KEY = "authorized_key";
@@ -185,7 +191,7 @@ final class LocalAdbClient {
             long cancellationToken, long operationGeneration,
             BiConsumer<String, Object[]> eventSink) {
         if (!isCancellationTokenCurrent(cancellationToken)) return Result.superseded();
-        String fingerprint = currentFingerprint(context);
+        String fingerprint = currentFingerprint(context, eventSink);
         invalidateCacheForIdentity(context, fingerprint, operationGeneration);
         boolean authorized;
         synchronized (ACCESS_STATE_LOCK) {
@@ -1150,47 +1156,121 @@ final class LocalAdbClient {
         File privateFile = new File(dir, "adb_key.priv");
         File publicFile = new File(dir, "adb_key.pub");
         if (hasAtomicFile(privateFile)) {
-            PrivateKey privateKey;
+            byte[] encoded = readKey(privateFile, "adb_key_private_read");
             try {
-                // OEM decoders can hide CRT parameters that are present in the saved PKCS8.
-                privateKey = KeyFactory.getInstance("RSA", RSA_KEY_PROVIDER).generatePrivate(
-                        new PKCS8EncodedKeySpec(read(privateFile)));
-            } catch (Throwable error) {
-                throw new IOException("ADB private key is corrupt; refusing replacement", error);
+                return loadSavedPair(encoded, publicFile);
+            } finally {
+                Arrays.fill(encoded, (byte) 0);
             }
-            if (!(privateKey instanceof RSAPrivateCrtKey)) {
-                throw new IOException("ADB private key is not RSA CRT");
-            }
-            RSAPrivateCrtKey rsa = (RSAPrivateCrtKey) privateKey;
-            RSAPublicKey derived = (RSAPublicKey) KeyFactory.getInstance("RSA").generatePublic(
-                    new RSAPublicKeySpec(rsa.getModulus(), rsa.getPublicExponent()));
-            boolean writePublic = true;
-            if (hasAtomicFile(publicFile)) {
-                try {
-                    RSAPublicKey persisted = (RSAPublicKey) KeyFactory.getInstance("RSA")
-                            .generatePublic(new X509EncodedKeySpec(read(publicFile)));
-                    writePublic = !persisted.getModulus().equals(derived.getModulus())
-                            || !persisted.getPublicExponent().equals(derived.getPublicExponent());
-                } catch (Throwable ignored) {
-                    writePublic = true;
-                }
-            }
-            if (writePublic) write(publicFile, derived.getEncoded(), dir);
-            return new KeyPair(derived, privateKey);
         }
         if (hasAtomicFile(publicFile)) {
-            throw new IOException("ADB private key is missing; refusing key replacement");
+            throw new IOException("adb_key_private_missing");
         }
         KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
         generator.initialize(2048);
         KeyPair created = generator.generateKeyPair();
-        write(privateFile, created.getPrivate().getEncoded(), dir);
+        verifyPair(created.getPrivate(), (RSAPublicKey) created.getPublic());
+        byte[] encoded = created.getPrivate().getEncoded();
+        try {
+            write(privateFile, encoded, dir);
+        } finally {
+            Arrays.fill(encoded, (byte) 0);
+        }
         write(publicFile, created.getPublic().getEncoded(), dir);
         return created;
     }
 
+    private static byte[] readKey(File file, String operation) throws IOException {
+        try {
+            return read(file);
+        } catch (IOException | SecurityException error) {
+            throw new IOException(operation, error);
+        }
+    }
+
+    private static KeyPair loadSavedPair(byte[] encoded, File publicFile) throws Exception {
+        RSAPrivateKey privateKey;
+        try {
+            // Preserve CRT parameters when available, even if the OEM decoder hides them.
+            privateKey = (RSAPrivateKey) KeyFactory.getInstance("RSA", RSA_KEY_PROVIDER)
+                    .generatePrivate(new PKCS8EncodedKeySpec(encoded));
+        } catch (Exception error) {
+            throw new IOException("adb_key_private_decode", error);
+        }
+        RSAPrivateCrtKey crt = privateKey instanceof RSAPrivateCrtKey
+                ? (RSAPrivateCrtKey) privateKey : null;
+        KeyFactory factory = KeyFactory.getInstance("RSA");
+        RSAPublicKey publicKey = null;
+        IOException cacheFailure = null;
+        if (hasAtomicFile(publicFile)) {
+            byte[] publicBytes = readKey(publicFile, "adb_key_public_read");
+            try {
+                publicKey = (RSAPublicKey) factory.generatePublic(new X509EncodedKeySpec(publicBytes));
+            } catch (Exception error) {
+                cacheFailure = new IOException("adb_key_public_decode", error);
+                if (crt == null) throw cacheFailure;
+            }
+        }
+        // Only a complete private key can override an existing public cache. If both the
+        // public file and CRT exponent are absent, try F4 and prove it before writing.
+        boolean repair = publicKey == null || (crt != null
+                && (!crt.getModulus().equals(publicKey.getModulus())
+                || !crt.getPublicExponent().equals(publicKey.getPublicExponent())));
+        if (repair) {
+            try {
+                publicKey = (RSAPublicKey) factory.generatePublic(new RSAPublicKeySpec(
+                        privateKey.getModulus(), crt == null ? RSAKeyGenParameterSpec.F4 : crt.getPublicExponent()));
+                verifyPair(privateKey, publicKey);
+                write(publicFile, publicKey.getEncoded(), publicFile.getParentFile());
+            } catch (Exception error) {
+                if (cacheFailure == null) throw error;
+                cacheFailure.addSuppressed(error);
+                throw cacheFailure;
+            }
+        } else {
+            // Short commands and status checks reread both files, often on the same transport.
+            MessageDigest hash = MessageDigest.getInstance("SHA-256");
+            hash.update(encoded);
+            byte[] digest = hash.digest(publicKey.getEncoded());
+            if (verifiedPairDigest == null || !MessageDigest.isEqual(verifiedPairDigest, digest)) {
+                verifyPair(privateKey, publicKey);
+                verifiedPairDigest = digest;
+            }
+        }
+        return new KeyPair(publicKey, privateKey);
+    }
+
+    private static void verifyPair(PrivateKey privateKey, RSAPublicKey publicKey) throws IOException {
+        if (publicKey.getModulus().bitLength() != 2048 || publicKey.getPublicExponent().signum() <= 0
+                || publicKey.getPublicExponent().bitLength() > 32) {
+            throw new IOException("adb_key_public_invalid");
+        }
+        byte[] challenge = new byte[32];
+        byte[] proof;
+        try {
+            new SecureRandom().nextBytes(challenge);
+            Signature signer = Signature.getInstance("SHA256withRSA", RSA_KEY_PROVIDER);
+            signer.initSign(privateKey);
+            signer.update(challenge);
+            proof = signer.sign();
+        } catch (Exception error) {
+            throw new IOException("adb_key_sign_failed", error);
+        }
+        boolean matches;
+        try {
+            Signature verifier = Signature.getInstance("SHA256withRSA");
+            verifier.initVerify(publicKey);
+            verifier.update(challenge);
+            matches = verifier.verify(proof);
+        } catch (Exception error) {
+            throw new IOException("adb_key_verify_failed", error);
+        }
+        if (!matches) throw new IOException("adb_key_pair_mismatch");
+    }
+
     private static boolean hasAtomicFile(File file) {
-        return file.exists() || new File(file.getPath() + ".bak").exists();
+        // An inaccessible file is not permission to generate a replacement identity.
+        return !Files.notExists(file.toPath()) || !Files.notExists(new File(file.getPath() + ".bak").toPath());
     }
 
     private static byte[] read(File file) throws IOException {

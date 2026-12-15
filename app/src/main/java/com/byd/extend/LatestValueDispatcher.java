@@ -9,7 +9,8 @@ final class LatestValueDispatcher<T> {
     private final BiConsumer<T, Long> consume;
     private T pending;
     private boolean scheduled;
-    private long generation, replaced;
+    private volatile long generation;
+    private long replaced;
 
     LatestValueDispatcher(Executor executor, BiConsumer<T, Long> consume) {
         this.executor = executor;
@@ -24,6 +25,14 @@ final class LatestValueDispatcher<T> {
             scheduled = true;
             schedule();
         }
+    }
+
+    // A callback may still be copying its input when clear() retires its generation.
+    long ticket() { return generation; }
+    synchronized boolean offerIfCurrent(long ticket, T value) {
+        if (ticket != generation) return false;
+        offer(value);
+        return true;
     }
 
     synchronized void clear() { pending = null; generation++; }

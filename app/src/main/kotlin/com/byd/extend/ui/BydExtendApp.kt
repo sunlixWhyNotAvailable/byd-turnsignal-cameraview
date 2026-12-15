@@ -440,16 +440,18 @@ private fun SignalsScreen(
         IntegrationIcons.Weather, Icons.AutoMirrored.Outlined.VolumeUp, Icons.Outlined.Refresh,
         Icons.Outlined.Call, Icons.Outlined.Videocam, IntegrationIcons.Tpms)
     ScreenSurface(colors, scroll = false) {
-        PageTitle(strings.tabs[0], strings.text("Виберіть інтеграцію для налаштування",
-            "Choose an integration to configure", "选择要配置的集成功能"), colors)
-        Row(Modifier.fillMaxWidth().weight(1f).padding(top = 8.dp),
+        Row(Modifier.fillMaxWidth().weight(1f),
             horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            CategorySidebar(categories, icons, state.category.ordinal, colors, strings, sidebarScroll) {
-                onAction(BydExtendUiAction.Select(
-                    SelectionTarget.Simple(SelectionId.SignalsCategory), it))
+            Column(Modifier.width(260.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                PageTitle(strings.tabs[0], strings.text("Виберіть інтеграцію для налаштування",
+                    "Choose an integration to configure", "选择要配置的集成功能"), colors)
+                CategorySidebar(categories, icons, state.category.ordinal, colors, strings, sidebarScroll) {
+                    onAction(BydExtendUiAction.Select(
+                        SelectionTarget.Simple(SelectionId.SignalsCategory), it))
+                }
             }
-            BoxWithConstraints(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(8.dp))
-                .border(1.dp, colors.border, RoundedCornerShape(8.dp))
+            BoxWithConstraints(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(12.dp))
+                .border(1.dp, colors.border, RoundedCornerShape(12.dp))
                 .background(colors.surface).padding(12.dp),
                 contentAlignment = Alignment.TopStart) {
                 val avasColumns = if (maxWidth >= 600.dp) 2 else 1
@@ -598,8 +600,8 @@ private fun CategorySidebar(
     categories: List<String>, icons: List<ImageVector>, selected: Int,
     colors: UiPalette, strings: UiStrings, scroll: ScrollState, onSelect: (Int) -> Unit,
 ) {
-    Column(Modifier.width(260.dp).fillMaxHeight().clip(RoundedCornerShape(8.dp))
-        .border(1.dp, colors.border, RoundedCornerShape(8.dp))
+    Column(Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp))
+        .border(1.dp, colors.border, RoundedCornerShape(12.dp))
         .background(colors.panelAlt).padding(horizontal = 8.dp, vertical = 10.dp)) {
         Text(strings.text("КАТЕГОРІЇ", "CATEGORIES", "类别"), color = colors.muted,
             fontSize = 13.sp, fontWeight = FontWeight.SemiBold,

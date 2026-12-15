@@ -77,10 +77,16 @@ internal fun TpmsScreen(p: UiPalette, s: UiStrings, adbReady: Boolean) {
     }
     val open = model::open
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        if (maxWidth >= 800.dp && maxHeight >= 370.dp) {
-            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                CarPanel(model, p, s, Modifier.weight(1f).fillMaxHeight(), open)
-                SetsPanel(model, p, s, Modifier.weight(1f).fillMaxHeight(), open)
+        if (maxWidth >= 800.dp) {
+            // Keep the sets next to the wheels even when system bars reduce the available height.
+            val row = if (maxHeight < 360.dp) {
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).height(360.dp)
+            } else Modifier.fillMaxSize()
+            CompositionLocalProvider(LocalCompactControls provides (maxHeight < 400.dp)) {
+                Row(row, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    CarPanel(model, p, s, Modifier.weight(1f).fillMaxHeight(), open)
+                    SetsPanel(model, p, s, Modifier.weight(1f).fillMaxHeight(), open)
+                }
             }
         } else {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = gap) {
@@ -112,14 +118,13 @@ private fun CarPanel(model: TpmsController, p: UiPalette, s: UiStrings, modifier
             model.refresh()
         }
     }) {
-        if (model.hasSnapshot) {
-            WheelDiagram(sensors, p, s, Modifier.fillMaxWidth().weight(1f), open, model::stage,
-                model.canChange, model.pendingTarget)
-        } else Spacer(Modifier.weight(1f))
+        WheelDiagram(sensors.takeIf { model.hasSnapshot }, p, s, Modifier.fillMaxWidth().weight(1f),
+            open, model::stage, model.canChange, model.pendingTarget)
         val hint = when {
             model.slot in wheels.indices && model.busy -> s.resource(wheels[model.slot])
             model.busy -> s.resource(requireNotNull(model.phase))
             model.error != null -> s.resource(requireNotNull(model.error))
+            !model.hasSnapshot -> ""
             sensors.pending -> s.resource(R.string.tpms_pending, wheels.indices.count { sensors.draft[it] != sensors.car[it] })
             else -> s.resource(R.string.tpms_hint)
         }
@@ -140,15 +145,16 @@ private fun CarPanel(model: TpmsController, p: UiPalette, s: UiStrings, modifier
 }
 
 @Composable
-private fun WheelDiagram(sensors: SensorIds, p: UiPalette, s: UiStrings, modifier: Modifier,
+private fun WheelDiagram(sensors: SensorIds?, p: UiPalette, s: UiStrings, modifier: Modifier,
                          open: (Sheet) -> Unit, stage: (SensorIds) -> Unit, enabled: Boolean, targetIds: List<String>?) {
-    val ids = sensors.draft
     val bounds = remember { Array(4) { Rect.Zero } }
-    var source by remember { mutableStateOf<Int?>(null) }
+    var source by remember(sensors, enabled) { mutableStateOf<Int?>(null) }
     var point by remember { mutableStateOf(Offset.Zero) }
     var grab by remember { mutableStateOf(Offset.Zero) }
     fun wheelAt(at: Offset) = wheels.indices.firstOrNull { bounds[it].contains(at) }
-    fun swap(from: Int, to: Int) = stage(sensors.swap(from, to))
+    fun swap(from: Int, to: Int) {
+        if (sensors != null && enabled) stage(sensors.swap(from, to))
+    }
 
     // A tap belongs to the wheel. Only claim movement after it crosses the drag threshold.
     BoxWithConstraints(modifier.clipToBounds().pointerInput(sensors, enabled) {
@@ -193,16 +199,17 @@ private fun WheelDiagram(sensors: SensorIds, p: UiPalette, s: UiStrings, modifie
                         }
                     }
                 }
-            WheelCard(s.resource(wheels[i]), ids[i], p, tile, i == source || ids[i] != sensors.car[i], i == target,
-                targetIds?.let { it[i] == ids[i] })
+            val id = sensors?.draft?.get(i)
+            WheelCard(s.resource(wheels[i]), id ?: "—", p, tile, i == source || id != sensors?.car?.get(i),
+                i == target, targetIds?.let { it[i] == id })
         }
-        source?.let { from ->
+        if (sensors != null) source?.let { from ->
             val preview = Modifier.align(Alignment.TopStart).width(cardWidth).graphicsLayer {
                 translationX = (point.x - grab.x).coerceIn(0f, (constraints.maxWidth - size.width).coerceAtLeast(0f))
                 translationY = (point.y - grab.y).coerceIn(0f, (constraints.maxHeight - size.height).coerceAtLeast(0f))
                 alpha = 0.82f
             }.shadow(8.dp, shape).clearAndSetSemantics { }
-            WheelCard(s.resource(wheels[from]), ids[from], p, preview, active = true, target = target != null)
+            WheelCard(s.resource(wheels[from]), sensors.draft[from], p, preview, active = true, target = target != null)
         }
     }
 }
@@ -222,7 +229,8 @@ private fun WheelCard(label: String, id: String, p: UiPalette, modifier: Modifie
 
 @Composable
 private fun SetsPanel(model: TpmsController, p: UiPalette, s: UiStrings, modifier: Modifier, open: (Sheet) -> Unit) {
-    Section(s.resource(R.string.tpms_sets), p, modifier, contentSpacing = 8.dp, trailing = {
+    val spacing = if (LocalCompactControls.current) 4.dp else 8.dp
+    Section(s.resource(R.string.tpms_sets), p, modifier, contentSpacing = spacing, trailing = {
         ActionButton(s.resource(R.string.tpms_add), p, icon = Icons.Outlined.Add, primary = true, height = 40.dp, enabled = model.canManage) {
             open(Sheet.Edit(null))
         }

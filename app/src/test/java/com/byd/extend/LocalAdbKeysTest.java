@@ -11,14 +11,17 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.security.KeyFactory;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.MessageDigest;
 import java.security.Signature;
 import java.security.cert.X509Certificate;
 import java.security.interfaces.RSAPrivateCrtKey;
+import java.security.interfaces.RSAPrivateKey;
 import java.security.interfaces.RSAPublicKey;
 import java.security.spec.RSAKeyGenParameterSpec;
+import java.security.spec.RSAPrivateKeySpec;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -27,20 +30,74 @@ public final class LocalAdbKeysTest {
     @Rule public final TemporaryFolder temporary = new TemporaryFolder();
 
     @Test public void persistedIdentityStillSignsAdbTokensAndTlsCertificate() throws Exception {
-        File directory = temporary.newFolder();
-        KeyPair original = generate(RSAKeyGenParameterSpec.F4);
-        Files.write(new File(directory, "adb_key.priv").toPath(), original.getPrivate().getEncoded());
-        Files.write(new File(directory, "adb_key.pub").toPath(), original.getPublic().getEncoded());
-
-        for (int reopen = 0; reopen < 2; reopen++) {
+        for (KeyPair original : new KeyPair[]{generate(RSAKeyGenParameterSpec.F4),
+                withoutCrt(generate(RSAKeyGenParameterSpec.F0))}) {
+            File directory = temporary.newFolder();
+            Files.write(new File(directory, "adb_key.priv").toPath(), original.getPrivate().getEncoded());
+            Files.write(new File(directory, "adb_key.pub").toPath(), original.getPublic().getEncoded());
             KeyPair loaded = LocalAdbClient.loadOrCreateKeys(directory);
             assertIdentityUnchanged(directory, original, loaded);
-            assertTrue(loaded.getPrivate() instanceof RSAPrivateCrtKey);
+            assertEquals(original.getPrivate() instanceof RSAPrivateCrtKey,
+                    loaded.getPrivate() instanceof RSAPrivateCrtKey);
             assertAdbSignature(original, loaded);
-            X509Certificate certificate = AdbTlsIdentity.create(loaded);
+            X509Certificate certificate = AdbTlsIdentity.load(directory).certificate;
             certificate.verify(original.getPublic());
             assertArrayEquals(original.getPublic().getEncoded(), certificate.getPublicKey().getEncoded());
+            AdbTlsIdentity reopened = AdbTlsIdentity.load(directory);
+            assertEquals(certificate, reopened.certificate);
+            assertIdentityUnchanged(directory, original, reopened.keyPair);
+            assertAdbSignature(original, reopened.keyPair);
         }
+    }
+
+    @Test public void nonCrtRecoveryPublishesOnlyAProvenPublicKey() throws Exception {
+        File directory = temporary.newFolder();
+        File priv = new File(directory, "adb_key.priv");
+        File pub = new File(directory, "adb_key.pub");
+        KeyPair original = withoutCrt(generate(RSAKeyGenParameterSpec.F4));
+        Files.write(priv.toPath(), original.getPrivate().getEncoded());
+        assertIdentityUnchanged(directory, original, LocalAdbClient.loadOrCreateKeys(directory));
+
+        // This private key has no stored public exponent. The F4 candidate has the correct modulus
+        // but cannot verify its signature, so recovery must leave both files untouched.
+        KeyPair other = withoutCrt(generate(RSAKeyGenParameterSpec.F0));
+        Files.delete(pub.toPath());
+        Files.write(priv.toPath(), other.getPrivate().getEncoded());
+        assertThrows(IOException.class, () -> LocalAdbClient.loadOrCreateKeys(directory));
+        assertFalse(pub.exists());
+        assertArrayEquals(other.getPrivate().getEncoded(), Files.readAllBytes(priv.toPath()));
+    }
+
+    @Test public void changedNonCrtPairIsRecheckedWithoutReplacingEitherFile() throws Exception {
+        File directory = temporary.newFolder();
+        File priv = new File(directory, "adb_key.priv");
+        File pub = new File(directory, "adb_key.pub");
+        KeyPair original = withoutCrt(generate(RSAKeyGenParameterSpec.F4));
+        KeyPair other = withoutCrt(generate(RSAKeyGenParameterSpec.F4));
+        Files.write(priv.toPath(), original.getPrivate().getEncoded());
+        Files.write(pub.toPath(), original.getPublic().getEncoded());
+        assertAdbSignature(original, LocalAdbClient.loadOrCreateKeys(directory));
+        Files.write(priv.toPath(), other.getPrivate().getEncoded());
+        assertThrows(IOException.class, () -> LocalAdbClient.loadOrCreateKeys(directory));
+        assertArrayEquals(other.getPrivate().getEncoded(), Files.readAllBytes(priv.toPath()));
+        assertArrayEquals(original.getPublic().getEncoded(), Files.readAllBytes(pub.toPath()));
+
+        Files.write(priv.toPath(), original.getPrivate().getEncoded());
+        assertAdbSignature(original, LocalAdbClient.loadOrCreateKeys(directory));
+        Files.write(pub.toPath(), other.getPublic().getEncoded());
+        assertThrows(IOException.class, () -> AdbTlsIdentity.load(directory));
+        assertArrayEquals(original.getPrivate().getEncoded(), Files.readAllBytes(priv.toPath()));
+        assertArrayEquals(other.getPublic().getEncoded(), Files.readAllBytes(pub.toPath()));
+    }
+
+    @Test public void matchingButUndersizedRsaPairCannotBeUsedForAdb() throws Exception {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(1024);
+        KeyPair small = generator.generateKeyPair();
+        File directory = temporary.newFolder();
+        Files.write(new File(directory, "adb_key.priv").toPath(), small.getPrivate().getEncoded());
+        Files.write(new File(directory, "adb_key.pub").toPath(), small.getPublic().getEncoded());
+        assertThrows(IOException.class, () -> LocalAdbClient.loadOrCreateKeys(directory));
     }
 
     @Test public void newlyCreatedIdentitySurvivesReload() throws Exception {
@@ -98,6 +155,12 @@ public final class LocalAdbKeysTest {
         assertThrows(IOException.class, () -> LocalAdbClient.loadOrCreateKeys(directory));
         assertFalse(new File(directory, "adb_key.priv").exists());
         assertArrayEquals(publicKey, Files.readAllBytes(new File(directory, "adb_key.pub").toPath()));
+    }
+
+    private static KeyPair withoutCrt(KeyPair pair) throws Exception {
+        RSAPrivateKey rsa = (RSAPrivateKey) pair.getPrivate();
+        return new KeyPair(pair.getPublic(), KeyFactory.getInstance("RSA").generatePrivate(
+                new RSAPrivateKeySpec(rsa.getModulus(), rsa.getPrivateExponent())));
     }
 
     private static KeyPair generate(java.math.BigInteger exponent) throws Exception {
