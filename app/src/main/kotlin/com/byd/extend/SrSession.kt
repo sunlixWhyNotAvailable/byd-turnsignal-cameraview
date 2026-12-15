@@ -5,6 +5,8 @@ import android.content.pm.PackageManager
 import android.os.*
 import android.view.Surface
 import com.byd.extend.sr.SrWire
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 
 /** Called on the distance handler. Provider acquisition, renderer changes and mesh projection
  * run on a separate queue, with at most one pending measurement. */
@@ -16,7 +18,23 @@ internal class SrSession(
     private val reconcile: () -> Unit = {},
 ) {
     data class Target(val id: Long, val surface: Surface, val settings: SrSceneSettings,
-        val viewport: SrWire.Viewport? = null)
+        private val widget: SrWidgetSurface? = null) {
+        val viewport = widget?.viewport
+
+        // Called by the SR worker after capability negotiation. Only the worker waits.
+        fun prepareBuffer(owner: Handler, nativeCrop: Boolean, current: () -> Boolean): Boolean {
+            val view = widget ?: return current()
+            val prepare = FutureTask {
+                current() && view.prepareBuffer(id, surface, nativeCrop)
+            }
+            check(owner.post(prepare)) { "SR buffer owner stopped for target=$id" }
+            try {
+                return prepare.get(SrWire.START_MS.toLong(), TimeUnit.MILLISECONDS) && current()
+            } finally {
+                prepare.cancel(false)
+            }
+        }
+    }
     private data class Sample(val epoch: Long, val frame: DistanceFrame, val settings: DistanceWidgetSettings)
     private val thread = HandlerThread("distance-sr").apply { start() }
     private val worker = Handler(thread.looper)
@@ -27,7 +45,7 @@ internal class SrSession(
     private var installation: String? = null // SR worker only
     private val recovery = SrRecovery()
     private var target: Target? = null
-    private var stage = SrWire.HIDDEN
+    @Volatile private var stage = SrWire.HIDDEN
     private var detail = ""
     private var startedAt = 0L
     private var readyModel: Pair<SrCar, SrPaint>? = null
@@ -120,10 +138,9 @@ internal class SrSession(
             }
         }
         link.attach(ticket, next.settings, next.surface, next.viewport) { nativeCrop ->
-            if (ticket != epoch) false else {
-                projectedEpoch = if (nativeCrop) ticket else -1L
-                true
-            }
+            val ready = next.prepareBuffer(handler, nativeCrop) { ticket == epoch && stage == SrWire.LOADING }
+            if (ready) projectedEpoch = if (nativeCrop) ticket else -1L
+            ready
         }
     }
 

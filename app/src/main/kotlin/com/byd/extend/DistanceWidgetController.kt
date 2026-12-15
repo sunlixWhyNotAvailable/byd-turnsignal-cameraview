@@ -156,7 +156,7 @@ class DistanceWidgetController internal constructor(
         val widget = host.scene ?: SrWidgetSurface(context, floating = true).also { widget ->
             host.scene = widget
             widget.target = { id, surface, scene ->
-                host.output = surface?.let { SrSession.Target(id, it, scene, widget.viewport) }
+                host.output = surface?.let { SrSession.Target(id, it, scene, widget) }
                 if (surface == null) host.ready = false
                 handler.post { if (!stopped) render() }
             }

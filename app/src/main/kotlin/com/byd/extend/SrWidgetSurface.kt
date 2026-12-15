@@ -36,8 +36,10 @@ internal class SrWidgetSurface @JvmOverloads constructor(context: Context, priva
     private var radius = 0f
     private var scene = SrSceneSettings()
     private var output: Surface? = null
+    private var consumer: SurfaceTexture? = null
     private var bufferWidth = 0
     private var bufferHeight = 0
+    private var nativeBuffer = false
     private var projected = false
     private val black = Paint().apply { color = Color.BLACK }
     private val outside = Path()
@@ -47,13 +49,21 @@ internal class SrWidgetSurface @JvmOverloads constructor(context: Context, priva
     fun useProjection(enabled: Boolean) {
         if (projected == enabled || !floating) return
         projected = enabled
-        texture.surfaceTexture?.let { setBufferSize(it) }
         transform()
         invalidate()
     }
 
+    // Grit queries the consumer default while registering the Surface, before it can report READY.
+    fun prepareBuffer(id: Long, surface: Surface, nativeCrop: Boolean): Boolean {
+        val buffer = consumer ?: return false
+        if (!floating || ticket != id || output !== surface) return false
+        nativeBuffer = nativeCrop
+        setBufferSize(buffer)
+        return true
+    }
+
     private fun setBufferSize(buffer: SurfaceTexture) {
-        if (projected) buffer.setDefaultBufferSize(bufferWidth, bufferHeight)
+        if (nativeBuffer) buffer.setDefaultBufferSize(bufferWidth, bufferHeight)
         else buffer.setDefaultBufferSize(SrWire.WIDTH, SrWire.HEIGHT)
     }
     private var stage = SrWire.HIDDEN
@@ -155,6 +165,8 @@ internal class SrWidgetSurface @JvmOverloads constructor(context: Context, priva
     }
 
     override fun onSurfaceTextureAvailable(buffer: SurfaceTexture, width: Int, height: Int) {
+        consumer = buffer
+        nativeBuffer = floating
         bufferWidth = width
         bufferHeight = height
         setBufferSize(buffer)
@@ -172,6 +184,7 @@ internal class SrWidgetSurface @JvmOverloads constructor(context: Context, priva
     }
     override fun onSurfaceTextureDestroyed(buffer: SurfaceTexture): Boolean {
         removeCallbacks(checkFrames)
+        consumer = null
         target(ticket, null, scene)
         output?.release()
         output = null

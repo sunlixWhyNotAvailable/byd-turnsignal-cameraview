@@ -4,6 +4,8 @@ import android.app.Application
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.Parcel
 import android.view.TextureView
 import android.widget.FrameLayout
@@ -14,11 +16,85 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], application = Application::class)
 class SrViewportTest {
+    // Observe the actual call to the consumer. No renderer status or Binder reply is simulated.
+    private class ObservedTexture : SurfaceTexture(0) {
+        val changes = mutableListOf<Pair<Int, Int>>()
+        var writer: Thread? = null
+        override fun setDefaultBufferSize(width: Int, height: Int) {
+            super.setDefaultBufferSize(width, height)
+            writer = Thread.currentThread()
+            changes += width to height
+        }
+    }
+
+    @Test fun floatingBufferIsSizedOnItsOwnerBeforeReadyAndRecheckedOnEachAttachment() {
+        val thread = HandlerThread("distance-test").apply { start() }
+        val owner = Handler(thread.looper)
+        fun <T> onOwner(block: () -> T): T {
+            val action = FutureTask { block() }
+            assertTrue(owner.post(action))
+            return action.get(5, TimeUnit.SECONDS)
+        }
+        val buffer = ObservedTexture()
+        val config = DistanceWidgetSettings().selectSr(true).copy(
+            sr = SrSceneSettings(width = 40, height = 45, zoom = 140, panY = -30))
+        lateinit var target: SrSession.Target
+        val view = onOwner {
+            SrWidgetSurface(RuntimeEnvironment.getApplication(), floating = true).apply {
+                layout(0, 0, 384, 243)
+                configure(config, 0f, 1f)
+                this.target = { id, surface, scene ->
+                    if (surface != null) target = SrSession.Target(id, surface, scene, this)
+                }
+                onSurfaceTextureAvailable(buffer, 384, 243)
+            }
+        }
+        try {
+            val first = target
+            assertEquals(384 to 243, buffer.changes.last())
+            assertTrue(first.prepareBuffer(owner, true) { true })
+            assertSame(thread, buffer.writer)
+            assertEquals(384 to 243, buffer.changes.last())
+            onOwner {
+                val texture = view.getChildAt(0) as TextureView
+                assertFalse(texture.getTransform(Matrix()).isIdentity)
+                view.useProjection(true)
+                assertTrue(texture.getTransform(Matrix()).isIdentity)
+            }
+            // The same Surface can be attached after PARK or after replacing SR with a legacy APK.
+            assertTrue(first.prepareBuffer(owner, false) { true })
+            assertEquals(1920 to 1080, buffer.changes.last())
+            onOwner { view.onSurfaceTextureSizeChanged(buffer, 384, 243) }
+            assertEquals(1920 to 1080, buffer.changes.last())
+            assertTrue(first.prepareBuffer(owner, true) { true })
+            assertEquals(384 to 243, buffer.changes.last())
+            onOwner {
+                android.os.SystemClock.sleep(1)
+                view.onSurfaceTextureSizeChanged(buffer, 415, 281)
+            }
+            val resized = target
+            val calls = buffer.changes.size
+            assertFalse(first.prepareBuffer(owner, false) { true })
+            assertFalse(resized.prepareBuffer(owner, false) { false })
+            assertEquals(calls, buffer.changes.size)
+            assertTrue(resized.prepareBuffer(owner, true) { true })
+            assertEquals(415 to 281, buffer.changes.last())
+            onOwner { view.onSurfaceTextureDestroyed(buffer) }
+            assertFalse(resized.prepareBuffer(owner, false) { true })
+        } finally {
+            onOwner { if (view.ticket != 0L) view.onSurfaceTextureDestroyed(buffer) }
+            buffer.release()
+            thread.quitSafely()
+        }
+    }
+
     @Test fun attachParcelMapsOriginalIviPixelsToActualFloatingBounds() {
         for ((dw, dh) in listOf(1920 to 1080, 2560 to 1600, 1341 to 727)) {
             for (sr in listOf(SrSceneSettings(),
@@ -68,9 +144,10 @@ class SrViewportTest {
             view.layout(0, 0, 377, 284)
             view.configure(base, 0f, 1f)
             val texture = view.getChildAt(0) as TextureView
-            val buffer = SurfaceTexture(0)
+            val buffer = ObservedTexture()
             try {
                 view.onSurfaceTextureAvailable(buffer, 377, 284)
+                assertEquals(if (floating) 377 to 284 else 1920 to 1080, buffer.changes.last())
                 val first = view.ticket
                 assertTrue(first > 0)
                 assertEquals(floating, view.viewport != null)
@@ -89,6 +166,7 @@ class SrViewportTest {
                 assertEquals(updated, view.ticket)
                 android.os.SystemClock.sleep(1)
                 view.onSurfaceTextureSizeChanged(buffer, 412, 306)
+                assertEquals(if (floating) 412 to 306 else 1920 to 1080, buffer.changes.last())
                 assertEquals(floating, updated != view.ticket)
                 if (floating) {
                     assertEquals(412, view.viewport!!.width)
