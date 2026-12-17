@@ -40,6 +40,16 @@ internal data class SensorIds(
 
     fun edit(index: Int, value: String) = copy(draft = draft.toMutableList().apply { set(index, value) })
 
+    // Compare with the last vehicle read, even after several swaps. A new ID has no prior position.
+    fun movements(): Map<Int, Int> = buildMap {
+        // An interrupted write may leave duplicate IDs in a read-only snapshot.
+        if (!pending) return@buildMap
+        car.forEachIndexed { from, id ->
+            val to = draft.indexOf(id)
+            if (to >= 0 && to != from) put(from, to)
+        }
+    }
+
     fun applyDraft() = copy(car = draft)
     fun restore() = SensorIds(baseline)
 }

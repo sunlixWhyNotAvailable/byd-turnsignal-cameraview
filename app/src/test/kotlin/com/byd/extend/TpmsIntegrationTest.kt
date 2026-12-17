@@ -59,6 +59,18 @@ class TpmsIntegrationTest {
             assertThrows(IllegalStateException::class.java) { TpmsData.requireStationary(2, 1, speed, 1) }
     }
 
+    @Test fun tracksSensorDestinationsFromTheLastReadAcrossEditsAndSwaps() {
+        val initial = SensorIds(wheels)
+        val pair = initial.swap(0, 3)
+        assertEquals(mapOf(0 to 3, 3 to 0), pair.movements())
+        assertTrue(pair.swap(3, 0).movements().isEmpty())
+        val rotation = pair.swap(3, 2).swap(2, 1)
+        assertEquals(mapOf(0 to 1, 1 to 2, 2 to 3, 3 to 0), rotation.movements())
+        assertEquals(mapOf(1 to 2, 2 to 3, 3 to 0), rotation.edit(1, "0000000A").movements())
+        assertTrue(rotation.applyDraft().movements().isEmpty())
+        assertTrue(rotation.restore().movements().isEmpty())
+    }
+
     @Test fun restoresConfirmedSetAfterBatchEditEvenWhenThePresetIsRemoved() {
         val start = TpmsLocal().reconcile(he, wheels)
         val winter = wheels.reversed()
@@ -82,6 +94,7 @@ class TpmsIntegrationTest {
         val local = TpmsLocal.decode(pending.encode())
         for (n in 1..3) {
             val interrupted = target.take(n) + wheels.drop(n)
+            assertTrue(SensorIds(interrupted).movements().isEmpty())
             assertEquals(local, local.reconcile(he, interrupted))
             assertFalse(TpmsData.partial(wheels, target, interrupted, n - 2))
             assertTrue(TpmsData.partial(wheels, target, interrupted, n - 1))

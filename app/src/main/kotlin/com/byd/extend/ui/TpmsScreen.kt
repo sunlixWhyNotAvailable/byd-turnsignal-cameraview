@@ -1,5 +1,6 @@
 package com.byd.extend.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,7 +30,10 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInParent
@@ -147,7 +151,7 @@ private fun CarPanel(model: TpmsController, p: UiPalette, s: UiStrings, modifier
 @Composable
 private fun WheelDiagram(sensors: SensorIds?, p: UiPalette, s: UiStrings, modifier: Modifier,
                          open: (Sheet) -> Unit, stage: (SensorIds) -> Unit, enabled: Boolean, targetIds: List<String>?) {
-    val bounds = remember { Array(4) { Rect.Zero } }
+    val bounds = remember { List(wheels.size) { Rect.Zero }.toMutableStateList() }
     var source by remember(sensors, enabled) { mutableStateOf<Int?>(null) }
     var point by remember { mutableStateOf(Offset.Zero) }
     var grab by remember { mutableStateOf(Offset.Zero) }
@@ -183,9 +187,22 @@ private fun WheelDiagram(sensors: SensorIds?, p: UiPalette, s: UiStrings, modifi
         }
     }, contentAlignment = Alignment.Center) {
         val picture = minOf(maxHeight, maxWidth * 0.68f)
-        Image(painterResource(R.drawable.distance_car_uke_white), null, Modifier.size(picture))
         val cardWidth = (maxWidth - picture * 0.48f) / 2
-        val target = source?.let { from -> wheelAt(point)?.takeIf { it != from } }
+        val dragged = source
+        val target = dragged?.let { from -> wheelAt(point)?.takeIf { it != from } }
+        val moves = remember(sensors, dragged, target) {
+            val preview = if (dragged != null && target != null) sensors?.swap(dragged, target) else sensors
+            preview?.movements().orEmpty()
+        }
+        Image(painterResource(R.drawable.tpms_vehicle), null, Modifier.height(picture).width(picture * 0.48f),
+            alpha = if (moves.isEmpty()) 1f else 0.60f)
+        if (moves.isNotEmpty()) Canvas(Modifier.matchParentSize()) {
+            for ((from, to) in moves) {
+                val exchange = moves[to] == from
+                if (exchange && from > to) continue
+                drawWheelMove(bounds[from], bounds[to], exchange, p)
+            }
+        }
         for (i in wheels.indices) {
             val edge = if (i % 2 == 0) Alignment.CenterStart else Alignment.CenterEnd
             val tile = Modifier.align(edge).offset(y = if (i < 2) -maxHeight / 4 else maxHeight / 4)
@@ -212,6 +229,39 @@ private fun WheelDiagram(sensors: SensorIds?, p: UiPalette, s: UiStrings, modifi
             WheelCard(s.resource(wheels[from]), sensors.draft[from], p, preview, active = true, target = target != null)
         }
     }
+}
+
+private fun DrawScope.drawWheelMove(from: Rect, to: Rect, exchange: Boolean, p: UiPalette) {
+    if (from.isEmpty || to.isEmpty) return
+    // Keep arrows between the cards. Separate the horizontal and diagonal ends of a rotation.
+    fun anchor(a: Rect, b: Rect): Offset {
+        if (a.center.x == b.center.x) return if (a.center.y < b.center.y) a.bottomCenter else a.topCenter
+        val x = if (a.center.x < b.center.x) a.right else a.left
+        val dy = (b.center.y - a.center.y).coerceIn(-a.height / 4, a.height / 4)
+        return Offset(x, a.center.y + dy)
+    }
+    val start = anchor(from, to)
+    val end = anchor(to, from)
+    val length = (end - start).getDistance()
+    if (length <= 0f) return
+    val direction = (end - start) / length
+    val head = minOf(9.dp.toPx(), length / 4)
+    val wing = Offset(-direction.y, direction.x) * (head * 0.75f)
+    val inset = direction * (head * 0.55f)
+    val line = Path()
+    fun arrowhead(tip: Offset, back: Offset) {
+        val base = tip + back * head
+        line.moveTo(base.x - wing.x, base.y - wing.y)
+        line.lineTo(tip.x, tip.y)
+        line.lineTo(base.x + wing.x, base.y + wing.y)
+    }
+    line.moveTo(start.x + inset.x, start.y + inset.y)
+    line.lineTo(end.x - inset.x, end.y - inset.y)
+    arrowhead(end - inset, -direction)
+    if (exchange) arrowhead(start + inset, direction)
+    // A contrasting outline also separates intersecting diagonal paths.
+    drawPath(line, p.panel, style = Stroke(6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+    drawPath(line, p.accent, style = Stroke(3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
 }
 
 @Composable
