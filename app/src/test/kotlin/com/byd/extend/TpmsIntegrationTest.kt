@@ -3,6 +3,7 @@ package com.byd.extend
 import com.byd.extend.ui.Operation
 import com.byd.extend.ui.SensorIds
 import com.byd.extend.ui.Sheet
+import com.byd.extend.ui.TpmsCheck
 import com.byd.extend.ui.TpmsLocal
 import com.byd.extend.ui.TpmsStore
 import com.byd.extend.ui.WheelSet
@@ -52,15 +53,29 @@ class TpmsIntegrationTest {
             assertThrows(IllegalArgumentException::class.java) {
                 TpmsClient.Plan(he, wheels, listOf(id) + wheels.drop(1), null)
             }
-        TpmsData.requireStationary(2, 1, 0f, 1)
-        assertThrows(IllegalStateException::class.java) { TpmsData.requireStationary(0, 1, 0f, 1) }
-        assertThrows(IllegalStateException::class.java) { TpmsData.requireStationary(2, 1, 0f, 2) }
-        for (speed in listOf(0.01f, Float.NaN))
-            assertThrows(IllegalStateException::class.java) { TpmsData.requireStationary(2, 1, speed, 1) }
+        assertTrue(TpmsTelemetry.powered(2) && TpmsTelemetry.parked(1) && TpmsTelemetry.stopped(0f))
+        assertFalse(TpmsTelemetry.powered(0))
+        for (gear in 2..4) assertFalse(TpmsTelemetry.parked(gear))
+        assertFalse(TpmsTelemetry.stopped(0.01f))
+        assertThrows(java.io.IOException::class.java) { TpmsTelemetry.stopped(Float.NaN) }
+        assertThrows(java.io.IOException::class.java) { TpmsTelemetry.powered(-1) }
+        assertThrows(java.io.IOException::class.java) { TpmsTelemetry.parked(-1) }
+        val ready = TpmsCheck(TpmsClient.Problem.NONE, 1000L)
+        assertEquals(TpmsClient.Problem.NONE, ready.current(1500L))
+        assertEquals(TpmsClient.Problem.TELEMETRY_UNAVAILABLE, ready.current(2000L))
     }
 
     @Test fun tracksSensorDestinationsFromTheLastReadAcrossEditsAndSwaps() {
         val initial = SensorIds(wheels)
+        val edited = initial.edit(1, TpmsData.id("0000000a"))
+        assertNull(edited.exchangeTarget(1, "0000000A"))
+        assertNull(edited.exchangeTarget(3, wheels[1]))
+        val other = requireNotNull(edited.exchangeTarget(3, "0000000A"))
+        assertEquals(1, other)
+        assertEquals(wheels[3], edited.draft[3])
+        val confirmed = edited.swap(3, other)
+        assertEquals(listOf(wheels[0], wheels[3], wheels[2], "0000000A"), confirmed.draft)
+        assertEquals(mapOf(3 to 1), confirmed.movements())
         val pair = initial.swap(0, 3)
         assertEquals(mapOf(0 to 3, 3 to 0), pair.movements())
         assertTrue(pair.swap(3, 0).movements().isEmpty())

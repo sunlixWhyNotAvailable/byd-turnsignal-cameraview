@@ -99,9 +99,31 @@ internal class TpmsController private constructor(context: Context) {
         }
     }
 
-    fun confirm(write: Sheet.Write) {
+    suspend fun checkVehicle(): Problem = try {
+        withContext(Dispatchers.IO) {
+            val client = TpmsClient()
+            val started = SystemClock.elapsedRealtime()
+            var result = client.checkVehicle()
+            while (result.phase == Phase.CHECKING) {
+                if (SystemClock.elapsedRealtime() - started >= TpmsCheck.VALID_MS)
+                    throw IOException("TPMS vehicle check exceeded freshness window, ref=" + client.reference)
+                delay(40)
+                result = client.status()
+            }
+            if (result.phase != Phase.DONE || result.problem == Problem.INTERRUPTED)
+                throw IOException("TPMS vehicle check ${result.phase} ${result.problem}, ref=" + client.reference)
+            result.problem
+        }
+    } catch (failure: Exception) {
+        if (failure is CancellationException) throw failure
+        report("check_vehicle", failure)
+        Problem.TELEMETRY_UNAVAILABLE
+    }
+
+    fun confirm(write: Sheet.Write, check: TpmsCheck) {
         val recovering = write.operation == Operation.Recover
-        if (sheet != write || !(if (recovering) canRecover else canChange)) return
+        if (sheet !== write || check.current(SystemClock.elapsedRealtime()) != Problem.NONE ||
+            !(if (recovering) canRecover else canChange)) return
         launch(R.string.tpms_saving) {
             if (car == write.result.car) {
                 // Installing an already matching set changes only the local restore point.
@@ -230,6 +252,7 @@ internal class TpmsController private constructor(context: Context) {
             Problem.NONE -> null
             Problem.UNSUPPORTED -> R.string.tpms_unsupported
             Problem.STATIONARY -> R.string.tpms_stationary
+            Problem.TELEMETRY_UNAVAILABLE -> R.string.tpms_telemetry_unavailable
             Problem.CHANGED -> R.string.tpms_changed
             Problem.COOLDOWN -> R.string.tpms_cooldown
             Problem.DIAGNOSTICS -> R.string.tpms_diagnostics
@@ -255,10 +278,12 @@ internal class TpmsController private constructor(context: Context) {
             sameBlock && actual != write?.result?.car
         sensors = SensorIds(actual, baseline, if (keepDraft) previous.draft else actual)
         block = identity
+        val vehicleCheckFailed = result.problem == Problem.STATIONARY || result.problem == Problem.TELEMETRY_UNAVAILABLE
         error = when {
             !TpmsData.supportedIdentity(identity) -> R.string.tpms_unsupported
-            issue != null && result.problem != Problem.UNCONFIRMED -> issue
+            issue != null && result.problem != Problem.UNCONFIRMED && !vehicleCheckFailed -> issue
             canReconcilePartial(identity, actual) -> R.string.tpms_partial
+            vehicleCheckFailed -> issue
             pending != null || duplicate -> R.string.tpms_unconfirmed
             issue != null -> issue
             write != null && actual != write.result.car -> R.string.tpms_write_error

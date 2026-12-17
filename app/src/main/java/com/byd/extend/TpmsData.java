@@ -110,10 +110,4 @@ public final class TpmsData {
             throw new IllegalStateException("Not an intermediate state of the interrupted change");
         if (current.equals(target)) throw new IllegalArgumentException("No ID changes requested");
     }
-
-    static void requireStationary(int power, int gear, float speed, int confirmedGear) {
-        if (power < 1 || power > 4 || gear != 1 || speed != 0f || confirmedGear != 1)
-            throw new IllegalStateException("Requires power on, P and zero speed: power=" + power
-                    + " gear=" + gear + " speed=" + speed + " secondGear=" + confirmedGear);
-    }
 }

@@ -3,8 +3,6 @@ package com.byd.extend;
 import android.content.Context;
 import android.hardware.bydauto.BYDAutoEventValue;
 import android.hardware.bydauto.mqtt.AbsBYDAutoMqttListener;
-import android.os.IBinder;
-import android.os.Parcel;
 import android.os.SystemClock;
 import android.system.Os;
 import android.util.AtomicFile;
@@ -33,7 +31,6 @@ final class TpmsJob {
     private final long started = SystemClock.elapsedRealtime();
     private final Listener listener = new Listener();
     private volatile Throwable callbackError;
-    private IBinder autoservice;
     private Object device;
     private Method sendMethod, unregister;
     private boolean registered, sessionSent, sessionExited, exitAttempted, foreign, attempted;
@@ -71,8 +68,6 @@ final class TpmsJob {
 
     Result run(Context context) {
         try {
-            autoservice = (IBinder) call(Class.forName("android.os.ServiceManager").getMethod("getService", String.class), null, "autoservice");
-            if (autoservice == null) throw new IOException("autoservice unavailable");
             guard(false);
             Class<?> type = Class.forName("android.hardware.bydauto.mqtt.BYDAutoMqttDevice");
             device = call(type.getMethod("getInstance", Context.class), null, context);
@@ -143,7 +138,8 @@ final class TpmsJob {
                 if (incomplete == null) incomplete = error;
                 else incomplete.addSuppressed(error);
                 if (foreign || callbackError != null || host.stopping() || failure instanceof InterruptedException
-                        || problem == Problem.STATIONARY || problem == Problem.DIAGNOSTICS
+                        || problem == Problem.STATIONARY || problem == Problem.TELEMETRY_UNAVAILABLE
+                        || problem == Problem.DIAGNOSTICS
                         || problem == Problem.COOLDOWN) break;
             }
         }
@@ -334,6 +330,14 @@ final class TpmsJob {
         }
     }
     private void guard(boolean stationary) throws Exception {
+        if (stationary) {
+            Problem condition = TpmsTelemetry.check(log, ref, step);
+            if (condition != Problem.NONE) {
+                problem = condition;
+                throw new IOException("TPMS vehicle check: " + condition);
+            }
+            if (host.stopping()) throw new IOException("Helper stopped during TPMS vehicle check");
+        }
         String state = (String) call(Class.forName("android.os.SystemProperties").getMethod("get", String.class),
                 null, "sys.diagmgrsrv.task_bk");
         if (!"r@-1_0&w@-1_0".equals(state)) {
@@ -341,33 +345,6 @@ final class TpmsJob {
             throw new IOException("Diagnostic manager busy/unknown: " + state);
         }
         if (callbackError != null) throw new IOException("OEM listener failed", callbackError);
-        if (stationary) {
-            try {
-                TpmsData.requireStationary(readInt(1001, 315621418, 5), readInt(1011, 555745336, 5),
-                        speed(), readInt(1011, 555745336, 5));
-            } catch (Exception error) {
-                problem = Problem.STATIONARY;
-                throw error;
-            }
-        }
-    }
-    private float speed() throws Exception {
-        float value = Float.intBitsToFloat(readInt(1013, -1807745016, 7));
-        if (!Float.isFinite(value) || value < 0 || value > 300) throw new IOException("Invalid live speed: " + value);
-        return value;
-    }
-    private int readInt(int device, int fid, int transaction) throws Exception {
-        Parcel data = Parcel.obtain(), reply = Parcel.obtain();
-        try {
-            data.writeInterfaceToken(autoservice.getInterfaceDescriptor());
-            data.writeInt(device);
-            data.writeInt(fid);
-            if (!autoservice.transact(transaction, data, reply, 0) || reply.dataAvail() < 8)
-                throw new IOException("Telemetry missing device=" + device + " fid=" + fid);
-            int status = reply.readInt(), value = reply.readInt();
-            if (status != 0) throw new IOException("Telemetry rc=" + status + " device=" + device + " fid=" + fid);
-            return value;
-        } finally { data.recycle(); reply.recycle(); }
     }
     private static Object call(Method method, Object target, Object... args) throws Exception {
         try { return method.invoke(target, args); }

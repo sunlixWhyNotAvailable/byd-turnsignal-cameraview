@@ -2,6 +2,7 @@ package com.byd.extend.ui
 
 import android.util.AtomicFile
 import com.byd.extend.R
+import com.byd.extend.TpmsClient.Problem
 import com.byd.extend.TpmsData
 import org.json.JSONArray
 import org.json.JSONObject
@@ -40,6 +41,9 @@ internal data class SensorIds(
 
     fun edit(index: Int, value: String) = copy(draft = draft.toMutableList().apply { set(index, value) })
 
+    fun exchangeTarget(index: Int, value: String): Int? =
+        draft.indices.singleOrNull { it != index && draft[it] == value }
+
     // Compare with the last vehicle read, even after several swaps. A new ID has no prior position.
     fun movements(): Map<Int, Int> = buildMap {
         // An interrupted write may leave duplicate IDs in a read-only snapshot.
@@ -54,6 +58,16 @@ internal data class SensorIds(
     fun restore() = SensorIds(baseline)
 }
 
+/** Time is measured from the start of the request, including any delay getting a reply. */
+internal data class TpmsCheck(val problem: Problem?, val startedMs: Long) {
+    fun current(nowMs: Long): Problem? =
+        if (nowMs - startedMs in 0L until VALID_MS) problem else Problem.TELEMETRY_UNAVAILABLE
+
+    companion object {
+        const val INTERVAL_MS = 500L
+        const val VALID_MS = 2 * INTERVAL_MS
+    }
+}
 
 internal sealed interface Sheet {
     data class View(val set: WheelSet) : Sheet

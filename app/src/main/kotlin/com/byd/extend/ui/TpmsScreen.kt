@@ -1,5 +1,6 @@
 package com.byd.extend.ui
 
+import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -55,8 +56,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.byd.extend.R
+import com.byd.extend.TpmsClient.Problem
 import com.byd.extend.ui.icons.Visibility
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.graphics.Color
@@ -343,15 +350,17 @@ private fun WriteWarning(p: UiPalette, s: UiStrings) {
 @Composable
 private fun TpmsDialog(action: Sheet, model: TpmsController, p: UiPalette, s: UiStrings,
                        open: (Sheet) -> Unit, close: () -> Unit) {
+    var confirmingSwap by remember(action) { mutableStateOf(false) }
+    val dismiss = { if (confirmingSwap) confirmingSwap = false else close() }
     val title = when (action) {
         is Sheet.View -> action.set.title(s)
         is Sheet.Edit -> s.resource(if (action.set == null) R.string.tpms_new else R.string.tpms_edit)
         is Sheet.Remove -> s.resource(R.string.tpms_remove, action.set.title(s))
         is Sheet.Copy -> s.resource(R.string.tpms_replace, action.set.title(s))
-        is Sheet.Wheel -> s.resource(wheels[action.index])
+        is Sheet.Wheel -> s.resource(if (confirmingSwap) R.string.tpms_swap_title else wheels[action.index])
         is Sheet.Write -> s.resource(action.operation.label)
     }
-    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.imePadding().padding(16.dp).widthIn(max = 560.dp).fillMaxWidth().clip(shape)
             .background(p.surface).border(1.dp, p.borderStrong, shape)
             .verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -386,13 +395,30 @@ private fun TpmsDialog(action: Sheet, model: TpmsController, p: UiPalette, s: Ui
                 is Sheet.Wheel -> {
                     val current = model.sensors
                     var value by remember { mutableStateOf(current.draft[action.index]) }
-                    val next = current.edit(action.index, value)
-                    val error = next.draft.problem(s)
-                    IdInput(s.resource(R.string.tpms_sensor), value, p, hex = true, invalid = error != null) { value = it }
-                    Text(error ?: s.resource(R.string.tpms_format), color = if (error != null) p.red else p.muted)
-                    DialogActions(p, s, R.string.done, close, enabled = error == null && next != current) {
-                        model.stage(next)
-                        close()
+                    val other = current.exchangeTarget(action.index, value)
+                    if (confirmingSwap && other != null) {
+                        Text(s.resource(R.string.tpms_swap_hint), color = p.muted)
+                        Text(s.resource(wheels[action.index]) + " ↔ " + s.resource(wheels[other]),
+                            color = p.text, fontWeight = FontWeight.Bold)
+                        DialogActions(p, s, R.string.tpms_swap, dismiss, enabled = model.canChange) {
+                            model.stage(current.swap(action.index, other))
+                            close()
+                        }
+                    } else {
+                        val next = current.edit(action.index, value)
+                        val error = if (other == null) next.draft.problem(s) else null
+                        IdInput(s.resource(R.string.tpms_sensor), value, p, hex = true, invalid = error != null) { value = it }
+                        val hint = if (other == null) s.resource(R.string.tpms_format)
+                            else s.resource(R.string.tpms_exchange_with, s.resource(wheels[other]))
+                        Text(error ?: hint, color = if (error != null) p.red else p.muted)
+                        DialogActions(p, s, R.string.done, close,
+                            enabled = model.canChange && error == null && next != current) {
+                            if (other != null) confirmingSwap = true
+                            else {
+                                model.stage(next)
+                                close()
+                            }
+                        }
                     }
                 }
                 is Sheet.Write -> {
@@ -406,13 +432,49 @@ private fun TpmsDialog(action: Sheet, model: TpmsController, p: UiPalette, s: Ui
                     }
                     if (error != null) Text(error, color = p.red)
                     if (ids != model.car) WriteWarning(p, s)
-                    Text(s.resource(R.string.tpms_park), color = p.muted, fontSize = 13.sp)
-                    DialogActions(p, s, action.operation.label, close, enabled = error == null) {
-                        model.confirm(action)
-                    }
+                    WriteActions(action, model, p, s, error == null, close)
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun WriteActions(action: Sheet.Write, model: TpmsController, p: UiPalette, s: UiStrings,
+                         valid: Boolean, close: () -> Unit) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val eligible = valid && if (action.operation == Operation.Recover) model.canRecover else model.canChange
+    var check by remember(action) { mutableStateOf(TpmsCheck(null, SystemClock.elapsedRealtime())) }
+    LaunchedEffect(action, lifecycle, eligible) {
+        if (!eligible) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            try {
+                while (isActive && model.sheet === action && !model.busy) {
+                    val start = SystemClock.elapsedRealtime()
+                    check = TpmsCheck(model.checkVehicle(), start)
+                    delay((start + TpmsCheck.INTERVAL_MS - SystemClock.elapsedRealtime()).coerceAtLeast(1))
+                }
+            } finally {
+                check = TpmsCheck(null, SystemClock.elapsedRealtime())
+            }
+        }
+    }
+    // Invalidate the previous result even if a Binder call stalls.
+    LaunchedEffect(check) {
+        val sample = check
+        delay((sample.startedMs + TpmsCheck.VALID_MS - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+        if (check === sample) check = sample.copy(problem = Problem.TELEMETRY_UNAVAILABLE)
+    }
+    val condition = check.current(SystemClock.elapsedRealtime())
+    val (label, tint) = when (condition) {
+        null -> R.string.tpms_checking_vehicle to p.muted
+        Problem.NONE -> R.string.tpms_vehicle_ready to p.green
+        Problem.STATIONARY -> R.string.tpms_vehicle_blocked to p.red
+        else -> R.string.tpms_telemetry_unavailable to p.red
+    }
+    Text(s.resource(label), color = tint, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    DialogActions(p, s, action.operation.label, close, enabled = eligible && condition == Problem.NONE) {
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) model.confirm(action, check)
     }
 }
 

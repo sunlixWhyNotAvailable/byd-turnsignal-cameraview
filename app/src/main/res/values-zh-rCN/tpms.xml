@@ -68,4 +68,11 @@
     <string name="tpms_unconfirmed">结果未知。请点按“刷新”重新读取模块。</string>
     <string name="tpms_partial">仅部分 ID 已写入。不匹配的位置标为红色。可恢复之前的 ID。</string>
     <string name="tpms_recovery_hint">将恢复本次操作中断前的四个 ID。</string>
+    <string name="tpms_swap_title">互换传感器？</string>
+    <string name="tpms_swap_hint">此 ID 已分配给其他车轮。</string>
+    <string name="tpms_swap">互换传感器</string>
+    <string name="tpms_checking_vehicle">正在检查车辆状态…</string>
+    <string name="tpms_vehicle_ready">车辆已上电、静止并挂入 P 挡。</string>
+    <string name="tpms_vehicle_blocked">未满足写入条件，请停车、挂入 P 挡并保持车辆上电。</string>
+    <string name="tpms_telemetry_unavailable">无法确认车辆状态，暂时无法写入。</string>
 </resources>

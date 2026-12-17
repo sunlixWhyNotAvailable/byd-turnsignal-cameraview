@@ -68,4 +68,11 @@
     <string name="tpms_unconfirmed">Результат невідомий. Натисніть «Оновити», щоб повторно зчитати дані з блока.</string>
     <string name="tpms_partial">Записано лише частину ID. Розбіжності позначено червоним. Можна відновити попередні ID.</string>
     <string name="tpms_recovery_hint">Повернуться чотири ID, які були в авто перед перерваною операцією.</string>
+    <string name="tpms_swap_title">Поміняти датчики місцями?</string>
+    <string name="tpms_swap_hint">Цей ID уже належить іншому колесу.</string>
+    <string name="tpms_swap">Поміняти місцями</string>
+    <string name="tpms_checking_vehicle">Перевірка стану автомобіля…</string>
+    <string name="tpms_vehicle_ready">Авто увімкнене, стоїть на місці та в P.</string>
+    <string name="tpms_vehicle_blocked">Умови не виконано — зупиніть авто, переведіть у P і залиште увімкненим.</string>
+    <string name="tpms_telemetry_unavailable">Не вдалося перевірити стан автомобіля. Запис недоступний.</string>
 </resources>
