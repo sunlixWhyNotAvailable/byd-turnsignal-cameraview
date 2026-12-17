@@ -44,6 +44,7 @@ final class DistanceAdasSource {
     private AdasObstacleDecoder decoder;
     private final DistanceAdasMeasurements measurements = new DistanceAdasMeasurements();
     private ClassLoader loader;
+    private String loadedPath;
     private volatile Demand demand=Demand.OFF;
     private volatile boolean failed;
     private boolean started;
@@ -105,6 +106,7 @@ final class DistanceAdasSource {
             if(android.os.Process.myUid()!=2000) throw new SecurityException("ADAS reader requires executing shell UID 2000");
             if(loader==null) {
             ApplicationInfo app=identity.getPackageManager().getApplicationInfo("com.byd.sr",PackageManager.GET_SHARED_LIBRARY_FILES);
+            loadedPath=app.sourceDir;
             StringBuilder paths=new StringBuilder(app.sourceDir);
             if(app.splitSourceDirs!=null) for(String path:app.splitSourceDirs) paths.append(':').append(path);
             if(app.sharedLibraryFiles!=null) for(String path:app.sharedLibraryFiles) paths.append(':').append(path);
@@ -298,6 +300,22 @@ final class DistanceAdasSource {
                 "connection",epoch,"generation",generation,"topic",value,"oem_result",result,
                 "started_ms",begin,"duration_ms",SystemClock.elapsedRealtime()-begin);
         if(result!=0 && result!=13) throw new IllegalStateException(method+"(0x"+Long.toHexString(value)+") OEM result="+result);
+    }
+    boolean packageChanged() {
+        if (failed) return true;
+        if (loader == null) return false;
+        try {
+            return !java.util.Objects.equals(loadedPath, identity.getPackageManager()
+                    .getApplicationInfo("com.byd.sr", 0).sourceDir);
+        } catch (PackageManager.NameNotFoundException removed) {
+            return true;
+        }
+    }
+    void releasePackage() {
+        setDemand(Demand.OFF);
+        loader=null; loadedPath=null; api=null; callbackClass=null;
+        getTopic=null; getPayload=null; getTimestamp=null; failed=false;
+        measurements.clear();
     }
     void close() {
         ++epoch; ++generation; packets.clear(); handler.removeCallbacks(stale);

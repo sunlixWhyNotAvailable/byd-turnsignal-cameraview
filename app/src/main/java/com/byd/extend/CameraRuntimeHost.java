@@ -1660,6 +1660,8 @@ final class CameraRuntimeHost {
 
     boolean isStopped() { return lifetime.stopped(); }
 
+    void adasPackageChanging(boolean paused) { distance.packageChanging(paused); }
+
     boolean hasMotionWorker() {
         try { return call("has_motion_worker", () -> motionWorker != null && motionWorker.isBinderAlive()); }
         catch (Exception error) { return false; }

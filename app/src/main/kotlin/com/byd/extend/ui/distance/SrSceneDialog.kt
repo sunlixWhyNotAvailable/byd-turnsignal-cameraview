@@ -1,6 +1,9 @@
 package com.byd.extend.ui.distance
 
 import android.os.Bundle
+import androidx.compose.material.icons.Icons
+import androidx.compose.ui.draw.alpha
+import com.byd.extend.ui.icons.FileDownload
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,9 +34,10 @@ private val sceneSaver = Saver<SrSceneSettings, String>(
 @Composable
 internal fun SrSceneDialog(
     settings: DistanceWidgetSettings, radius: Float, palette: UiPalette,
-    strings: UiStrings, onDismiss: () -> Unit, onSave: (SrSceneSettings) -> Unit,
+    strings: UiStrings, ready: Boolean, onManage: () -> Unit, onDismiss: () -> Unit, onSave: (SrSceneSettings) -> Unit,
 ) {
-    var busy by remember { mutableStateOf(false) }
+    var busy by remember(ready) { mutableStateOf(false) }
+    val editable = ready && !busy
     var draft by rememberSaveable(stateSaver = sceneSaver) { mutableStateOf(settings.sr) }
     var reset by rememberSaveable { mutableIntStateOf(0) }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -46,46 +50,49 @@ internal fun SrSceneDialog(
                     horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     Column(Modifier.weight(.35f).fillMaxHeight().verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        SrGroup(strings.distanceText(R.string.distance_car_choose), palette)
+                        DistanceActionButton(strings.distanceText(R.string.adas_installation),
+                            Icons.Outlined.FileDownload, palette, Modifier.fillMaxWidth(), primary = true,
+                            maxLines = 2, onClick = onManage)
+                        SrGroup(strings.distanceText(R.string.distance_car_choose), palette, ready)
                         ChoiceField(strings.distanceText(R.string.distance_car_model), SrCar.entries.map { it.name },
-                            draft.model.ordinal, { draft = draft.withModel(SrCar.entries[it]) }, palette, enabled = !busy)
+                            draft.model.ordinal, { draft = draft.withModel(SrCar.entries[it]) }, palette, enabled = editable)
                         val paints = draft.model.paints
                         ChoiceField(strings.distanceText(R.string.distance_car_color), paints.map { strings.distanceText(it.label) },
-                            paints.indexOf(draft.paint), { draft = draft.copy(paint = paints[it]) }, palette, enabled = !busy)
-                        SrGroup(strings.distanceText(R.string.distance_sr_theme), palette)
+                            paints.indexOf(draft.paint), { draft = draft.copy(paint = paints[it]) }, palette, enabled = editable)
+                        SrGroup(strings.distanceText(R.string.distance_sr_theme), palette, ready)
                         ChoiceField("", SrTheme.entries.map { strings.distanceText(it.label) }, draft.theme.ordinal,
-                            { draft = draft.copy(theme = SrTheme.entries[it]) }, palette, enabled = !busy)
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            { draft = draft.copy(theme = SrTheme.entries[it]) }, palette, enabled = editable)
+                        Row(Modifier.fillMaxWidth().alpha(if (ready) 1f else .5f), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(strings.distanceText(R.string.distance_sr_background), color = palette.text,
                                 fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                             Segmented(SrBackground.entries.map { strings.distanceText(it.label) },
-                                draft.background.ordinal, palette, Modifier.weight(1f), enabled = { !busy }) {
+                                draft.background.ordinal, palette, Modifier.weight(1f), enabled = { editable }) {
                                 draft = draft.copy(background = SrBackground.entries[it])
                             }
                         }
                         key(reset) {
-                            SrGroup(strings.distanceText(R.string.distance_sr_framing), palette)
-                            SrSlider(strings.distanceText(R.string.distance_sr_width), draft.width, 1..100, palette) {
+                            SrGroup(strings.distanceText(R.string.distance_sr_framing), palette, ready)
+                            SrSlider(strings.distanceText(R.string.distance_sr_width), draft.width, 1..100, palette, ready) {
                                 draft = draft.copy(width = it)
                             }
-                            SrSlider(strings.distanceText(R.string.distance_sr_height), draft.height, 1..100, palette) {
+                            SrSlider(strings.distanceText(R.string.distance_sr_height), draft.height, 1..100, palette, ready) {
                                 draft = draft.copy(height = it)
                             }
-                            SrSlider(strings.distanceText(R.string.distance_sr_zoom), draft.zoom, 20..200, palette) {
+                            SrSlider(strings.distanceText(R.string.distance_sr_zoom), draft.zoom, 20..200, palette, ready) {
                                 draft = draft.copy(zoom = it)
                             }
-                            SrSlider(strings.distanceText(R.string.position_horizontal), draft.panX, -100..100, palette) {
+                            SrSlider(strings.distanceText(R.string.position_horizontal), draft.panX, -100..100, palette, ready) {
                                 draft = draft.copy(panX = it)
                             }
-                            SrSlider(strings.distanceText(R.string.position_vertical), draft.verticalPan, -100..100, palette) {
+                            SrSlider(strings.distanceText(R.string.position_vertical), draft.verticalPan, -100..100, palette, ready) {
                                 draft = draft.withVerticalPan(it)
                             }
-                            SrGroup(strings.distanceText(R.string.distance_widget_zones), palette)
-                            SrSlider(strings.distanceText(R.string.distance_sr_offset), draft.offset, 0..100, palette) {
+                            SrGroup(strings.distanceText(R.string.distance_widget_zones), palette, ready)
+                            SrSlider(strings.distanceText(R.string.distance_sr_offset), draft.offset, 0..100, palette, ready) {
                                 draft = draft.copy(offset = it)
                             }
-                            SrSlider(strings.distanceText(R.string.distance_sr_stroke), draft.strokeDp, SrSceneSettings.STROKE_DP, palette, "dp") {
+                            SrSlider(strings.distanceText(R.string.distance_sr_stroke), draft.strokeDp, SrSceneSettings.STROKE_DP, palette, ready, "dp") {
                                 draft = draft.copy(strokeDp = it)
                             }
                         }
@@ -93,6 +100,10 @@ internal fun SrSceneDialog(
                     Column(Modifier.weight(.65f).fillMaxHeight().clip(RoundedCornerShape(8.dp))
                         .background(palette.panelAlt).padding(8.dp)) {
                         BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            if (!ready) {
+                                AdasRequiredMessage(palette, strings)
+                                return@BoxWithConstraints
+                            }
                             val aspect = SrSceneSettings.ASPECT
                             val w = minOf(maxWidth.value, maxHeight.value * aspect)
                             SrLiveView(settings.copy(sr = draft), radius, Modifier.size(w.dp, (w / aspect).dp),
@@ -103,12 +114,12 @@ internal fun SrSceneDialog(
                 Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     DistanceActionButton(strings.distanceText(R.string.distance_sr_reset), palette = palette,
-                        modifier = Modifier.weight(.35f), maxLines = 2, enabled = !busy) {
+                        modifier = Modifier.weight(.35f), maxLines = 2, enabled = editable) {
                         draft = SrSceneSettings()
                         reset++
                     }
                     DistanceActionButton(strings.distanceText(R.string.calls_save), palette = palette, primary = true,
-                        modifier = Modifier.weight(.325f)) { onSave(draft) }
+                        modifier = Modifier.weight(.325f), enabled = editable) { onSave(draft) }
                     DistanceActionButton(strings.distanceText(R.string.update_dialog_close), palette = palette,
                         modifier = Modifier.weight(.325f), onClick = onDismiss)
                 }
@@ -118,20 +129,20 @@ internal fun SrSceneDialog(
 }
 
 @Composable
-private fun SrGroup(title: String, palette: UiPalette) {
+private fun SrGroup(title: String, palette: UiPalette, enabled: Boolean) {
     Text(title.uppercase(), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.muted,
-        modifier = Modifier.fillMaxWidth().background(palette.panelAlt, RoundedCornerShape(5.dp)).padding(8.dp))
+        modifier = Modifier.fillMaxWidth().alpha(if (enabled) 1f else .5f).background(palette.panelAlt, RoundedCornerShape(5.dp)).padding(8.dp))
 }
 
 @Composable
 private fun SrSlider(title: String, value: Int, range: IntRange, palette: UiPalette,
-                     unit: String = "%", change: (Int) -> Unit) {
-    Column {
+                     enabled: Boolean, unit: String = "%", change: (Int) -> Unit) {
+    Column(Modifier.alpha(if (enabled) 1f else .5f)) {
         Text(title, color = palette.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
         NumericSetting(title, value.toString(), unit, palette,
             { it.toFloatOrNull()?.let { number -> change(number.toInt().coerceIn(range)) } },
             range = range.first.toFloat()..range.last.toFloat(), adjustable = true, slider = true,
-            showLabel = false, inputWidth = 54.dp, compactSuffix = true)
+            enabled = enabled, showLabel = false, inputWidth = 54.dp, compactSuffix = true)
     }
 }
 

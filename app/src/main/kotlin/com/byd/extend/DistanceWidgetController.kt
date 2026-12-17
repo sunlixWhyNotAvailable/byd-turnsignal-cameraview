@@ -126,7 +126,38 @@ class DistanceWidgetController internal constructor(
         if (!stopped) render()
     }.also { session = it }
 
-    fun refreshSrPackage() = dispatch { session?.refreshPackage() }
+    fun refreshSrPackage() = dispatch {
+        if (!AdasHost.replacing) {
+            if (source.packageChanged()) {
+                source.releasePackage()
+                sources.pauseAdas()
+                reconcile()
+            }
+            session?.refreshPackage()
+        }
+    }
+
+    // Called by the ADAS worker, never from the distance or renderer thread.
+    fun packageChanging(paused: Boolean) {
+        val done = java.util.concurrent.CompletableFuture<Unit>()
+        check(handler.post {
+            try {
+                if (stopped) done.complete(Unit)
+                else if (paused) {
+                    source.releasePackage()
+                    sources.pauseAdas()
+                    publishFrame()
+                    val active = session
+                    if (active == null) done.complete(Unit)
+                    else active.releaseForPackageChange { done.complete(Unit) }
+                } else {
+                    reconcile()
+                    done.complete(Unit)
+                }
+            } catch (error: Throwable) { done.completeExceptionally(error) }
+        }) { "Distance handler stopped during ADAS change" }
+        done.get(10, java.util.concurrent.TimeUnit.SECONDS)
+    }
 
     fun scenePreview(bundle: Bundle, surface: Surface?) {
         val id = bundle.getLong("target")
@@ -314,7 +345,7 @@ class DistanceWidgetController internal constructor(
             }
             if (next == Demand.PAUSED) sources.pauseAdas()
         }
-        source.setDemand(next)
+        source.setDemand(if (AdasHost.replacing) Demand.OFF else next)
         publishFrame()
     }
     private fun publishFrame() {
@@ -437,7 +468,8 @@ class DistanceWidgetController internal constructor(
         val now = SystemClock.elapsedRealtime()
         frame = frame.at(now)
         val previousDeadline = visibility.deadline
-        val hideReason = visibility.hiddenReason(now, settings, frame, requestedPowerOn, powerOn,
+        val changing = settings.usesSr && AdasHost.replacing
+        val hideReason = if (changing) "adas_install" else visibility.hiddenReason(now, settings, frame, requestedPowerOn, powerOn,
             appVisible, overlayFailure, settings.holdMs > 0 && displayCached && hosts.values.any {
                 it.visible && it.preparedSettings == settings && (!settings.usesSr || it.ready && it.output != null)
             })
@@ -458,7 +490,7 @@ class DistanceWidgetController internal constructor(
             } }
             if (!show) {
                 val currentEditor = editor
-                if (appVisible && preview && currentEditor != null && requestedPowerOn && powerOn && settings.usesSr) {
+                if (!changing && appVisible && preview && currentEditor != null && requestedPowerOn && powerOn && settings.usesSr) {
                     renderer().show(currentEditor, frame, settings)
                 } else session?.hide(!requestedPowerOn || !powerOn || !settings.usesSr ||
                     (!preview && (!settings.enabled || settings.hiddenByButton)) || overlayFailure)

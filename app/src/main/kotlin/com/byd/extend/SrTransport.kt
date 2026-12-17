@@ -152,6 +152,8 @@ internal class SrTransport(
     private fun open(epoch: Long) {
         check(Process.myUid() == 2000 && shell.packageName == "com.android.shell") { "Expected actual shell owner" }
         val pm = shell.packageManager
+        val identity = AdasPackage.installed(pm)
+        if (!identity.compatible) throw UnsupportedOperationException("ADAS package not ready: $identity")
         uid = SrWire.requirePair(pm)
         check(uid / 100000 == 0) { "SR must be installed in the shell user's profile" }
         verifyAuthority(pm, SrWire.AUTH)

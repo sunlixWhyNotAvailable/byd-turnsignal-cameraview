@@ -38,10 +38,13 @@ final class CameraRuntimeClient {
         @Override public void onReceive(Context ignored, Intent intent) {
             if (intent == null || intent.getData() == null) return;
             String name = intent.getData().getSchemeSpecificPart();
+            if (Intent.ACTION_PACKAGE_REMOVED.equals(intent.getAction()) &&
+                    (!com.byd.extend.sr.SrWire.SR.equals(name) || intent.getBooleanExtra(Intent.EXTRA_REPLACING, false))) return;
             if (com.byd.extend.sr.SrWire.SR.equals(name)) {
                 // ACTION_PACKAGE_ADDED with REPLACING is followed by PACKAGE_REPLACED.
                 if (Intent.ACTION_PACKAGE_ADDED.equals(intent.getAction())
                         && intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return;
+                AdasInstaller.attached(context);
                 synchronized (CameraRuntimeClient.this) {
                     if (!detached && camera != null) command(CameraRuntimeHost.SR_PACKAGE, false, "", null);
                 }
@@ -213,6 +216,7 @@ final class CameraRuntimeClient {
         settings.registerOnSharedPreferenceChangeListener(preferenceListener);
         // A shell app_process has no AMS ProcessRecord; registration belongs to this app.
         IntentFilter packages = new IntentFilter(Intent.ACTION_PACKAGE_ADDED);
+        packages.addAction(Intent.ACTION_PACKAGE_REMOVED);
         packages.addAction(Intent.ACTION_PACKAGE_REPLACED);
         packages.addDataScheme("package");
         try {
@@ -448,6 +452,7 @@ final class CameraRuntimeClient {
 
     private synchronized void platformAttached() {
         if (detached || shell == null) return;
+        AdasInstaller.attached(context);
         if (cluster == null)
             cluster = new ClusterFullscreenController(context, settings, handler, this::platformEvent);
         if (lastVehiclePowerState != null) cluster.acceptEvent(lastVehiclePowerState);

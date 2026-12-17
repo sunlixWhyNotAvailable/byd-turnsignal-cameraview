@@ -178,7 +178,10 @@ internal class SrSession(
                         restart()
                     }
                 }
-            } catch (e: Exception) { handler.post { report("sr_package_check", e) } }
+            } catch (e: Exception) { handler.post {
+                if (ticket == epoch && target != null) fail(e)
+                else report("sr_package_check", e)
+            } }
         }
     }
 
@@ -316,6 +319,11 @@ internal class SrSession(
                 retire()
             }
         }
+    }
+
+    fun releaseForPackageChange(done: Runnable) {
+        hide(true)
+        queue.control { try { retire() } finally { done.run() } }
     }
 
     fun shutdown() {

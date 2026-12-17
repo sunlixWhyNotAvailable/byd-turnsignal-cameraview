@@ -1,0 +1,120 @@
+package com.byd.extend
+
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.os.Build
+import com.byd.extend.sr.SrWire
+import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.Properties
+import java.util.zip.ZipFile
+
+internal enum class AdasKind { Missing, Original, Legacy, Current, Newer, Unknown }
+internal enum class AdasAction { Install, Update, Restore, Recover }
+internal enum class AdasProblem {
+    None, Unsupported, Protected, Unknown, Adb, Park, Space, Download, Verification,
+    Backup, Changed, Install, Interrupted, NoBackup
+}
+internal class AdasFailure(val problem: AdasProblem, message: String, cause: Throwable? = null) :
+    IOException(message, cause)
+
+internal data class AdasIdentity(
+    val kind: AdasKind, val version: Long = 0, val revision: Int = 0,
+    val token: String = "", val protected: Boolean = false
+) {
+    val compatible get() = kind == AdasKind.Current || kind == AdasKind.Newer
+    fun allows(action: AdasAction, backup: Boolean) = !protected && when (action) {
+        AdasAction.Install -> kind == AdasKind.Original || kind == AdasKind.Missing
+        AdasAction.Update -> kind == AdasKind.Legacy
+        AdasAction.Restore -> backup && (compatible || kind == AdasKind.Legacy || kind == AdasKind.Missing)
+        AdasAction.Recover -> false // journal only
+    }
+}
+
+/** Only the catalogue entry may be downloaded. Never select a release by APK versionCode alone. */
+internal object AdasPackage {
+    const val NAME = "byd-adas-103-r1.apk"
+    const val URL = "https://github.com/sunlixWhyNotAvailable/byd-turnsignal-cameraview/releases/download/supplementary-v1/" + NAME
+    const val REVISION = 1
+    const val SIZE = 849861537L
+    const val HASH = "0178dfadbc116c7a51dd37dd01c7fe9f6801f024742a48de35e45aca23db334d"
+    const val OEM = "efe3ca8ada0d10c655c3df9910ad2ebc121a47d9a6358434eb24074309933efc"
+    private const val FLAGS = PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_PROVIDERS
+    private const val MARKER = "assets/byd-extend-adas.properties"
+
+    fun supported() = Build.VERSION.SDK_INT >= 32 && "arm64-v8a" in Build.SUPPORTED_ABIS
+
+    fun classify(signer: String, extend: String, providers: Boolean, version: Long, revision: Int,
+                 protocol: Int): AdasKind = when {
+        signer == OEM -> AdasKind.Original
+        signer != extend || !providers || version != 103L -> AdasKind.Unknown
+        revision == 0 -> AdasKind.Legacy
+        protocol != SrWire.VERSION -> AdasKind.Unknown
+        revision == REVISION -> AdasKind.Current
+        revision > REVISION -> AdasKind.Newer
+        else -> AdasKind.Legacy
+    }
+
+    private fun digest(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
+    fun hash(file: File): String {
+        val sha = MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered(256 * 1024).use { input ->
+            val buffer = ByteArray(256 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                sha.update(buffer, 0, count)
+            }
+        }
+        return digest(sha.digest())
+    }
+
+    fun verify(file: File, bytes: Long = SIZE, expected: String = HASH) {
+        if (!file.isFile || file.length() != bytes || hash(file) != expected)
+            throw AdasFailure(AdasProblem.Verification, "ADAS length/digest mismatch: ${file.name}, bytes=${file.length()}")
+    }
+
+    private fun signer(info: PackageInfo): String {
+        val certificate = info.signingInfo?.apkContentsSigners?.singleOrNull()
+            ?: throw AdasFailure(AdasProblem.Unknown, "Missing or multiple signers for ${info.packageName}")
+        return digest(MessageDigest.getInstance("SHA-256").digest(certificate.toByteArray()))
+    }
+
+    fun archive(pm: PackageManager, file: File): AdasIdentity {
+        val info = pm.getPackageArchiveInfo(file.absolutePath, FLAGS)
+            ?: throw AdasFailure(AdasProblem.Verification, "PackageManager rejected ${file.name}")
+        return identify(pm, info, file)
+    }
+
+    fun installed(pm: PackageManager): AdasIdentity {
+        val info = try { pm.getPackageInfo(SrWire.SR, FLAGS) }
+        catch (_: PackageManager.NameNotFoundException) { return AdasIdentity(AdasKind.Missing) }
+        val app = requireNotNull(info.applicationInfo)
+        val blocked = app.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0 ||
+            app.uid / 100000 != 0 || info.sharedUserId != null
+        val identity = identify(pm, info, File(app.sourceDir))
+        return identity.copy(token = "${app.uid}:${info.lastUpdateTime}:${app.sourceDir}", protected = blocked)
+    }
+
+    private fun identify(pm: PackageManager, info: PackageInfo, file: File): AdasIdentity {
+        if (info.packageName != SrWire.SR) throw AdasFailure(AdasProblem.Verification, "Unexpected ADAS package ${info.packageName}")
+        val key = signer(info)
+        val extend = signer(pm.getPackageInfo(SrWire.APP, PackageManager.GET_SIGNING_CERTIFICATES))
+        val authorities = info.providers.orEmpty().filter { it.exported && it.enabled && it.packageName == SrWire.SR }
+            .map { it.authority }
+        val providers = SrWire.AUTH in authorities && "com.byd.sr.telemetry" in authorities
+        val marker = Properties()
+        if (key == extend && providers) ZipFile(file).use { zip ->
+            zip.getEntry(MARKER)?.let { entry ->
+                require(entry.size in 1..256) { "Bad ADAS revision marker size" }
+                zip.getInputStream(entry).use { marker.load(it) }
+            }
+        }
+        val revision = marker.getProperty("revision", "0").toInt()
+        val protocol = marker.getProperty("protocol", "0").toInt()
+        val version = info.longVersionCode
+        return AdasIdentity(classify(key, extend, providers, version, revision, protocol), version, revision)
+    }
+}

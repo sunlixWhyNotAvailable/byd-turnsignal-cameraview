@@ -383,6 +383,12 @@ public final class CameraHelperService extends Service {
         else AvasRecoveryJournal.event(context, "motion_template_error", "operation", stage, "error", diagnostic);
     }
 
+    static void logAdas(Context context, String stage, String diagnostic) {
+        CameraHelperService service = activeInstance;
+        if (service != null) service.lifecycle("adas_package", "stage", stage, "details", diagnostic);
+        else AvasRecoveryJournal.event(context, "adas_package", "stage", stage, "details", diagnostic);
+    }
+
     public static void logViewingEvent(Context context, String stage, String provider, String details) {
         CameraHelperService service = activeInstance;
         if (service != null) service.lifecycle("viewing_event", "stage", stage,

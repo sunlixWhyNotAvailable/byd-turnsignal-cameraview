@@ -1,0 +1,159 @@
+package com.byd.extend
+
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.Properties
+
+/** Under the helper's private shell directory, separate from Extend settings and export cleanup. */
+internal class AdasStore(private val root: File, private val bytes: Long = AdasPackage.SIZE,
+                         private val digest: String = AdasPackage.HASH) {
+    data class Snapshot(val key: String, val files: List<File>)
+    data class Pending(val action: AdasAction, val before: String, val after: String)
+    private val original = File(root, "original")
+    private val journal = File(root, "pending")
+    val staged = File(root, "incoming.apk")
+    val interrupted get() = journal.exists()
+    val hasBackup get() = original.isFile
+
+    private fun atomic(destination: File, write: (FileOutputStream) -> Unit) {
+        val temp = File.createTempFile("write-", ".part", root)
+        try {
+            FileOutputStream(temp).use { out -> write(out); out.fd.sync() }
+            Files.move(temp.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING)
+        } catch (error: Throwable) {
+            try { Files.deleteIfExists(temp.toPath()) } catch (cleanup: Throwable) { error.addSuppressed(cleanup) }
+            throw error
+        }
+    }
+
+    fun stage(input: InputStream) {
+        atomic(staged) { out ->
+            val buf = ByteArray(256 * 1024)
+            var copied = 0L
+            while (true) {
+                val count = input.read(buf)
+                if (count == -1) break
+                copied += count
+                if (copied > bytes) throw IOException("Oversized ADAS input")
+                out.write(buf, 0, count)
+            }
+        }
+        AdasPackage.verify(staged, bytes, digest)
+    }
+
+    fun save(sources: List<File>, stock: Boolean): Snapshot {
+        require(sources.isNotEmpty())
+        val checks = sources.map { AdasPackage.hash(it) }
+        val key = (if (stock) "stock-" else "previous-") + checks.first()
+        val dir = File(root, key)
+        if (dir.isDirectory) {
+            val existing = open(key)
+            check(matches(existing, checks)) { "Existing ADAS backup differs from source" }
+            return existing
+        }
+        val temp = Files.createTempDirectory(root.toPath(), "copy-").toFile()
+        try {
+            sources.forEachIndexed { i, source ->
+                FileOutputStream(File(temp, "$i.apk")).use { out ->
+                    source.inputStream().use { it.copyTo(out, 256 * 1024) }
+                    out.fd.sync()
+                }
+                AdasPackage.verify(File(temp, "$i.apk"), source.length(), checks[i])
+            }
+            FileOutputStream(File(temp, "hashes")).use { out ->
+                out.write(checks.joinToString("\n").toByteArray())
+                out.fd.sync()
+            }
+            Files.move(temp.toPath(), dir.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        } catch (error: Throwable) {
+            try {
+                if (temp.exists() && !temp.deleteRecursively()) throw IOException("Incomplete ADAS snapshot cleanup failed")
+            } catch (cleanup: Throwable) { error.addSuppressed(cleanup) }
+            throw error
+        }
+        return Snapshot(key, sources.indices.map { File(dir, "$it.apk") })
+    }
+
+    fun rememberOriginal(snapshot: Snapshot) {
+        require(snapshot.key.startsWith("stock-"))
+        atomic(original) { it.write(snapshot.key.toByteArray()) }
+    }
+
+    private fun originalKey(): String = original.readText().also { require(it.matches(Regex("stock-[a-f0-9]{64}"))) }
+    fun stock(): Snapshot = open(originalKey())
+
+    // Size estimation must not hash the entire backup or stand in for verification in stock().
+    fun stockSize(): Long {
+        val dir = File(root, originalKey())
+        return hashes(dir).indices.sumOf { File(dir, "$it.apk").length() }
+    }
+
+    private fun hashes(dir: File): List<String> {
+        val hashes = File(dir, "hashes").readLines()
+        if (hashes.isEmpty() || !dir.name.endsWith(hashes.first()) ||
+            hashes.any { !it.matches(Regex("[a-f0-9]{64}")) } ||
+            dir.listFiles()?.count { it.extension == "apk" } != hashes.size)
+            throw AdasFailure(AdasProblem.Backup, "Incomplete ADAS snapshot inventory: ${dir.name}")
+        return hashes
+    }
+
+    fun open(key: String): Snapshot {
+        if (key == INCOMING) {
+            AdasPackage.verify(staged, bytes, digest)
+            return Snapshot(key, listOf(staged))
+        }
+        require(key.matches(Regex("(stock|previous)-[a-f0-9]{64}")))
+        val dir = File(root, key)
+        val hashes = hashes(dir)
+        return Snapshot(key, hashes.mapIndexed { i, hash ->
+            val file = File(dir, "$i.apk")
+            if (!file.isFile || AdasPackage.hash(file) != hash)
+                throw AdasFailure(AdasProblem.Backup, "Invalid ADAS snapshot $key split $i")
+            file
+        })
+    }
+
+    fun matches(snapshot: Snapshot, hashes: List<String>): Boolean {
+        val expected = if (snapshot.key == INCOMING) listOf(digest)
+            else hashes(File(root, snapshot.key))
+        return hashes.isNotEmpty() && hashes.size == expected.size && hashes.first() == expected.first() &&
+            hashes.drop(1).sorted() == expected.drop(1).sorted()
+    }
+
+    fun begin(pending: Pending) {
+        check(!interrupted) { "Unresolved ADAS replacement" }
+        atomic(journal) { file ->
+            Properties().apply {
+                setProperty("action", pending.action.name)
+                setProperty("before", pending.before)
+                setProperty("after", pending.after)
+            }.store(file, null)
+        }
+    }
+
+    fun pending(): Pending {
+        val props = Properties().apply { journal.inputStream().use { load(it) } }
+        return Pending(AdasAction.valueOf(props.getProperty("action")), props.getProperty("before"),
+            props.getProperty("after"))
+    }
+
+    fun finish() { Files.deleteIfExists(journal.toPath()) }
+
+    fun cleanup() {
+        if (interrupted) return
+        Files.deleteIfExists(staged.toPath())
+        root.listFiles()?.filter {
+            it.name.matches(Regex("previous-[0-9a-f]{64}|copy-[0-9]+|write-[0-9]+\\.part"))
+        }?.forEach {
+            if (Files.isSymbolicLink(it.toPath()) || !it.deleteRecursively())
+                throw IOException("Cannot clean ADAS temporary file ${it.name}")
+        }
+    }
+
+    companion object { const val INCOMING = "incoming" }
+}

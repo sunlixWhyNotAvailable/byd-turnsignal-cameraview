@@ -156,6 +156,7 @@ public final class TurnSignalShellMain {
         private final Runnable processTerminator;
         private final ExecutorService recoveryWorker = Executors.newSingleThreadExecutor();
         private final TpmsHost tpms = new TpmsHost();
+        private final AdasHost adas = new AdasHost();
         private final ExecutorService avasCloseWorker = Executors.newSingleThreadExecutor();
         private final java.util.concurrent.ThreadPoolExecutor steeringReplayWorker = new java.util.concurrent.ThreadPoolExecutor(
                 1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
@@ -294,6 +295,13 @@ public final class TurnSignalShellMain {
             }
             try {
                 data.enforceInterface(TurnSignalShellProtocol.DESCRIPTOR);
+                if (code == TurnSignalShellProtocol.TX_ADAS_PACKAGE) {
+                    adas.transact(data, reply, context, appUid, paused -> {
+                        CameraRuntimeHost cameras = cameraRuntime;
+                        if (cameras != null && !cameras.isStopped()) cameras.adasPackageChanging(paused);
+                    }, () -> nonAvasStopped, this::emit);
+                    return true;
+                }
                 if (code >= TurnSignalShellProtocol.TX_TPMS_READ && code <= TurnSignalShellProtocol.TX_TPMS_CHECK_VEHICLE) {
                     if (nonAvasStopped) throw new IllegalStateException("TPMS helper shutting down");
                     tpms.transact(code, data, reply, context, appUid, this::emit);
