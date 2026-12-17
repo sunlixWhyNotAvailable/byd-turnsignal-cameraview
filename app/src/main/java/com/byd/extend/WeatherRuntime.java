@@ -304,7 +304,7 @@ public final class WeatherRuntime {
             City city = geocode(location.value);
             if (!isCurrent(requestGeneration)) throw new InterruptedException("weather cancelled");
             if (!hasValidatedDefaultNetwork() || WeatherLocationSelection.rejectionReason(
-                    locationElapsedNanos(location.value), SystemClock.elapsedRealtimeNanos()) != null) {
+                    locationElapsedNanos(location.value), SystemClock.elapsedRealtimeNanos(), location.mock) != null) {
                 retryPrerequisites = true;
                 return;
             }
@@ -668,19 +668,17 @@ public final class WeatherRuntime {
                 == android.content.pm.PackageManager.PERMISSION_GRANTED;
         WeatherLocationSources.Selection selected = locationMonitor.snapshot();
         WeatherLocationSources.Fix fix = selected.fix;
-        long now = SystemClock.elapsedRealtime();
-        if (!authorized || fix == null || !fix.usable(now, fix.mock
-                ? WeatherLocationSources.MOCK_AGE_MS : WeatherLocationSources.CACHE_AGE_MS)) {
+        long now = SystemClock.elapsedRealtimeNanos();
+        if (!authorized || fix == null || !fix.usable(now)) {
             return new LocationSnapshot(authorized, null, selected.reason, 0, 0, false);
         }
-        Location value = new Location(fix.provider == null ? fix.channel : fix.provider);
+        Location value = new Location(fix.provider);
         value.setLatitude(fix.latitude);
         value.setLongitude(fix.longitude);
         value.setTime(fix.utcMs);
-        value.setElapsedRealtimeNanos(fix.elapsedMs * 1_000_000L);
+        value.setElapsedRealtimeNanos(fix.elapsedNanos);
         if (Float.isFinite(fix.accuracy)) value.setAccuracy(fix.accuracy);
-        return new LocationSnapshot(true, value, fix.channel, now * 1_000_000L,
-                fix.elapsedMs * 1_000_000L, fix.mock);
+        return new LocationSnapshot(true, value, fix.provider, now, fix.elapsedNanos, fix.mock);
     }
     private boolean hasValidatedDefaultNetwork() {
         try {

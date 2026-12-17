@@ -11,7 +11,7 @@ import static com.byd.extend.TurnSignalShellProtocol.*;
 /** Short, app-only Binder calls. OEM work never runs on a Binder thread. */
 public final class TpmsClient {
     public enum Phase { READING, CHECKING, WRITING, VERIFYING, DONE, BUSY }
-    public enum Problem { NONE, UNSUPPORTED, STATIONARY, CHANGED, COOLDOWN, DIAGNOSTICS,
+    public enum Problem { NONE, UNSUPPORTED, STATIONARY, TELEMETRY_UNAVAILABLE, CHANGED, COOLDOWN, DIAGNOSTICS,
         READ_FAILED, WRITE_FAILED, UNCONFIRMED, CLEANUP, INTERRUPTED }
 
     public static final class Result {
@@ -80,6 +80,7 @@ public final class TpmsClient {
     }
 
     public Result read() throws Exception { return call(TX_TPMS_READ, null); }
+    public Result checkVehicle() throws Exception { return call(TX_TPMS_CHECK_VEHICLE, null); }
     public Result status() throws Exception { return call(TX_TPMS_STATUS, null); }
 
     public Result write(String block, List<String> before, List<String> target) throws Exception {

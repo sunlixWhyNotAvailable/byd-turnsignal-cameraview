@@ -3,40 +3,30 @@ package com.byd.extend;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/** Location arbitration only; no Android, network or OEM operations. Times are milliseconds. */
+/** Select Android fixes by measurement time, independent of callback order and wall-clock changes. */
 final class WeatherLocationSources {
-    static final long GPS_AGE_MS = 10_000, MOCK_AGE_MS = 30_000, CACHE_AGE_MS = 120_000;
-    static final long UTC_TOLERANCE_MS = 60_000, NMEA_AGE_MS = 3_000;
-    static final float GPS_ACCURACY_METERS = 300;
-
     static final class Fix {
-        final String channel, provider;
-        final boolean mock, gps;
+        final String provider;
+        final boolean mock;
         final double latitude, longitude;
         final float accuracy;
-        final long elapsedMs, utcMs;
+        final long elapsedNanos, utcMs;
 
-        Fix(String channel, String provider, boolean mock, boolean gps, double latitude,
-                double longitude, float accuracy, long elapsedMs, long utcMs) {
-            this.channel = channel;
+        Fix(String provider, boolean mock, double latitude, double longitude,
+                float accuracy, long elapsedNanos, long utcMs) {
             this.provider = provider;
             this.mock = mock;
-            this.gps = gps;
             this.latitude = latitude;
             this.longitude = longitude;
             this.accuracy = accuracy;
-            this.elapsedMs = elapsedMs;
+            this.elapsedNanos = elapsedNanos;
             this.utcMs = utcMs;
         }
 
-        Fix withElapsed(long elapsed) {
-            return new Fix(channel, provider, mock, gps, latitude, longitude, accuracy, elapsed, utcMs);
-        }
-
-        boolean usable(long now, long age) {
+        boolean usable(long nowNanos) {
             return Double.isFinite(latitude) && Math.abs(latitude) <= 90
                     && Double.isFinite(longitude) && Math.abs(longitude) <= 180
-                    && elapsedMs > 0 && elapsedMs <= now && now - elapsedMs <= age;
+                    && WeatherLocationSelection.rejectionReason(elapsedNanos, nowNanos, mock) == null;
         }
     }
 
@@ -55,109 +45,49 @@ final class WeatherLocationSources {
     }
 
     private final Map<String, Fix> fixes = new LinkedHashMap<>();
-    private final Map<Long, Long> flpEpochs = new LinkedHashMap<>();
-    private final Map<String, WeatherNmeaFix> nmea = new LinkedHashMap<>();
     private String selectedSource = "none";
     private long revision;
 
-    void accept(Fix incoming, long now) {
-        String key = key(incoming.channel, incoming.mock);
-        Fix old = fixes.get(key);
-        Fix real = fixes.get(key(incoming.channel, false));
-        if (incoming.mock && real != null && real.usable(now, CACHE_AGE_MS)
-                && incoming.elapsedMs <= real.elapsedMs) return;
-        // Qualcomm stamps elapsed time at delivery. Re-delivery of one GNSS epoch is not a new fix.
-        if ("flp".equals(incoming.channel)) {
-            if (old != null && old.utcMs == incoming.utcMs) {
-                incoming = incoming.withElapsed(Math.min(old.elapsedMs, incoming.elapsedMs));
-            }
-            flpEpochs.values().removeIf(elapsed -> now - elapsed > CACHE_AGE_MS);
-            Long firstElapsed = flpEpochs.get(incoming.utcMs);
-            if (firstElapsed != null) incoming = incoming.withElapsed(Math.min(firstElapsed, incoming.elapsedMs));
-            else flpEpochs.put(incoming.utcMs, incoming.elapsedMs);
-        }
-        if (old != null && incoming.elapsedMs < old.elapsedMs && old.usable(now, CACHE_AGE_MS)) return;
-        fixes.put(key, incoming);
-        // A newer real fix from the SAME Android provider proves that its override has ended.
-        Fix mock = fixes.get(key(incoming.channel, true));
-        if (!incoming.mock && mock != null && incoming.elapsedMs <= now
-                && incoming.elapsedMs >= mock.elapsedMs) fixes.remove(key(incoming.channel, true));
+    boolean accept(Fix incoming, long nowNanos) {
+        if (!incoming.usable(nowNanos)) return false;
+        // The passive listener and getLastKnownLocation can repeat an earlier provider reading.
+        Fix previous = fixes.get(incoming.provider);
+        if (previous != null && previous.elapsedNanos >= incoming.elapsedNanos) return false;
+        fixes.put(incoming.provider, incoming);
+        return true;
     }
 
-    private static String key(String channel, boolean mock) { return channel + (mock ? ":mock" : ":real"); }
-
-    void remove(String channel) { fixes.remove(key(channel, false)); fixes.remove(key(channel, true)); }
-
-    void acceptNmea(WeatherNmeaFix value) {
-        if (value != null) nmea.put(value.type, value);
-    }
+    void remove(String provider) { fixes.remove(provider); }
 
     void clear() {
         fixes.clear();
-        flpEpochs.clear();
-        nmea.clear();
         selectedSource = "none";
         revision++;
     }
 
     Fix[] fixes() { return fixes.values().toArray(new Fix[0]); }
 
-    Selection select(long now, Long networkUtc) {
-        Fix mock = null, validGps = null, gps = null, network = null;
-        long next = Long.MAX_VALUE;
+    Selection select(long nowNanos) {
+        Fix primary = null, fallback = null;
         for (Fix fix : fixes.values()) {
-            if (fix.mock) {
-                if (fix.usable(now, MOCK_AGE_MS)) mock = newer(mock, fix);
-                next = deadline(next, fix.elapsedMs, MOCK_AGE_MS, now);
-            } else if (fix.gps) {
-                if (fix.usable(now, CACHE_AGE_MS)) gps = newer(gps, fix);
-                if (gpsRejection(fix, now, networkUtc) == null) validGps = newer(validGps, fix);
-                next = deadline(next, fix.elapsedMs, GPS_AGE_MS, now);
-                next = deadline(next, fix.elapsedMs, CACHE_AGE_MS, now);
-            } else {
-                if (fix.usable(now, CACHE_AGE_MS)) network = newer(network, fix);
-                next = deadline(next, fix.elapsedMs, CACHE_AGE_MS, now);
+            if (!fix.usable(nowNanos)) continue;
+            if (fix.mock || "gps".equals(fix.provider)) {
+                if (primary == null || fix.elapsedNanos > primary.elapsedNanos) primary = fix;
+            } else if (fallback == null || fix.elapsedNanos > fallback.elapsedNanos) {
+                fallback = fix;
             }
         }
-        for (WeatherNmeaFix value : nmea.values()) {
-            next = deadline(next, value.receivedMs, NMEA_AGE_MS, now);
-        }
-        Fix chosen;
-        String reason;
-        if (validGps != null) { chosen = validGps; reason = "gps_valid"; }
-        else if (mock != null) { chosen = mock; reason = gps == null ? "mock_no_gps" : "mock_" + gpsRejection(gps, now, networkUtc); }
-        else if (gps != null) { chosen = gps; reason = "gps_without_mock"; }
-        else if (network != null) { chosen = network; reason = "network_fallback"; }
-        else { chosen = null; reason = "no_fresh_position"; }
+        Fix chosen = primary != null ? primary : fallback;
         String source = sourceOf(chosen);
         if (!source.equals(selectedSource)) { selectedSource = source; revision++; }
+        long next = chosen == null ? Long.MAX_VALUE
+                : (chosen.elapsedNanos + WeatherLocationSelection.maxAgeNanos(chosen.mock)) / 1_000_000L + 1;
+        String reason = chosen == null ? "no_fresh_position"
+                : primary == null ? "network_fallback" : "android_" + source;
         return new Selection(chosen, reason, revision, next);
     }
 
-    String gpsRejection(Fix fix, long now, Long networkUtc) {
-        if (!fix.usable(now, GPS_AGE_MS)) return "gps_age_or_coordinates";
-        if (!Float.isFinite(fix.accuracy) || fix.accuracy <= 0
-                || fix.accuracy > GPS_ACCURACY_METERS) return "gps_accuracy";
-        if (networkUtc != null && (fix.utcMs <= 0 || Math.abs((double) fix.utcMs
-                + (now - fix.elapsedMs) - networkUtc) > UTC_TOLERANCE_MS)) return "gps_utc";
-        for (WeatherNmeaFix value : nmea.values()) {
-            if (!value.valid && value.matches(fix.utcMs, now)) return "nmea_no_fix";
-        }
-        return null;
-    }
-
     private static String sourceOf(Fix fix) {
-        return fix == null ? "none" : fix.mock ? "mock" : fix.gps ? "gps" : "network";
-    }
-
-    private static Fix newer(Fix old, Fix candidate) {
-        return old == null || candidate.elapsedMs > old.elapsedMs ? candidate : old;
-    }
-
-    private static long deadline(long next, long elapsed, long ttl, long now) {
-        if (elapsed > 0 && elapsed <= now && now - elapsed <= ttl) {
-            return Math.min(next, elapsed + ttl + 1);
-        }
-        return next;
+        return fix == null ? "none" : fix.mock ? "mock" : "gps".equals(fix.provider) ? "gps" : "network";
     }
 }

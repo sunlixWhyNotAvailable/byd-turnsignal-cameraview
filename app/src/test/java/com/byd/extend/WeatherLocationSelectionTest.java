@@ -68,11 +68,11 @@ public final class WeatherLocationSelectionTest {
         long nowNanos = 16_193_272_020_801L;
 
         WeatherLocationSources sources = new WeatherLocationSources();
-        sources.accept(new WeatherLocationSources.Fix("gps", "gps", false, true,
-                -12, -77, 5, 12_676_503_367_663L / 1_000_000, 1), nowNanos / 1_000_000);
-        sources.accept(new WeatherLocationSources.Fix("network", "network", false, false,
-                50, 30, 100, 16_193_271_020_801L / 1_000_000, 1), nowNanos / 1_000_000);
-        assertEquals("network", sources.select(nowNanos / 1_000_000, null).source);
+        sources.accept(new WeatherLocationSources.Fix("gps", false,
+                -12, -77, 5, 12_676_503_367_663L, 1), nowNanos);
+        sources.accept(new WeatherLocationSources.Fix("network", false,
+                50, 30, 100, 16_193_271_020_801L, 1), nowNanos);
+        assertEquals("network", sources.select(nowNanos).source);
     }
 
     @Test
@@ -80,21 +80,21 @@ public final class WeatherLocationSelectionTest {
         long nowNanos = WeatherLocationSelection.MAX_AGE_NANOS + 10L;
 
         assertNull(WeatherLocationSelection.rejectionReason(
-                nowNanos - WeatherLocationSelection.MAX_AGE_NANOS, nowNanos));
+                nowNanos - WeatherLocationSelection.MAX_AGE_NANOS, nowNanos, false));
         assertEquals("stale", WeatherLocationSelection.rejectionReason(
-                nowNanos - WeatherLocationSelection.MAX_AGE_NANOS - 1L, nowNanos));
+                nowNanos - WeatherLocationSelection.MAX_AGE_NANOS - 1L, nowNanos, false));
     }
 
     @Test
     public void rejectsUnavailableInvalidFutureAndExpiredTimestamps() {
         long nowNanos = WeatherLocationSelection.MAX_AGE_NANOS + 10L;
 
-        assertEquals("invalid_elapsed", WeatherLocationSelection.rejectionReason(0L, nowNanos));
-        assertEquals("invalid_elapsed", WeatherLocationSelection.rejectionReason(-1L, nowNanos));
+        assertEquals("invalid_elapsed", WeatherLocationSelection.rejectionReason(0L, nowNanos, false));
+        assertEquals("invalid_elapsed", WeatherLocationSelection.rejectionReason(-1L, nowNanos, false));
         assertEquals("future_elapsed", WeatherLocationSelection.rejectionReason(nowNanos + 1L,
-                nowNanos));
+                nowNanos, false));
         assertEquals("stale", WeatherLocationSelection.rejectionReason(
-                nowNanos - WeatherLocationSelection.MAX_AGE_NANOS - 1L, nowNanos));
+                nowNanos - WeatherLocationSelection.MAX_AGE_NANOS - 1L, nowNanos, false));
     }
 
 }

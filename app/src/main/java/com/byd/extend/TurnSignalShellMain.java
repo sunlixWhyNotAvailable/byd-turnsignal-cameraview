@@ -294,7 +294,7 @@ public final class TurnSignalShellMain {
             }
             try {
                 data.enforceInterface(TurnSignalShellProtocol.DESCRIPTOR);
-                if (code >= TurnSignalShellProtocol.TX_TPMS_READ && code <= TurnSignalShellProtocol.TX_TPMS_STATUS) {
+                if (code >= TurnSignalShellProtocol.TX_TPMS_READ && code <= TurnSignalShellProtocol.TX_TPMS_CHECK_VEHICLE) {
                     if (nonAvasStopped) throw new IllegalStateException("TPMS helper shutting down");
                     tpms.transact(code, data, reply, context, appUid, this::emit);
                     return true;
@@ -796,7 +796,7 @@ public final class TurnSignalShellMain {
                 }
                 return false;
             } catch (Throwable error) {
-                if (code >= TurnSignalShellProtocol.TX_TPMS_READ && code <= TurnSignalShellProtocol.TX_TPMS_STATUS) {
+                if (code >= TurnSignalShellProtocol.TX_TPMS_READ && code <= TurnSignalShellProtocol.TX_TPMS_CHECK_VEHICLE) {
                     TpmsHost.report(this::emit, "binder-" + code, "transaction", error);
                     if (reply != null) reply.writeException(new IllegalStateException("TPMS transaction failed: " + code));
                     return true;

@@ -5,9 +5,13 @@ final class WeatherLocationSelection {
 
     private WeatherLocationSelection() {}
 
-    static String rejectionReason(long elapsedNanos, long nowNanos) {
+    static long maxAgeNanos(boolean mock) {
+        return mock ? 30_000_000_000L : MAX_AGE_NANOS;
+    }
+
+    static String rejectionReason(long elapsedNanos, long nowNanos, boolean mock) {
         if (elapsedNanos <= 0L) return "invalid_elapsed";
         if (elapsedNanos > nowNanos) return "future_elapsed";
-        return nowNanos - elapsedNanos > MAX_AGE_NANOS ? "stale" : null;
+        return nowNanos - elapsedNanos > maxAgeNanos(mock) ? "stale" : null;
     }
 }

@@ -19,6 +19,8 @@ final class TpmsHost {
             new LinkedBlockingQueue<>(1), r -> new Thread(r, "tpms-session"));
     private String owner;
     private volatile Result state;
+    private String checkOwner;
+    private volatile Result checkState;
     private volatile boolean stopping;
 
     synchronized void transact(int code, Parcel data, Parcel reply, Context system, int appUid, LogEvent log) {
@@ -29,7 +31,27 @@ final class TpmsHost {
         Plan plan = code == TX_TPMS_WRITE || code == TX_TPMS_RESTORE
                 ? Plan.read(data, code == TX_TPMS_RESTORE) : null;
         if (data.dataAvail() != 0) throw new IllegalArgumentException("Unexpected TPMS data");
-        if (ref.equals(owner)) {
+        if (code == TX_TPMS_CHECK_VEHICLE) {
+            // Keep readiness separate: a check must never consume a diagnostic result.
+            if (ref.equals(checkOwner)) {
+                checkState.send(reply);
+            } else if ((checkState != null && checkState.phase != Phase.DONE)
+                    || (state != null && state.phase != Phase.DONE)) {
+                Result.progress(Phase.BUSY, -1).send(reply);
+            } else {
+                checkOwner = ref;
+                checkState = Result.progress(Phase.CHECKING, -1);
+                try {
+                    worker.execute(() -> checkVehicle(ref, log));
+                } catch (RuntimeException failure) {
+                    checkState = interrupted();
+                    throw failure;
+                }
+                checkState.send(reply);
+            }
+        } else if (code == TX_TPMS_STATUS && ref.equals(checkOwner)) {
+            checkState.send(reply);
+        } else if (ref.equals(owner)) {
             state.send(reply);
         } else if (state != null && state.phase != Phase.DONE) {
             Result.progress(Phase.BUSY, -1).send(reply);
@@ -52,11 +74,27 @@ final class TpmsHost {
         return new Result(Phase.DONE, Problem.INTERRUPTED, "", Collections.emptyList(), -1, false);
     }
 
+    private static void requireWorker() {
+        if (Process.myUid() != 2000 || Binder.getCallingUid() != Process.myUid())
+            throw new SecurityException("Unexpected TPMS worker identity uid=" + Process.myUid());
+    }
+
+    private void checkVehicle(String ref, LogEvent log) {
+        Problem result;
+        try {
+            requireWorker();
+            result = TpmsTelemetry.check(log, ref, "preflight");
+        } catch (Throwable failure) {
+            report(log, ref, "preflight", failure);
+            result = Problem.TELEMETRY_UNAVAILABLE;
+        }
+        checkState = new Result(Phase.DONE, result, "", Collections.emptyList(), -1, false);
+    }
+
     private void run(Context system, int appUid, Plan plan, String ref, LogEvent log) {
         Result result;
         try {
-            if (Process.myUid() != 2000 || Binder.getCallingUid() != Process.myUid())
-                throw new SecurityException("Unexpected TPMS worker identity uid=" + Process.myUid());
+            requireWorker();
             Context shell = system.createPackageContext("com.android.shell", 0);
             log.emit("tpms_begin", "reference", ref, "operation", plan == null ? "read" : "change",
                     "app_uid", appUid, "uid", Process.myUid(), "pid", Process.myPid(),
