@@ -176,6 +176,7 @@ internal class SrWidgetSurface @JvmOverloads constructor(context: Context, priva
         request()
     }
     override fun onSurfaceTextureSizeChanged(buffer: SurfaceTexture, w: Int, h: Int) {
+        if (buffer !== consumer) return
         val resized = bufferWidth != w || bufferHeight != h
         bufferWidth = w
         bufferHeight = h
@@ -184,6 +185,7 @@ internal class SrWidgetSurface @JvmOverloads constructor(context: Context, priva
         if (floating && resized) request()
     }
     override fun onSurfaceTextureDestroyed(buffer: SurfaceTexture): Boolean {
+        if (buffer !== consumer) return true
         removeCallbacks(checkFrames)
         consumer = null
         target(ticket, null, scene)
@@ -219,7 +221,7 @@ internal class SrWidgetSurface @JvmOverloads constructor(context: Context, priva
     }
     override fun onSurfaceTextureUpdated(buffer: SurfaceTexture) {
         if (stage != SrWire.LOADING && stage != SrWire.READY) return
-        if (texture.surfaceTexture !== buffer || !frames.advance(buffer.timestamp)) return
+        if (consumer !== buffer || texture.surfaceTexture !== buffer || !frames.advance(buffer.timestamp)) return
         if (frames.count == 1L && attachment > 0) presented(ticket, attachment, frames.count, frames.last)
         if (stage != SrWire.READY) return
         lastFrame = SystemClock.elapsedRealtime()

@@ -8656,10 +8656,12 @@ public final class CameraProbeActivity extends ComponentActivity
         }
     }
 
-    private static String cropCoordinates(
+    private String cropCoordinates(
             float x, float y, float width, float height) {
-        return String.format(Locale.US, "X %.2f%%  Y %.2f%%\nW %.2f%%  H %.2f%%",
-                x * 100.0f, y * 100.0f, width * 100.0f, height * 100.0f);
+        return String.format(Locale.US, "%s %.2f%%  %s %.2f%%\n%s %.2f%%  %s %.2f%%",
+                runtimeText(R.string.position_horizontal), x * 100f,
+                runtimeText(R.string.position_vertical), Math.max(0f, 1f - height - y) * 100f,
+                runtimeText(R.string.width), width * 100f, runtimeText(R.string.height), height * 100f);
     }
 
 

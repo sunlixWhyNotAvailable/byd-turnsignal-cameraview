@@ -1,9 +1,37 @@
 package com.byd.extend;
 
 import static org.junit.Assert.*;
+import static com.byd.extend.ui.CameraUiCommonKt.cameraCoordinate;
+import static com.byd.extend.ui.CameraUiCommonKt.cameraCoordinateEdit;
+import static com.byd.extend.ui.CameraUiCommonKt.coordinateLimit;
 import org.junit.Test;
 
 public final class CameraOutputGeometryTest {
+    @Test public void editorReflectsOnlyVerticalTravelAndPreservesUntouchedRectangles() {
+        for (float travel : new float[]{0f, .09f, .1f, 7.39f, 100f - 96.3f, 76.666f, 100f}) {
+            float max = coordinateLimit(travel);
+            assertTrue(max <= travel + .00001f);
+            assertEquals(max, cameraCoordinate(0f, travel, true), 0f);
+            assertEquals(0f, cameraCoordinate(max, travel, true), 0f);
+            for (int step = 0; step <= Math.round(max * 10); step++) {
+                float value = step / 10f;
+                assertEquals(value, cameraCoordinate(value, travel, false), 0f);
+                float vertical = cameraCoordinate(value, travel, true);
+                assertEquals(value, cameraCoordinate(vertical, travel, true), 0f);
+            }
+        }
+        assertEquals(7.3f, coordinateLimit(7.39f), 0f);
+        assertEquals(3.7f, coordinateLimit(100f - 96.3f), 0f);
+        float left = cameraCoordinate(2.64321f, 7.39f, false);
+        float up = cameraCoordinate(2.64321f, 7.39f, true);
+        assertNull(cameraCoordinateEdit("2.6", left, 7.39f, false));
+        assertNull(cameraCoordinateEdit("4.70", up, 7.39f, true));
+        assertEquals("3.6", cameraCoordinateEdit("3.6", left, 7.39f, false));
+        assertEquals("1.6", cameraCoordinateEdit("1.6", left, 7.39f, false));
+        assertEquals("1.6", cameraCoordinateEdit("5.7", up, 7.39f, true));
+        assertEquals("3.6", cameraCoordinateEdit("3.7", up, 7.39f, true));
+    }
+
     @Test public void identityMirrorAndQuarterTurnHaveKnownClipCoordinates() {
         float[] identity = CameraRotation.gpuTransformValues(
                 new float[]{1, 0, 0, 0, 1, 0, 0, 0, 1}, 815, 504);

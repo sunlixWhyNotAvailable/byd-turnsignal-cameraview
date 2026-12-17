@@ -79,6 +79,8 @@ internal class SrSession(
     }
 
     private fun start(next: Target) {
+        // A direct display switch keeps the renderer, but ends the old texture's frame watch.
+        target?.let { state(it.id, SrWire.HIDDEN, "") }
         target = next
         suspended = false
         val ticket = ++sequence

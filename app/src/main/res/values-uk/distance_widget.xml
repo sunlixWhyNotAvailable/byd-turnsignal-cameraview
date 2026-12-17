@@ -36,7 +36,7 @@
 <string name="distance_visibility_button">"Опційно: приховувати/показувати віджет кнопкою"</string>
 <string name="distance_widget_options">"Опції віджета"</string>
 <string name="distance_position">"Розташування віджета"</string>
-<string name="distance_position_hint">"Перетягніть віджет або змініть X/Y. Кожен екран зберігає власну позицію та вигляд."</string>
+<string name="distance_position_hint">"Перетягніть віджет або змініть його розташування в полях нижче. Кожен екран зберігає власну позицію та вигляд."</string>
 <string name="distance_hidden">"Віджет дистанції приховано. Повторіть дію кнопки, щоб повернути."</string>
 <string name="distance_wait_obstacles">"Очікування перешкод у налаштованих зонах."</string>
 <string name="reset_settings">"Скинути\nналаштування"</string>

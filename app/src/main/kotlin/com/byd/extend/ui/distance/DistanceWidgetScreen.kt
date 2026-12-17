@@ -44,7 +44,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -138,14 +137,13 @@ internal fun DistanceWidgetScreen(
                             }
                         }
                         row("appearance") {
-                            val editable = settings.target == DistanceTarget.Tablet
-                            Row(Modifier.fillMaxWidth().graphicsLayer { alpha = if (editable) 1f else .62f },
+                            Row(Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Text(strings.distanceText(R.string.distance_appearance), color = palette.text,
                                     fontWeight = FontWeight.SemiBold, maxLines = 1)
                                 Segmented(listOf(strings.distanceText(R.string.distance_schematic), strings.distanceText(R.string.distance_sr_scene)),
-                                    if (settings.usesSr) 1 else 0, palette, Modifier.weight(1f), enabled = { editable }) {
+                                    if (settings.usesSr) 1 else 0, palette, Modifier.weight(1f)) {
                                     update(settings.selectSr(it == 1))
                                 }
                             }
@@ -208,7 +206,7 @@ internal fun DistanceWidgetScreen(
                                 labelWidth = sliderLabelWidth, inputWidth = 64.dp, suffixWidth = 24.dp)
                         }
                         row("background-size") {
-                            val diagram = if (settings.usesSr) settings.tablet else profile
+                            val diagram = settings.diagramProfile
                             DistanceNumericSetting(strings.distanceText(R.string.distance_widget_background_size), diagram.backgroundPercent.toString(),
                                 { update(settings.withProfile(profile.copy(backgroundPercent = it.toFloat().roundToInt()))) }, "%", palette,
                                 range = 70f..100f, adjustable = true, slider = true, enabled = !settings.usesSr,

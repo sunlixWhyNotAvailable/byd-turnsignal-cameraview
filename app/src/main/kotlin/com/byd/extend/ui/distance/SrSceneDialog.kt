@@ -75,11 +75,11 @@ internal fun SrSceneDialog(
                             SrSlider(strings.distanceText(R.string.distance_sr_zoom), draft.zoom, 20..200, palette) {
                                 draft = draft.copy(zoom = it)
                             }
-                            SrSlider(strings.distanceText(R.string.distance_sr_pan_x), draft.panX, -100..100, palette) {
+                            SrSlider(strings.distanceText(R.string.position_horizontal), draft.panX, -100..100, palette) {
                                 draft = draft.copy(panX = it)
                             }
-                            SrSlider(strings.distanceText(R.string.distance_sr_pan_y), draft.panY, -100..100, palette) {
-                                draft = draft.copy(panY = it)
+                            SrSlider(strings.distanceText(R.string.position_vertical), draft.verticalPan, -100..100, palette) {
+                                draft = draft.withVerticalPan(it)
                             }
                             SrGroup(strings.distanceText(R.string.distance_widget_zones), palette)
                             SrSlider(strings.distanceText(R.string.distance_sr_offset), draft.offset, 0..100, palette) {

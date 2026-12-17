@@ -129,8 +129,8 @@
     <string name="transfer_to_opposite_camera">"Transfer to\nopposite camera"</string>
     <string name="opening">"Opening..."</string>
     <string name="error">"Error"</string>
-    <string name="horizontal_2">"Horizontal"</string>
-    <string name="vertical_2">"Vertical"</string>
+    <string name="position_horizontal">"Horizontal"</string>
+    <string name="position_vertical">"Vertical"</string>
     <string name="width">"Width"</string>
     <string name="height">"Height"</string>
     <string name="size">"Size"</string>

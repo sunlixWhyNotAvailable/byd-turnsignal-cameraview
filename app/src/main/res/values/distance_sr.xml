@@ -8,8 +8,6 @@
     <string name="distance_sr_width">"Frame width"</string>
     <string name="distance_sr_height">"Frame height"</string>
     <string name="distance_sr_zoom">"Zoom"</string>
-    <string name="distance_sr_pan_x">"Horizontal offset (X)"</string>
-    <string name="distance_sr_pan_y">"Vertical offset (Y)"</string>
     <string name="distance_sr_offset">"Visual contour offset"</string>
     <string name="distance_sr_stroke">"Line thickness"</string>
     <string name="distance_sr_reset">"Reset SR settings"</string>

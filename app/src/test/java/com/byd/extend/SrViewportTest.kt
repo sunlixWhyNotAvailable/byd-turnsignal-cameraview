@@ -86,6 +86,18 @@ class SrViewportTest {
             assertEquals(calls, buffer.changes.size)
             assertTrue(resized.prepareBuffer(owner, true) { true })
             assertEquals(415 to 281, buffer.changes.last())
+            val stale = ObservedTexture()
+            try {
+                onOwner {
+                    view.onSurfaceTextureSizeChanged(stale, 12, 34)
+                    view.onSurfaceTextureUpdated(stale)
+                    view.onSurfaceTextureDestroyed(stale)
+                    assertEquals(resized.id, view.ticket)
+                    assertEquals(415, view.viewport!!.width)
+                    assertEquals(281, view.viewport!!.height)
+                }
+            } finally { stale.release() }
+            assertTrue(resized.prepareBuffer(owner, true) { true })
             onOwner { view.onSurfaceTextureDestroyed(buffer) }
             assertFalse(resized.prepareBuffer(owner, false) { true })
         } finally {

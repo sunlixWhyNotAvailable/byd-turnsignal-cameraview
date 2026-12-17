@@ -101,7 +101,10 @@ class DistanceWidgetController internal constructor(
     private val cachedMetrics = android.util.DisplayMetrics()
     private val displayListener = object : android.hardware.display.DisplayManager.DisplayListener {
         override fun onDisplayAdded(id: Int) = displayChanged()
-        override fun onDisplayRemoved(id: Int) = displayChanged()
+        override fun onDisplayRemoved(id: Int) {
+            if (cachedDisplay?.displayId == id && editor == null) session?.hide(false)
+            displayChanged()
+        }
         override fun onDisplayChanged(id: Int) = displayChanged()
     }
     private data class Host(val displayId: Int, val overlay: CameraOverlayHost,
@@ -169,17 +172,27 @@ class DistanceWidgetController internal constructor(
         editorState = SrWire.HIDDEN
     }
 
+    private fun sceneOutput(id: Long): Array<Any> {
+        val host = hosts.values.firstOrNull { it.output?.id == id }
+        val viewport = host?.output?.viewport
+        return arrayOf("target", id, "epoch", session?.attachment ?: 0L,
+            "display_id", host?.displayId ?: "editor",
+            "surface_width", viewport?.width ?: SrWire.WIDTH, "surface_height", viewport?.height ?: SrWire.HEIGHT)
+    }
+
     private fun presented(id: Long, token: Long, count: Long, stamp: Long) {
         if (session?.presented(id, token, count, stamp) != true) return
+        hosts.values.firstOrNull { it.output?.id == id }?.ready = true
         reportedFailure = false
-        event.accept("distance_sr_ready", arrayOf("target", id, "epoch", token, "frames", count, "timestamp", stamp))
+        event.accept("distance_sr_ready", arrayOf(*sceneOutput(id), "frames", count, "timestamp", stamp,
+            "native_crop", session?.projected == true))
     }
 
     private fun sceneState(id: Long, stage: Int, info: String) {
         if (stopped) return
         if (stage == SrWire.LOADING || stage == SrWire.READY) {
             val name = if (stage == SrWire.LOADING) "distance_sr_start" else "distance_sr_model_ready"
-            event.accept(name, arrayOf("target", id, "epoch", session?.attachment ?: 0L, "evidence", info))
+            event.accept(name, arrayOf(*sceneOutput(id), "evidence", info))
         }
         if (editor?.id == id) {
             editorState = stage
@@ -189,7 +202,7 @@ class DistanceWidgetController internal constructor(
         } else {
             if (stage == SrWire.ERROR && !reportedFailure) {
                 reportedFailure = true
-                event.accept("distance_sr_hidden", arrayOf("reason", info))
+                event.accept("distance_sr_hidden", arrayOf(*sceneOutput(id), "reason", info))
             }
             hosts.values.firstOrNull { it.output?.id == id }?.scene?.let { view ->
                 if (stage == SrWire.READY) view.useProjection(session?.projected == true)
@@ -210,13 +223,16 @@ class DistanceWidgetController internal constructor(
         }
         val widget = host.scene ?: SrWidgetSurface(context, floating = true).also { widget ->
             host.scene = widget
-            widget.target = { id, surface, scene ->
+            widget.target = target@{ id, surface, scene ->
+                if (host.scene !== widget || (surface == null && host.output?.id != id)) return@target
+                if (host.output?.id != id || surface == null) host.ready = false
                 host.output = surface?.let { SrSession.Target(id, it, scene, widget) }
-                if (surface == null) host.ready = false
                 handler.post { if (!stopped) render() }
             }
-            widget.status = { stage ->
-                host.ready = stage == SrWire.READY
+            widget.status = status@{ stage ->
+                if (host.scene !== widget) return@status
+                // Only presented() can confirm a frame for the active session and attachment.
+                if (stage != SrWire.READY) host.ready = false
                 handler.post { if (!stopped) render() }
             }
             widget.stalled = { id, token, message -> session?.stalled(id, token, message) }
@@ -257,7 +273,10 @@ class DistanceWidgetController internal constructor(
     }
     fun power(on: Boolean) {
         requestedPowerOn = on
-        if (on) dispatch { powerOn = requestedPowerOn; reportedFailure = false; reconcile() }
+        if (on) dispatch {
+            if (!powerOn) displayCached = false
+            powerOn = requestedPowerOn; reportedFailure = false; reconcile()
+        }
         else source.control { if (!stopped) { powerOn = requestedPowerOn; reconcile() } }
     }
     fun visibility(visible: Boolean) = dispatch {
@@ -348,11 +367,17 @@ class DistanceWidgetController internal constructor(
                     displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
                     displayManager!!.registerDisplayListener(displayListener, handler)
                 }
-                cachedDisplay = CameraDisplayTarget.resolve(context, settings.target.ordinal)
-                cachedDisplay?.getRealMetrics(cachedMetrics)
+                cachedDisplay = CameraDisplayTarget.resolve(context, settings.target.ordinal)?.takeIf {
+                    it.getRealMetrics(cachedMetrics)
+                    cachedMetrics.widthPixels > 0 && cachedMetrics.heightPixels > 0
+                }
                 cachedTarget = settings.target; displayCached = true
             }
-            val display = cachedDisplay ?: return // The existing display listener retries availability changes.
+            val display = cachedDisplay ?: run {
+                // Keep the selected display. The display listener will retry when it returns.
+                if (editor == null) session?.hide(!settings.usesSr)
+                return
+            }
             val key = Triple(display.displayId, cachedMetrics.widthPixels, cachedMetrics.heightPixels)
             val bounds = settings.placement(settings.profile, key.second.toFloat(), key.third.toFloat())
             val layer = bounds.layer(key.second, key.third, settings.usesSr)
@@ -455,7 +480,7 @@ class DistanceWidgetController internal constructor(
                     it.viewport?.width == bounds.width && it.viewport.height == bounds.height &&
                         it.settings == settings.sr
                 }
-                if (target != null) renderer().show(target, frame, settings)
+                if (target != null) renderer().show(target, frame, settings) else session?.hide(false)
                 if (!host.ready || target == null) {
                     if (host.visible) { host.overlay.setStrictVisible(false, 0f); host.visible = false }
                     return

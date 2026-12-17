@@ -40,6 +40,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
+import com.byd.extend.R
+import kotlin.math.floor
+import kotlin.math.roundToInt
 
 @Composable
 internal fun CameraPageHeader(tabIndex: Int, strings: UiStrings, colors: UiPalette) {
@@ -194,15 +197,13 @@ internal fun FormScope.CameraProfileControls(
             if (profile is CameraProfileId.Blind || profile is CameraProfileId.Mirror) {
                 // Blind and Mirror use independent whole-display rectangles.  The old scalar
                 // Size remains readable for legacy Parking and Reverse only.
-                row("placement-position") { CoordinatePair(state.x, state.y, colors,
+                row("placement-position") { CoordinatePair(state.x, state.y, colors, strings,
                     { placementNumber(ProfileNumber.X, MirrorNumber.X, it) },
                     { placementNumber(ProfileNumber.Y, MirrorNumber.Y, it) },
                     placementTarget(ProfileNumber.X, MirrorNumber.X),
                     placementTarget(ProfileNumber.Y, MirrorNumber.Y),
                     maxX = (100f - (state.width.toFloatOrNull() ?: 5f)).coerceAtLeast(0f),
-                    maxY = (100f - (state.height.toFloatOrNull() ?: 5f)).coerceAtLeast(0f),
-                    horizontalTitle = strings.text("Горизонталь", "Horizontal"),
-                    verticalTitle = strings.text("Вертикаль", "Vertical")) }
+                    maxY = (100f - (state.height.toFloatOrNull() ?: 5f)).coerceAtLeast(0f)) }
                 row("placement-size") { GeometryPair(strings.text("Ширина", "Width"), state.width,
                     { placementNumber(ProfileNumber.Width, MirrorNumber.Width, it) },
                     strings.text("Висота", "Height"), state.height,
@@ -359,15 +360,39 @@ private fun placementPercent(value: Float): String {
         .trimEnd('0').trimEnd('.')
 }
 
+// Keep the editable grid inside the rectangle's travel, even with fractional crop sizes.
+private fun travelTenths(travel: Float) = floor(travel.coerceIn(0f, 100f) * 10.0 + .0001).toInt()
+
+internal fun coordinateLimit(travel: Float) = travelTenths(travel) / 10f
+
+// The same mapping converts from screen to editor and back. Only the vertical axis flips.
+internal fun cameraCoordinate(value: Float, travel: Float, vertical: Boolean): Float {
+    val limit = travelTenths(travel)
+    val step = (value * 10f).roundToInt().coerceIn(0, limit)
+    return (if (vertical) limit - step else step) / 10f
+}
+
+internal fun cameraCoordinateEdit(entered: String, displayed: Float, travel: Float, vertical: Boolean): String? {
+    val value = entered.toFloat()
+    val stored = cameraCoordinate(value, travel, vertical)
+    // IME dismissal can submit a rounded display value for a more precise stored rectangle.
+    if (cameraCoordinate(stored, travel, vertical) == displayed) return null
+    return cameraFovText(stored.toDouble())
+}
+
 @Composable
-internal fun CoordinatePair(x: String, y: String, colors: UiPalette,
+internal fun CoordinatePair(x: String, y: String, colors: UiPalette, strings: UiStrings,
     onX: (String) -> Unit, onY: (String) -> Unit,
     identityX: Any = Unit, identityY: Any = Unit, enabled: Boolean = true,
-    maxX: Float = 100f, maxY: Float = 100f,
-    horizontalTitle: String = "Горизонталь", verticalTitle: String = "Вертикаль") {
-    GeometryPair(horizontalTitle, x, onX, verticalTitle, y, onY, colors,
-        0f..maxX.coerceIn(0f, 100f), "coordinate-pair",
-        secondRange = 0f..maxY.coerceIn(0f, 100f),
+    maxX: Float = 100f, maxY: Float = 100f) {
+    val horizontal = cameraCoordinate(x.toFloatOrNull() ?: 0f, maxX, vertical = false)
+    val vertical = cameraCoordinate(y.toFloatOrNull() ?: 0f, maxY, vertical = true)
+    GeometryPair(strings.resource(R.string.position_horizontal), cameraFovText(horizontal.toDouble()),
+        { cameraCoordinateEdit(it, horizontal, maxX, vertical = false)?.let(onX) },
+        strings.resource(R.string.position_vertical), cameraFovText(vertical.toDouble()),
+        { cameraCoordinateEdit(it, vertical, maxY, vertical = true)?.let(onY) },
+        colors, 0f..coordinateLimit(maxX), "coordinate-pair",
+        secondRange = 0f..coordinateLimit(maxY),
         identityFirst = identityX, identitySecond = identityY, enabled = enabled)
 }
 
@@ -427,12 +452,10 @@ private fun CropControls(
     val height = (crop.height.toFloatOrNull() ?: 100f).coerceIn(1f, 100f)
     val x = (crop.x.toFloatOrNull() ?: 0f).coerceIn(0f, 100f)
     val y = (crop.y.toFloatOrNull() ?: 0f).coerceIn(0f, 100f)
-    CoordinatePair(crop.x, crop.y, colors, { commit(xField, it) }, { commit(yField, it) },
+    CoordinatePair(crop.x, crop.y, colors, strings, { commit(xField, it) }, { commit(yField, it) },
         identityFor(NumberTarget.Profile(profile, xField)),
         identityFor(NumberTarget.Profile(profile, yField)), enabled,
-        maxX = 100f - width, maxY = 100f - height,
-        horizontalTitle = strings.text("Горизонталь", "Horizontal"),
-        verticalTitle = strings.text("Вертикаль", "Vertical"))
+        maxX = 100f - width, maxY = 100f - height)
     GeometryPair(strings.text("Ширина", "Width"), crop.width,
         { commit(widthField, it) }, strings.text("Висота", "Height"), crop.height,
         { commit(heightField, it) }, colors, 1f..(100f - x).coerceAtLeast(1f), "size-pair",

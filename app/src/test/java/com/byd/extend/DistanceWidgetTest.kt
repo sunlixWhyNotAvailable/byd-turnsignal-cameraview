@@ -142,6 +142,9 @@ class DistanceWidgetTest {
     @Test fun presetLoadResetAndHelperReattachPreserveManualVisibility() {
         prefs.edit().putBoolean(DistanceWidgetStore.ENABLED,true).putBoolean(DistanceWidgetStore.HIDDEN,true).commit()
         val chosen=DistanceWidgetStore.read(prefs).copy(carModel="sk2",carColor="red",
+            target=DistanceTarget.Cluster, clusterSr=true, tabletSr=true,
+            clusterSrProfile=DistanceWidgetProfile(x=34.67654f, y=71.5432f, borderDp=5),
+            sr=SrSceneSettings(width=91, panY=21, background=SrBackground.Light),
             tablet=DistanceWidgetProfile(sizePercent=35,x=25f,backgroundPercent=70),
             cluster=DistanceWidgetProfile(sizePercent=60,y=75f,backgroundPercent=85),
             adasFrontOffsetCm=200,adasRearOffsetCm=-20,adasLeftOffsetCm=-15,adasRightOffsetCm=35)
@@ -151,6 +154,7 @@ class DistanceWidgetTest {
         DistanceWidgetStore.savePreset(prefs)
         assertFalse(JSONObject(prefs.getString(DistanceWidgetStore.PRESET,null)!!).has("keyCode"))
         DistanceWidgetStore.applyPreset(context,true)
+        assertEquals(DistanceWidgetSettings(enabled=true, hiddenByButton=true),DistanceWidgetStore.read(prefs))
         assertEquals(DistanceWidgetSettings().tablet,DistanceWidgetStore.read(prefs).tablet)
         assertEquals(80,DistanceWidgetStore.read(prefs).tablet.backgroundPercent)
         assertEquals(100,DistanceWidgetStore.read(prefs).cluster.backgroundPercent)
@@ -178,8 +182,11 @@ class DistanceWidgetTest {
         assertEquals(chosen.copy(hiddenByButton=false),DistanceWidgetStore.read(helper))
     }
 
-    @Test fun currentPresetExportsBothProfilesAndOldImportsKeepNewSettings() {
+    @Test fun currentPresetExportsAllFourProfilesAndOldImportsKeepNewSettings() {
         val chosen=DistanceWidgetSettings(carModel="sk24",carColor="black",
+            target=DistanceTarget.Cluster, tabletSr=true, clusterSr=true,
+            clusterSrProfile=DistanceWidgetProfile(sizePercent=61, y=65.98765f, transparency=15),
+            srProfile=DistanceWidgetProfile(sizePercent=49, x=13.157f, borderColor=0xff676767.toInt()),
             tablet=DistanceWidgetProfile(backgroundPercent=70),cluster=DistanceWidgetProfile(x=80f,backgroundPercent=85),
             adasFrontOffsetCm=250,adasRearOffsetCm=-40,adasLeftOffsetCm=-35,adasRightOffsetCm=12)
         DistanceWidgetStore.save(context,chosen); DistanceWidgetStore.savePreset(prefs)
@@ -192,6 +199,7 @@ class DistanceWidgetTest {
         for (key in listOf(DistanceWidgetStore.CONFIG,DistanceWidgetStore.PRESET)) {
             val widget=JSONObject(exportedSettings.getString(key))
             assertFalse(widget.has("keyCode")); assertFalse(widget.has("press"))
+            assertEquals(chosen,DistanceWidgetSettings.decode(widget.toString()))
         }
         val destination=context.getSharedPreferences("restored",0)
         CameraButtonBindings.save(destination,distanceButton,CameraButtonBindings.Binding(88,CameraButtonBindings.Press.Single))
@@ -303,6 +311,26 @@ class DistanceWidgetTest {
         assertEquals(original,DistanceWidgetSettings.decode(committed.encode()))
         assertEquals(13.3f,distanceCoordinateCommit(original.tablet.x,"13.3"),0f)
         assertEquals(12.345f,distanceCoordinateCommit(original.tablet.x,"12.345"),0f)
+    }
+
+    @Test fun typedAndSteppedPositionsFollowTheDragWithoutRoundingUntouchedValues() {
+        for (value in listOf(0f, .0001f, 1.25f, 56.243168f, 65f, 99.99f, 100f)) {
+            val text = distanceCoordinateText(value, vertical = true)
+            assertEquals(value, distanceCoordinateCommit(value, text, vertical = true), 0f)
+        }
+        assertEquals("43.8", distanceCoordinateText(56.243168f, vertical = true))
+        assertEquals("100", distanceCoordinateText(0f, vertical = true))
+        assertEquals("0", distanceCoordinateText(100f, vertical = true))
+        assertEquals(87.655f, distanceCoordinateCommit(65f, "12.345", vertical = true), .00001f)
+        for (target in DistanceTarget.entries) for (sr in listOf(true, false)) {
+            val settings = DistanceWidgetSettings(target = target).selectSr(sr)
+            val p = settings.profile.copy(x = 50f, y = 65f)
+            fun position(delta: Int) = settings.placement(p.copy(
+                x = distanceCoordinateCommit(p.x, (50 + delta).toString()),
+                y = distanceCoordinateCommit(p.y, (35 + delta).toString(), vertical = true)), 1920f, 720f)
+            assertTrue(position(-1).x < position(0).x && position(0).x < position(1).x)
+            assertTrue(position(-1).y > position(0).y && position(0).y > position(1).y)
+        }
     }
 
     @Test fun objectMetadataRoundTripsAndBadOptionalMetadataKeepsRealDistancesWithCause() {

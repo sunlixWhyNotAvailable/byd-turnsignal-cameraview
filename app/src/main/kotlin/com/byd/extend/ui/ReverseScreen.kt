@@ -232,13 +232,11 @@ private fun FormScope.ReverseCompositionControls(
     val height = (geometry.height.toFloatOrNull() ?: 100f).coerceIn(5f, 100f)
     val x = (geometry.x.toFloatOrNull() ?: 0f).coerceIn(0f, 100f)
     val y = (geometry.y.toFloatOrNull() ?: 0f).coerceIn(0f, 100f)
-    row("reverse-position") { CoordinatePair(geometry.x, geometry.y, colors,
+    row("reverse-position") { CoordinatePair(geometry.x, geometry.y, colors, strings,
         { commit(ReverseGeometryNumber.X, it) }, { commit(ReverseGeometryNumber.Y, it) },
         NumberTarget.ReverseGeometry(selected, ReverseGeometryNumber.X, state.selectedTarget),
         NumberTarget.ReverseGeometry(selected, ReverseGeometryNumber.Y, state.selectedTarget),
-        maxX = 100f - width, maxY = 100f - height,
-        horizontalTitle = strings.text("Горизонталь", "Horizontal"),
-        verticalTitle = strings.text("Вертикаль", "Vertical")) }
+        maxX = 100f - width, maxY = 100f - height) }
     row("reverse-size") { GeometryPair(strings.text("Ширина", "Width"), geometry.width,
         { commit(ReverseGeometryNumber.Width, it) }, strings.text("Висота", "Height"), geometry.height,
         { commit(ReverseGeometryNumber.Height, it) }, colors,

@@ -129,8 +129,8 @@
     <string name="transfer_to_opposite_camera">"Перенести на\nпротилежну камеру"</string>
     <string name="opening">"Відкриття..."</string>
     <string name="error">"Помилка"</string>
-    <string name="horizontal_2">"Горизонталь"</string>
-    <string name="vertical_2">"Вертикаль"</string>
+    <string name="position_horizontal">"Горизонтально"</string>
+    <string name="position_vertical">"Вертикально"</string>
     <string name="width">"Ширина"</string>
     <string name="height">"Висота"</string>
     <string name="size">"Розмір"</string>

@@ -16,6 +16,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDisplayManager
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -23,10 +24,11 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], application = Application::class)
 class SrParkDeathTest {
-    @Test fun parkedLightEngineIsReleasedBeforeReturningToDark() {
+    @Test fun tabletAndClusterShareOneEngineUntilReturningFromParkedLightToDark() {
         val app = RuntimeEnvironment.getApplication()
         val errors = mutableListOf<Exception>()
-        val session = SrSession(app, Handler(Looper.getMainLooper()), { _, _, _ -> },
+        val states = mutableListOf<Pair<Long, Int>>()
+        val session = SrSession(app, Handler(Looper.getMainLooper()), { id, stage, _ -> states += id to stage },
             { _, e -> errors += e })
         val link = SrTransport(app, { _, _, _ -> fail() }, { _, _ -> fail() })
         fun field(name: String) = SrSession::class.java.getDeclaredField(name).apply { isAccessible = true }
@@ -53,12 +55,21 @@ class SrParkDeathTest {
         }
         val texture = SurfaceTexture(false)
         val surface = Surface(texture)
+        val clusterTexture = SurfaceTexture(false)
+        val clusterSurface = Surface(clusterTexture)
         val dark = SrSceneSettings()
         val light = dark.copy(background = SrBackground.Light)
-        fun show(id: Long, scene: SrSceneSettings) {
-            session.show(SrSession.Target(id, surface, scene), DistanceFrame.unavailable(0, 0, "test"),
-                DistanceWidgetSettings(tabletSr = true, sr = scene))
+        fun show(id: Long, scene: SrSceneSettings, display: DistanceTarget = DistanceTarget.Tablet) {
+            val output = if (display == DistanceTarget.Cluster) clusterSurface else surface
+            session.show(SrSession.Target(id, output, scene), DistanceFrame.unavailable(0, 0, "test"),
+                DistanceWidgetSettings(target = display, tabletSr = true, clusterSr = true, sr = scene))
             drain()
+        }
+        val receive = SrSession::class.java.getDeclaredMethod("receive", Long::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType, String::class.java).apply { isAccessible = true }
+        fun ready(epoch: Long) {
+            receive.invoke(session, epoch, SrWire.READY, "test")
+            shadowOf(Looper.getMainLooper()).idle()
         }
         try {
             linkField("scene").set(link, owner)
@@ -67,14 +78,41 @@ class SrParkDeathTest {
             field("rendererScene").set(session, dark)
             show(1, light)
             show(1, light.copy(theme = SrTheme.Night))
+            val first = session.attachment
+            ready(first)
+            assertTrue(session.presented(1, first, 2, 10))
+            show(2, light, DistanceTarget.Cluster)
+            val second = session.attachment
+            assertNotEquals(first, second)
+            assertEquals(listOf(1L to SrWire.HIDDEN, 2L to SrWire.LOADING), states.takeLast(2))
+            ready(first)
+            session.stalled(1, first, "stale tablet")
+            assertFalse(session.presented(1, first, 3, 11))
+            assertFalse(session.presented(2, second, 2, 12))
+            ready(second)
+            assertFalse(session.presented(2, second, 1, 12))
+            assertTrue(session.presented(2, second, 2, 13))
+            assertSame(link, field("transport").get(session))
             session.hide(false)
             drain()
-            show(2, light)
+            assertFalse(session.presented(2, second, 3, 14))
+            show(2, light, DistanceTarget.Cluster)
+            val resumed = session.attachment
+            ready(second)
+            assertFalse(session.presented(2, resumed, 2, 15))
+            ready(resumed)
+            assertFalse(session.presented(2, second, 2, 16))
+            assertTrue(session.presented(2, resumed, 2, 17))
+            show(1, light)
+            assertFalse(session.presented(1, first, 2, 18))
+            ready(session.attachment)
+            assertTrue(session.presented(1, session.attachment, 2, 19))
             session.hide(false)
             drain()
             assertTrue(errors.toString(), errors.isEmpty())
             assertSame(link, field("transport").get(session))
-            assertEquals(listOf(SrWire.ATTACH, SrWire.THEME, SrWire.PARK, SrWire.ATTACH, SrWire.PARK),
+            assertEquals(listOf(SrWire.ATTACH, SrWire.THEME, SrWire.ATTACH, SrWire.PARK,
+                SrWire.ATTACH, SrWire.ATTACH, SrWire.PARK),
                 calls.filterNot { it == SrWire.FRAME })
             // A fresh acquire now stops at the missing SR package, after releasing the light owner.
             show(3, dark)
@@ -87,6 +125,24 @@ class SrParkDeathTest {
             session.shutdown()
             surface.release()
             texture.release()
+            clusterSurface.release()
+            clusterTexture.release()
+        }
+    }
+
+    @Test fun missingClusterNeverResolvesToTabletAndReappearanceUsesItsNewGeometry() {
+        val app = RuntimeEnvironment.getApplication()
+        val settings = DistanceWidgetSettings(target = DistanceTarget.Cluster, clusterSr = true)
+        assertNotNull(DistanceDisplayGeometry.read(app, DistanceTarget.Tablet))
+        for (width in listOf(1920, 2240)) {
+            assertNull(DistanceDisplayGeometry.read(app, settings.target))
+            val id = ShadowDisplayManager.addDisplay("w${width}dp-h720dp-land-mdpi", "XDJAScreenProjection_1")
+            try {
+                assertEquals(id, CameraDisplayTarget.resolve(app, settings.target.ordinal).displayId)
+                assertEquals(width to 720, DistanceDisplayGeometry.read(app, settings.target))
+            } finally { ShadowDisplayManager.removeDisplay(id) }
+            assertNull(CameraDisplayTarget.resolve(app, settings.target.ordinal))
+            assertTrue(DistanceWidgetSettings.decode(settings.encode()).usesSr)
         }
     }
 

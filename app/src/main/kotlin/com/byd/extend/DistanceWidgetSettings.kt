@@ -48,6 +48,13 @@ data class DistanceWidgetProfile(
     }
 }
 
+private fun tabletDefaults(sr: Boolean) = DistanceWidgetProfile(
+    sizePercent = 50, transparency = 30, borderColor = 0xFF54D898.toInt(),
+    x = if (sr) 1.25f else 0f, y = 56.243168f, backgroundPercent = if (sr) 100 else 80)
+
+private fun clusterDefaults() = DistanceWidgetProfile(
+    sizePercent = 75, borderColor = 0xFF54D898.toInt(), x = 50f, y = 65f)
+
 data class DistanceWidgetSettings(
     val enabled: Boolean = false,
     val zones: List<DistanceZone> = listOf(
@@ -61,33 +68,36 @@ data class DistanceWidgetSettings(
     val carColor: String = "white",
     val target: DistanceTarget = DistanceTarget.Tablet,
     val format: DistanceDisplayFormat = DistanceDisplayFormat.Obstacles,
-    val tablet: DistanceWidgetProfile = DistanceWidgetProfile(sizePercent = 50, transparency = 30,
-        borderColor = 0xFF54D898.toInt(), x = 0f, y = 56f, backgroundPercent = 80),
-    val cluster: DistanceWidgetProfile = DistanceWidgetProfile(),
+    val tablet: DistanceWidgetProfile = tabletDefaults(sr = false),
+    val cluster: DistanceWidgetProfile = clusterDefaults(),
     val tabletSr: Boolean = false,
-    val srProfile: DistanceWidgetProfile? = null,
+    val srProfile: DistanceWidgetProfile? = tabletDefaults(sr = true),
+    val clusterSr: Boolean = false,
+    val clusterSrProfile: DistanceWidgetProfile = clusterDefaults(),
     val sr: SrSceneSettings = SrSceneSettings(),
     val hiddenByButton: Boolean = false,
     val adasFrontOffsetCm: Int = 0,
     val adasRearOffsetCm: Int = 0,
     val adasLeftOffsetCm: Int = 0,
     val adasRightOffsetCm: Int = 0,
-    val holdAfterObstacle: Boolean = false,
+    val holdAfterObstacle: Boolean = true,
     val holdSeconds: Int = 3,
 ) {
     init {
         AdasDistanceModel.Calibration.validate(adasFrontOffsetCm, adasRearOffsetCm, adasLeftOffsetCm, adasRightOffsetCm)
     }
-    val usesSr get() = target == DistanceTarget.Tablet && tabletSr
+    val usesSr get() = if (target == DistanceTarget.Tablet) tabletSr else clusterSr
+    val diagramProfile get() = if (target == DistanceTarget.Tablet) tablet else cluster
     val holdMs get() = if (holdAfterObstacle && format == DistanceDisplayFormat.Obstacles)
         holdSeconds.coerceIn(1, 5) * 1000L else 0L
     val profile get() = when {
-        usesSr -> srProfile ?: initialSrProfile()
-        target == DistanceTarget.Tablet -> tablet
-        else -> cluster
+        !usesSr -> diagramProfile
+        target == DistanceTarget.Cluster -> clusterSrProfile
+        else -> srProfile ?: initialSrProfile()
     }
 
     fun withProfile(value: DistanceWidgetProfile) = when {
+        usesSr && target == DistanceTarget.Cluster -> copy(clusterSrProfile = value)
         usesSr -> copy(srProfile = value)
         target == DistanceTarget.Tablet -> copy(tablet = value)
         else -> copy(cluster = value)
@@ -101,9 +111,11 @@ data class DistanceWidgetSettings(
     }
 
 
+    // Older configurations without a tablet SR profile inherited their tablet style on first use.
     private fun initialSrProfile() = tablet.copy(sizePercent = 50, backgroundPercent = 100)
 
-    fun selectSr(value: Boolean) = copy(tabletSr = value,
+    fun selectSr(value: Boolean) = if (target == DistanceTarget.Cluster) copy(clusterSr = value)
+    else copy(tabletSr = value,
         srProfile = srProfile ?: if (value) initialSrProfile() else null)
 
     fun toggleVisibility() = copy(hiddenByButton = !hiddenByButton)
@@ -152,6 +164,8 @@ data class DistanceWidgetSettings(
         put("cluster", cluster.encode())
         put("tabletSr", tabletSr)
         srProfile?.let { put("srProfile", it.encode()) }
+        put("clusterSr", clusterSr)
+        put("clusterSrProfile", clusterSrProfile.encode())
         put("sr", sr.encode())
         put("hiddenByButton", hiddenByButton)
         put("adasFrontOffsetCm", adasFrontOffsetCm)
@@ -190,7 +204,10 @@ data class DistanceWidgetSettings(
                 cluster = data.optJSONObject("cluster")?.let(DistanceWidgetProfile::decode) ?: legacy,
                 tabletSr = data.optBoolean("tabletSr", false),
                 srProfile = data.optJSONObject("srProfile")?.let(DistanceWidgetProfile::decode),
-                sr = data.optJSONObject("sr")?.let(SrSceneSettings::decode) ?: SrSceneSettings(),
+                clusterSr = data.optBoolean("clusterSr", false),
+                clusterSrProfile = data.optJSONObject("clusterSrProfile")?.let(DistanceWidgetProfile::decode)
+                    ?: clusterDefaults(),
+                sr = SrSceneSettings.decode(data.optJSONObject("sr") ?: JSONObject()),
                 hiddenByButton = data.optBoolean("hiddenByButton", false),
                 adasFrontOffsetCm = calibrationInt(data, "adasFrontOffsetCm"),
                 adasRearOffsetCm = calibrationInt(data, "adasRearOffsetCm"),

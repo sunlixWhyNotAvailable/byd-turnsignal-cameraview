@@ -129,8 +129,8 @@
     <string name="transfer_to_opposite_camera">"传送至\n对侧摄像头"</string>
     <string name="opening">"正在打开…"</string>
     <string name="error">"错误"</string>
-    <string name="horizontal_2">"水平位置"</string>
-    <string name="vertical_2">"垂直位置"</string>
+    <string name="position_horizontal">"水平"</string>
+    <string name="position_vertical">"垂直"</string>
     <string name="width">"宽度"</string>
     <string name="height">"高度"</string>
     <string name="size">"尺寸"</string>

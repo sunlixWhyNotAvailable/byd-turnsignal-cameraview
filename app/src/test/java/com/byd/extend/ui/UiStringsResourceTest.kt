@@ -13,6 +13,21 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class UiStringsResourceTest {
+    @Test fun positionLabelsAndHintsUseTheSelectedLanguage() {
+        for (language in UiLanguage.entries) {
+            val strings = UiStrings(language, RuntimeEnvironment.getApplication())
+            val expected = when (language) {
+                UiLanguage.Ukrainian, UiLanguage.Russian -> "Горизонтально" to "Вертикально"
+                UiLanguage.English -> "Horizontal" to "Vertical"
+                UiLanguage.Chinese -> "水平" to "垂直"
+            }
+            assertEquals(expected.first, strings.resource(R.string.position_horizontal))
+            assertEquals(expected.second, strings.resource(R.string.position_vertical))
+            val hint = strings.resource(R.string.distance_position_hint)
+            assertTrue(hint.isNotBlank() && "X/Y" !in hint)
+        }
+    }
+
     @Test fun releaseNotesLinkToTheExactApkFromBareAndLabelledAddresses() {
         val apk = "https://github.com/sunlixWhyNotAvailable/byd-turnsignal-cameraview/releases/download/v1.11.2/byd-extend-v1.11.2.apk"
         val notes = updateMarkdownInline(

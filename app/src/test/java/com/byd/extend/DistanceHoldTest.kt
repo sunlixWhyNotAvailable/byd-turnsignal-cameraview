@@ -108,7 +108,7 @@ class DistanceHoldTest {
         assertEquals(SrTheme.Automatic, loaded.sr.theme)
         assertEquals(SrBackground.Dark, loaded.sr.background)
         assertEquals(12, loaded.sr.strokeDp)
-        assertEquals(3, defaults.sr.strokeDp)
+        assertEquals(18, defaults.sr.strokeDp)
         sr.put("theme", "unknown").put("background", "unknown").put("strokeDp", 99)
         old.put("holdSeconds", 0)
         assertEquals(1, DistanceWidgetSettings.decode(old.toString()).holdSeconds)

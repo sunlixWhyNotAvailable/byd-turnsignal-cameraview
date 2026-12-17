@@ -51,6 +51,12 @@ class SrDeliveryTest {
         assertEquals(DistanceLayer(1440, 837, 480, 243), place(sr.copy(sr = sr.sr.copy(width = 50))))
         assertEquals(DistanceLayer(0, 0, 1920, 1080), place(sr.selectSr(false)))
         assertEquals(DistanceLayer(0, 0, 1920, 1080), place(sr.copy(target = DistanceTarget.Cluster)))
+        val wide = sr.copy(target = DistanceTarget.Cluster).selectSr(true)
+        fun onCluster(value: DistanceWidgetSettings) =
+            value.placement(value.profile, 1920f, 720f).layer(1920, 720, value.usesSr)
+        assertEquals(DistanceLayer(768, 310, 384, 243), onCluster(wide))
+        assertEquals(DistanceLayer(1536, 477, 384, 243), onCluster(wide.withProfile(wide.profile.copy(x = 100f, y = 100f))))
+        assertEquals(DistanceLayer(0, 0, 1920, 720), onCluster(wide.selectSr(false)))
     }
 
     @Test fun identicalContourOnlyRenewsItsOriginalExpiryOnACapablePeer() {

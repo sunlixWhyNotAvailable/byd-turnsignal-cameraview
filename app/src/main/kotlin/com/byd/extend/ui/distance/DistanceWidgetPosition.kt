@@ -82,12 +82,14 @@ internal fun DistancePositionDialog(settings: DistanceWidgetSettings, radius: Fl
             DistanceDisplayPreview(settings.withProfile(draft),radius,DistanceWidgetUiFeed.frame,palette,strings,
                 Modifier.fillMaxWidth().weight(1f),onMove={ draft=it })
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(20.dp)) {
-                Column(Modifier.weight(1f)) { DistanceNumericSetting("X",distanceCoordinateText(draft.x),
+                Column(Modifier.weight(1f)) { DistanceNumericSetting(
+                    strings.resource(R.string.position_horizontal), distanceCoordinateText(draft.x),
                     {draft=draft.copy(x=distanceCoordinateCommit(draft.x,it))},
-                    "%",palette,0f..100f,adjustable=true,labelWidth=24.dp) }
-                Column(Modifier.weight(1f)) { DistanceNumericSetting("Y",distanceCoordinateText(draft.y),
-                    {draft=draft.copy(y=distanceCoordinateCommit(draft.y,it))},
-                    "%",palette,0f..100f,adjustable=true,labelWidth=24.dp) }
+                    "%",palette,0f..100f,adjustable=true) }
+                Column(Modifier.weight(1f)) { DistanceNumericSetting(
+                    strings.resource(R.string.position_vertical), distanceCoordinateText(draft.y, vertical = true),
+                    {draft=draft.copy(y=distanceCoordinateCommit(draft.y,it, vertical = true))},
+                    "%",palette,0f..100f,adjustable=true) }
             }
             Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                 ActionButton(strings.distanceText(R.string.distance_car_use),palette,Modifier.weight(1f),primary=true,
@@ -98,9 +100,14 @@ internal fun DistancePositionDialog(settings: DistanceWidgetSettings, radius: Fl
     }
 }
 
-internal fun distanceCoordinateText(value: Float): String =
-    java.lang.String.format(java.util.Locale.US, "%.1f", value.coerceIn(0f,100f)).trimEnd('0').trimEnd('.')
+internal fun distanceCoordinateText(value: Float, vertical: Boolean = false): String {
+    val position = if (vertical) 100f - value else value
+    return cameraFovText(position.coerceIn(0f, 100f).toDouble())
+}
 
 // NumericSetting commits on blur too: displaying rounded text must not move an untouched widget.
-internal fun distanceCoordinateCommit(current: Float, text: String): Float =
-    if (text == distanceCoordinateText(current)) current else text.toFloat().coerceIn(0f,100f)
+internal fun distanceCoordinateCommit(current: Float, text: String, vertical: Boolean = false): Float {
+    val entered = text.toFloat().coerceIn(0f, 100f)
+    if (entered == distanceCoordinateText(current, vertical).toFloat()) return current
+    return if (vertical) 100f - entered else entered
+}

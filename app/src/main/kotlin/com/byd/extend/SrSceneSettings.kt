@@ -37,13 +37,15 @@ enum class SrCar(val paints: List<SrPaint>) {
 data class SrSceneSettings(
     val model: SrCar = SrCar.UKED,
     val paint: SrPaint = SrPaint.White,
-    val width: Int = 100, val height: Int = 100,
-    val zoom: Int = 100, val panX: Int = 0, val panY: Int = 0,
-    val offset: Int = 30, val strokeDp: Int = 3,
+    val width: Int = 40, val height: Int = 45,
+    val zoom: Int = 140, val panX: Int = 0, val panY: Int = -30,
+    val offset: Int = 0, val strokeDp: Int = 18,
     val theme: SrTheme = SrTheme.Automatic,
     val background: SrBackground = SrBackground.Dark,
 ) {
     fun withModel(car: SrCar) = copy(model = car, paint = car.supportedPaint(paint))
+    val verticalPan get() = -panY
+    fun withVerticalPan(value: Int) = copy(panY = -value)
 
     // PARK only detaches the Surface. A renderer that entered driving mode has no known
     // inverse command; only a fresh private engine can restore the unset OEM status.
@@ -94,7 +96,9 @@ data class SrSceneSettings(
         const val ASPECT = 1920f / 1080f
         val STROKE_DP = 1..SrWire.MAX_STROKE_DP
         fun decode(data: JSONObject): SrSceneSettings {
-            val defaults = SrSceneSettings()
+            // Missing fields in a saved scene retain the original full-frame projection.
+            val defaults = SrSceneSettings(width = 100, height = 100, zoom = 100, panY = 0,
+                offset = 30, strokeDp = 3)
             val model = SrCar.entries.firstOrNull { it.name == data.optString("model") } ?: defaults.model
             val paint = if (data.has("paint")) SrPaint.entries.firstOrNull { it.name == data.optString("paint") }
                 else if (data.optBoolean("white", true)) SrPaint.White else SrPaint.Original

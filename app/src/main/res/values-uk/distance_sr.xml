@@ -8,8 +8,6 @@
     <string name="distance_sr_width">"Ширина області"</string>
     <string name="distance_sr_height">"Висота області"</string>
     <string name="distance_sr_zoom">"Масштаб"</string>
-    <string name="distance_sr_pan_x">"Зміщення X"</string>
-    <string name="distance_sr_pan_y">"Зміщення Y"</string>
     <string name="distance_sr_offset">"Візуальний відступ контуру"</string>
     <string name="distance_sr_stroke">"Товщина ліній"</string>
     <string name="distance_sr_reset">"Скинути налаштування SR"</string>

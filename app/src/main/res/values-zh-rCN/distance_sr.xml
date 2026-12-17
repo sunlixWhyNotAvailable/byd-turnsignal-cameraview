@@ -8,8 +8,6 @@
     <string name="distance_sr_width">"区域宽度"</string>
     <string name="distance_sr_height">"区域高度"</string>
     <string name="distance_sr_zoom">"缩放"</string>
-    <string name="distance_sr_pan_x">"水平偏移 X"</string>
-    <string name="distance_sr_pan_y">"垂直偏移 Y"</string>
     <string name="distance_sr_offset">"轮廓视觉偏移"</string>
     <string name="distance_sr_stroke">"线条粗细"</string>
     <string name="distance_sr_reset">"重置 SR 设置"</string>
