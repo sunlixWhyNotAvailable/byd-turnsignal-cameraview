@@ -20,6 +20,9 @@
     <string name="distance_sr_power">Turn on the car to display SR.</string>
     <string name="distance_sr_retry">Retry</string>
     <string name="distance_sr_theme">"Scene theme"</string>
+    <string name="distance_sr_background">"Scene background"</string>
+    <string name="distance_sr_background_dark">"Dark"</string>
+    <string name="distance_sr_background_light">"Light"</string>
     <string name="distance_sr_auto">"Automatic"</string>
     <string name="distance_sr_morning">"Morning"</string>
     <string name="distance_sr_day">"Day"</string>

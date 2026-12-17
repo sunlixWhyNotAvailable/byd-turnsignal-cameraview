@@ -34,6 +34,7 @@
 <string name="distance_format_always">"Всегда"</string>
 <string name="distance_format_obstacles">"Препятствия"</string>
 <string name="distance_visibility_button">"Опционально: скрывать/показывать виджет кнопкой"</string>
+<string name="distance_widget_options">"Опции виджета"</string>
 <string name="distance_position">"Расположение виджета"</string>
 <string name="distance_position_hint">"Перетащите виджет или измените X/Y. Каждый экран сохраняет свою позицию и вид."</string>
 <string name="distance_hidden">"Виджет дистанции скрыт. Повторите действие кнопки, чтобы вернуть."</string>

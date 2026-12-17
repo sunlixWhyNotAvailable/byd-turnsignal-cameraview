@@ -20,6 +20,9 @@
     <string name="distance_sr_power">请启动车辆以显示 SR。</string>
     <string name="distance_sr_retry">重试</string>
     <string name="distance_sr_theme">"场景主题"</string>
+    <string name="distance_sr_background">"场景背景"</string>
+    <string name="distance_sr_background_dark">"深色"</string>
+    <string name="distance_sr_background_light">"浅色"</string>
     <string name="distance_sr_auto">"自动"</string>
     <string name="distance_sr_morning">"清晨"</string>
     <string name="distance_sr_day">"白天"</string>

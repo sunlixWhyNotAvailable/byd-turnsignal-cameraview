@@ -33,6 +33,7 @@
 <string name="distance_format_always">"始终"</string>
 <string name="distance_format_obstacles">"有障碍物时"</string>
 <string name="distance_visibility_button">"可选：通过按键隐藏/显示小组件"</string>
+<string name="distance_widget_options">"小组件选项"</string>
 <string name="distance_position">"小组件位置"</string>
 <string name="distance_position_hint">"拖动小组件或调整 X/Y。每个屏幕分别保存位置和外观。"</string>
 <string name="distance_hidden">"距离小组件已隐藏。再次执行按键操作即可恢复。"</string>

@@ -11,6 +11,11 @@ enum class SrTheme(val label: Int) {
     Night(R.string.distance_sr_night),
 }
 
+enum class SrBackground(val label: Int) {
+    Dark(R.string.distance_sr_background_dark),
+    Light(R.string.distance_sr_background_light),
+}
+
 enum class SrPaint(val label: Int) {
     White(R.string.distance_car_color_white),
     Beige(R.string.distance_car_color_beige),
@@ -36,8 +41,19 @@ data class SrSceneSettings(
     val zoom: Int = 100, val panX: Int = 0, val panY: Int = 0,
     val offset: Int = 30, val strokeDp: Int = 3,
     val theme: SrTheme = SrTheme.Automatic,
+    val background: SrBackground = SrBackground.Dark,
 ) {
     fun withModel(car: SrCar) = copy(model = car, paint = car.supportedPaint(paint))
+
+    // PARK only detaches the Surface. A renderer that entered driving mode has no known
+    // inverse command; only a fresh private engine can restore the unset OEM status.
+    internal fun restartReasonFrom(previous: SrSceneSettings?): String? = when {
+        previous == null -> "cold"
+        model != previous.model -> "model"
+        paint != previous.paint -> "paint"
+        previous.background == SrBackground.Light && background == SrBackground.Dark -> "restore_unset_status"
+        else -> null
+    }
 
     internal fun viewportRequest(w: Int, h: Int) = SrWire.Viewport(w, h, width, height, zoom, panX, panY)
 
@@ -72,7 +88,7 @@ data class SrSceneSettings(
     fun encode() = JSONObject().put("model", model.name).put("paint", paint.name)
         .put("width", width).put("height", height).put("zoom", zoom)
         .put("panX", panX).put("panY", panY).put("offset", offset).put("strokeDp", strokeDp)
-        .put("theme", theme.name)
+        .put("theme", theme.name).put("background", background.name)
 
     companion object {
         const val ASPECT = 1920f / 1080f
@@ -92,7 +108,9 @@ data class SrSceneSettings(
                 panY = data.optInt("panY", defaults.panY).coerceIn(-100, 100),
                 offset = data.optInt("offset", defaults.offset).coerceIn(0, 100),
                 strokeDp = data.optInt("strokeDp", defaults.strokeDp).coerceIn(STROKE_DP),
-                theme = SrTheme.entries.firstOrNull { it.name == data.optString("theme") } ?: defaults.theme)
+                theme = SrTheme.entries.firstOrNull { it.name == data.optString("theme") } ?: defaults.theme,
+                background = SrBackground.entries.firstOrNull { it.name == data.optString("background") }
+                    ?: defaults.background)
         }
     }
 }

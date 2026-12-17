@@ -95,6 +95,7 @@ internal class SrWidgetSurface @JvmOverloads constructor(context: Context, priva
     fun configure(settings: DistanceWidgetSettings, corner: Float, displayScale: Float) {
         val newScene = settings.sr
         val reload = scene.model != newScene.model || scene.paint != newScene.paint ||
+            scene.background != newScene.background ||
             (floating && scene.projectionDiffers(newScene))
         val changed = newScene != scene
         scene = newScene

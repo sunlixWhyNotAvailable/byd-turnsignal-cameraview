@@ -100,19 +100,21 @@ class DistanceHoldTest {
         old.remove("holdSeconds")
         val sr = old.getJSONObject("sr")
         sr.remove("theme")
+        sr.remove("background")
         sr.put("strokeDp", 12)
         val loaded = DistanceWidgetSettings.decode(old.toString())
         assertFalse(loaded.holdAfterObstacle)
         assertEquals(3, loaded.holdSeconds)
         assertEquals(SrTheme.Automatic, loaded.sr.theme)
+        assertEquals(SrBackground.Dark, loaded.sr.background)
         assertEquals(12, loaded.sr.strokeDp)
         assertEquals(3, defaults.sr.strokeDp)
-        sr.put("theme", "unknown").put("strokeDp", 99)
+        sr.put("theme", "unknown").put("background", "unknown").put("strokeDp", 99)
         old.put("holdSeconds", 0)
         assertEquals(1, DistanceWidgetSettings.decode(old.toString()).holdSeconds)
         assertEquals(SrSceneSettings(strokeDp = 24), SrSceneSettings.decode(sr))
-        for (mode in SrTheme.entries) {
-            val preset = widget.selectSr(true).copy(sr = SrSceneSettings(theme = mode, strokeDp = 24),
+        for (mode in SrTheme.entries) for (background in SrBackground.entries) {
+            val preset = widget.selectSr(true).copy(sr = SrSceneSettings(theme = mode, background = background, strokeDp = 24),
                 holdSeconds = 5, cluster = defaults.cluster.copy(sizePercent = 36))
             val decoded = DistanceWidgetSettings.decode(preset.encode())
             assertEquals(preset, decoded)

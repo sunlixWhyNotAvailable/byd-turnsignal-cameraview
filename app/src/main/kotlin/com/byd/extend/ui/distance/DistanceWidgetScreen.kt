@@ -151,7 +151,11 @@ internal fun DistanceWidgetScreen(
                             }
                         }
                         row("position") {
-                            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(strings.distanceText(R.string.distance_widget_options), color = palette.text,
+                                    fontWeight = FontWeight.SemiBold, maxLines = 1)
                                 DistanceActionButton(strings.distanceText(R.string.distance_position), Icons.Outlined.OpenInFull, palette,
                                     Modifier.weight(1f), maxLines = 2) { positioning = true }
                                 if (settings.usesSr) {

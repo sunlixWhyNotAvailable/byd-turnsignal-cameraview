@@ -55,6 +55,15 @@ internal fun SrSceneDialog(
                         SrGroup(strings.distanceText(R.string.distance_sr_theme), palette)
                         ChoiceField("", SrTheme.entries.map { strings.distanceText(it.label) }, draft.theme.ordinal,
                             { draft = draft.copy(theme = SrTheme.entries[it]) }, palette, enabled = !busy)
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(strings.distanceText(R.string.distance_sr_background), color = palette.text,
+                                fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Segmented(SrBackground.entries.map { strings.distanceText(it.label) },
+                                draft.background.ordinal, palette, Modifier.weight(1f), enabled = { !busy }) {
+                                draft = draft.copy(background = SrBackground.entries[it])
+                            }
+                        }
                         key(reset) {
                             SrGroup(strings.distanceText(R.string.distance_sr_framing), palette)
                             SrSlider(strings.distanceText(R.string.distance_sr_width), draft.width, 1..100, palette) {

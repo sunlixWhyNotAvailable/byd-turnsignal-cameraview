@@ -40,7 +40,8 @@ internal class SrSession(
     private val worker = Handler(thread.looper)
     private val motion = SrDistanceMesh()
     private var transport: SrTransport? = null
-    private var model: Pair<SrCar, SrPaint>? = null
+    private var rendererScene: SrSceneSettings? = null // worker only, survives PARK
+    @Volatile private var attachReason = "cold"
     private var parked = false
     private var installation: String? = null // SR worker only
     private val recovery = SrRecovery()
@@ -88,7 +89,7 @@ internal class SrSession(
         val appearance = next.settings.model to next.settings.paint
         if (readyModel != appearance) readyModel = null
         budgetMs = if (readyModel == null) SrWire.START_MS else SrWire.RESUME_MS
-        detail = "acquire SR ${next.settings.model}/${next.settings.paint}"
+        detail = "acquire SR ${next.settings.model}/${next.settings.paint} background=${next.settings.background}"
         state(next.id, stage, detail)
         handler.removeCallbacks(timeout)
         handler.postDelayed(timeout, budgetMs.toLong())
@@ -100,10 +101,17 @@ internal class SrSession(
             clearMotion()
             if (epoch != ticket) return@control
             try {
-                if (model != appearance) retire()
+                val restart = next.settings.restartReasonFrom(rendererScene)
+                attachReason = restart ?: when {
+                    parked -> "resume"
+                    rendererScene?.background != next.settings.background -> "enter_driving"
+                    else -> "reattach"
+                }
+                if (restart != null) retire()
                 if (transport == null) installation = installedPackage()
                 val previous = transport
                 if (previous != null && !previous.alive) {
+                    attachReason = "renderer_death"
                     reportRetired(ticket, DeadObjectException("SR renderer unavailable before reattachment"))
                     retire()
                 }
@@ -112,6 +120,7 @@ internal class SrSession(
                 } catch (death: DeadObjectException) {
                     // A parked process can disappear between isBinderAlive and transact.
                     if (!parked || transport !== previous || previous == null || previous.alive) throw death
+                    attachReason = "renderer_death"
                     reportRetired(ticket, death)
                     retire()
                     attach(ticket, next)
@@ -126,7 +135,6 @@ internal class SrSession(
         if (epoch != ticket) return
         val link = transport ?: SrTransport(shell, ::receive, ::disconnected).also {
             transport = it
-            model = next.settings.model to next.settings.paint
             handler.post {
                 if (epoch == ticket && stage == SrWire.LOADING && budgetMs != SrWire.START_MS) {
                     readyModel = null
@@ -139,7 +147,11 @@ internal class SrSession(
         }
         link.attach(ticket, next.settings, next.surface, next.viewport) { nativeCrop ->
             val ready = next.prepareBuffer(handler, nativeCrop) { ticket == epoch && stage == SrWire.LOADING }
-            if (ready) projectedEpoch = if (nativeCrop) ticket else -1L
+            if (ready) {
+                // Record the request before transact, even if its reply is lost or superseded.
+                rendererScene = next.settings
+                projectedEpoch = if (nativeCrop) ticket else -1L
+            }
             ready
         }
     }
@@ -196,11 +208,11 @@ internal class SrSession(
         handler.post {
             val active = target ?: return@post
             if (epoch != ticket || stage == SrWire.ERROR) return@post
-            detail = message
+            detail = "attach=$attachReason $message"
             when (value) {
                 SrWire.READY -> {
                     stage = value
-                    state(active.id, stage, message)
+                    state(active.id, stage, detail)
                 }
                 SrWire.ERROR -> fail(IllegalStateException(message))
             }
@@ -274,7 +286,7 @@ internal class SrSession(
     private fun retire() {
         val old = transport
         transport = null
-        model = null
+        rendererScene = null
         parked = false
         if (Build.VERSION.SDK_INT >= 32) try { old?.close() }
         catch (e: Exception) { handler.post { report("sr_cleanup", e) } }

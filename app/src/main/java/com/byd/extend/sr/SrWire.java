@@ -16,6 +16,8 @@ public final class SrWire {
     public static final int START_MS=30000, RESUME_MS=15000, STALL_MS=3000;
     // Optional ATTACH extension. A peer without the capability still exchanges a full frame.
     public static final String VIEWPORT = "srViewportV1";
+    // Advertised by open(), requested only on light ATTACH. Absence keeps the legacy renderer.
+    public static final String LIGHT_BACKGROUND = "srLightBackgroundV1";
     public static final String CONTOUR_DELTA = "srContourDeltaV1";
     public static final String SOURCE_CLAIM = "srSourceClaimV1";
 
@@ -97,6 +99,14 @@ public final class SrWire {
     public static Bundle lighting(long generation, String mode) {
         Bundle data=identify(generation);
         data.putString(THEME_MODE,mode);
+        return data;
+    }
+    public static Bundle attachment(long generation, String mode, boolean light, boolean supportsLight) {
+        Bundle data=lighting(generation,mode);
+        if(light) {
+            if(!supportsLight) throw new UnsupportedOperationException("SR provider lacks "+LIGHT_BACKGROUND);
+            data.putBoolean(LIGHT_BACKGROUND,true);
+        }
         return data;
     }
     public static void check(Bundle data) {

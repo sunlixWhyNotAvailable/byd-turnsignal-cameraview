@@ -34,6 +34,7 @@
 <string name="distance_format_always">"Always"</string>
 <string name="distance_format_obstacles">"Obstacles"</string>
 <string name="distance_visibility_button">"Optional: hide/show widget with a button"</string>
+<string name="distance_widget_options">"Widget options"</string>
 <string name="distance_position">"Widget position"</string>
 <string name="distance_position_hint">"Drag the widget or edit X/Y. Each display keeps its own position and appearance."</string>
 <string name="distance_hidden">"Distance widget hidden. Repeat the button action to restore it."</string>

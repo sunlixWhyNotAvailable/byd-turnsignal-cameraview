@@ -99,7 +99,7 @@ class SrViewportTest {
         val context = RuntimeEnvironment.getApplication()
         val prefs = context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
         val saved = DistanceWidgetSettings(holdAfterObstacle = true, holdSeconds = 4,
-            sr = SrSceneSettings(theme = SrTheme.Dusk, strokeDp = 24)).selectSr(true)
+            sr = SrSceneSettings(theme = SrTheme.Dusk, background = SrBackground.Light, strokeDp = 24)).selectSr(true)
         DistanceWidgetStore.save(context, saved)
         DistanceWidgetStore.savePreset(prefs)
         val contour = SrWire.Contour()
@@ -117,14 +117,45 @@ class SrViewportTest {
                 SrWire.check(decoded)
                 assertEquals(11L, decoded.getLong("epoch"))
                 assertEquals(choice.name, decoded.getString(SrWire.THEME_MODE))
+                assertFalse(decoded.containsKey(SrWire.LIGHT_BACKGROUND))
                 assertFalse(decoded.containsKey("samples"))
             } finally { parcel.recycle() }
             assertEquals(saved, DistanceWidgetStore.read(prefs))
         }
         DistanceWidgetStore.applyPreset(context, true)
         assertEquals(SrTheme.Automatic, DistanceWidgetStore.read(prefs).sr.theme)
+        assertEquals(SrBackground.Dark, DistanceWidgetStore.read(prefs).sr.background)
         DistanceWidgetStore.applyPreset(context, false)
         assertEquals(saved, DistanceWidgetStore.read(prefs))
+    }
+
+    @Test fun lightRequiresRendererSupportAndOnlyReturningToDarkNeedsAFreshEngine() {
+        val dark = SrSceneSettings()
+        val light = dark.copy(background = SrBackground.Light)
+        assertNull(light.restartReasonFrom(dark))
+        assertEquals("restore_unset_status", dark.restartReasonFrom(light))
+        assertNull(dark.restartReasonFrom(dark))
+        assertNull(light.copy(theme = SrTheme.Night, zoom = 144, strokeDp = 8).restartReasonFrom(light))
+        assertEquals("model", light.withModel(SrCar.SK24).restartReasonFrom(light))
+        assertEquals("paint", light.copy(paint = SrPaint.Black).restartReasonFrom(light))
+        for (supportsLight in listOf(false, true)) {
+            val legacy = SrWire.attachment(42, dark.theme.name, false, supportsLight)
+            assertFalse(legacy.containsKey(SrWire.LIGHT_BACKGROUND))
+            assertFalse(legacy.getBoolean(SrWire.LIGHT_BACKGROUND))
+        }
+        assertThrows(UnsupportedOperationException::class.java) {
+            SrWire.attachment(42, light.theme.name, true, false)
+        }
+        val parcel = Parcel.obtain()
+        try {
+            parcel.writeBundle(SrWire.attachment(42, light.theme.name, true, true))
+            parcel.setDataPosition(0)
+            val data = parcel.readBundle()!!
+            SrWire.check(data)
+            assertEquals(42L, data.getLong("epoch"))
+            assertEquals(light.theme.name, data.getString(SrWire.THEME_MODE))
+            assertTrue(data.getBoolean(SrWire.LIGHT_BACKGROUND))
+        } finally { parcel.recycle() }
     }
 
     @Test fun attachParcelMapsOriginalIviPixelsToActualFloatingBounds() {
@@ -206,12 +237,27 @@ class SrViewportTest {
                 view.configure(moved, 0f, 1f)
                 assertEquals(moved.sr, published.last())
                 assertEquals(updated, view.ticket)
+                val originalAlpha = view.alpha
+                val light = moved.copy(sr = moved.sr.copy(background = SrBackground.Light))
+                android.os.SystemClock.sleep(1)
+                view.configure(light, 0f, 1f)
+                val lightTicket = view.ticket
+                assertNotEquals(updated, lightTicket)
+                assertEquals(light.sr, published.last())
+                assertEquals(originalAlpha, view.alpha, 0f)
+                view.configure(light.copy(sr = light.sr.copy(theme = SrTheme.Night)), 0f, 1f)
+                assertEquals(lightTicket, view.ticket)
+                android.os.SystemClock.sleep(1)
+                view.configure(moved, 0f, 1f)
+                val restored = view.ticket
+                assertNotEquals(lightTicket, restored)
+                assertEquals(moved.sr, published.last())
                 view.onSurfaceTextureSizeChanged(buffer, 377, 284)
-                assertEquals(updated, view.ticket)
+                assertEquals(restored, view.ticket)
                 android.os.SystemClock.sleep(1)
                 view.onSurfaceTextureSizeChanged(buffer, 412, 306)
                 assertEquals(if (floating) 412 to 306 else 1920 to 1080, buffer.changes.last())
-                assertEquals(floating, updated != view.ticket)
+                assertEquals(floating, restored != view.ticket)
                 if (floating) {
                     assertEquals(412, view.viewport!!.width)
                     assertEquals(306, view.viewport!!.height)

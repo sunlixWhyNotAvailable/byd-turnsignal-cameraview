@@ -177,8 +177,9 @@ class DistanceWidgetController internal constructor(
 
     private fun sceneState(id: Long, stage: Int, info: String) {
         if (stopped) return
-        if (stage == SrWire.READY) {
-            event.accept("distance_sr_model_ready", arrayOf("target", id, "evidence", info))
+        if (stage == SrWire.LOADING || stage == SrWire.READY) {
+            val name = if (stage == SrWire.LOADING) "distance_sr_start" else "distance_sr_model_ready"
+            event.accept(name, arrayOf("target", id, "epoch", session?.attachment ?: 0L, "evidence", info))
         }
         if (editor?.id == id) {
             editorState = stage
@@ -522,7 +523,8 @@ class DistanceWidgetController internal constructor(
             "hidden_by_button", settings.hiddenByButton, "target", settings.target.name,
             "format", settings.format.name,
             "hold_after_obstacle", settings.holdAfterObstacle, "hold_seconds", settings.holdSeconds,
-            "sr_theme", settings.sr.theme.name, "sr_stroke_dp", settings.sr.strokeDp,
+            "sr_theme", settings.sr.theme.name, "sr_background", settings.sr.background.name,
+            "sr_stroke_dp", settings.sr.strokeDp,
             "adas_front_offset_cm", settings.adasFrontOffsetCm, "adas_rear_offset_cm", settings.adasRearOffsetCm,
             "adas_left_offset_cm", settings.adasLeftOffsetCm, "adas_right_offset_cm", settings.adasRightOffsetCm,
             "adas_front_cm", AdasDistanceModel.CENTER_X + AdasDistanceModel.LENGTH / 2 - settings.adasFrontOffsetCm,

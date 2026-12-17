@@ -22,6 +22,7 @@ internal class SrTransport(
     private var lease: Provider? = null
     private var scene: IBinder? = null
     private var supportsViewport = false
+    private var supportsLightBackground = false
     private var supportsDelta = false
     private val contour = SrWire.Contour()
     private var sentTheme: SrTheme? = null
@@ -162,6 +163,7 @@ internal class SrTransport(
         check(info.getLong("epoch") == epoch)
         val renderer = checkNotNull(info.getBinder("scene")) { "Missing SR owner Binder" }
         supportsViewport = info.getBoolean(SrWire.VIEWPORT)
+        supportsLightBackground = info.getBoolean(SrWire.LIGHT_BACKGROUND)
         supportsDelta = info.getBoolean(SrWire.CONTOUR_DELTA)
         scene = renderer
         renderer.linkToDeath({
@@ -187,10 +189,12 @@ internal class SrTransport(
         contour.reset()
         current = epoch
         if (scene == null) open(epoch)
+        val request = SrWire.attachment(epoch, settings.theme.name,
+            settings.background == SrBackground.Light, supportsLightBackground)
         val requested = viewport.takeIf { supportsViewport }
         if (!currentTarget(requested != null)) return
         check(surface.isValid) { "SR target was destroyed before attachment epoch=$epoch" }
-        send(SrWire.ATTACH, SrWire.lighting(epoch, settings.theme.name).apply {
+        send(SrWire.ATTACH, request.apply {
             putParcelable("surface", surface)
             requested?.put(this)
             putString("model", settings.model.name)
