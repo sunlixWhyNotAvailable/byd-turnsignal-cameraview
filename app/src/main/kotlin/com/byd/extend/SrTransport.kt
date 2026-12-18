@@ -10,6 +10,7 @@ import com.byd.extend.sr.SrWire
 import java.io.Closeable
 import java.io.File
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 
 /** Only the existing shell helper owns the SR lease. All blocking work runs on its SR thread. */
@@ -30,6 +31,7 @@ internal class SrTransport(
     @Volatile private var current = 0L
     @Volatile private var retiring = false
     private val ended = CountDownLatch(1)
+    val pendingRelease: IBinder? get() = scene?.takeIf { retiring && it.isBinderAlive && ended.count != 0L }
     val alive: Boolean get() = !retiring && ended.count != 0L && scene?.isBinderAlive == true
     private val callback = object : Binder() {
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
@@ -131,13 +133,10 @@ internal class SrTransport(
                 }
             }
             if (!status.getBoolean("foreground")) {
+                check(SystemClock.elapsedRealtime() < deadline) { "SR foreground launch budget exhausted" }
                 val service = ProcessBuilder("/system/bin/am", "start-foreground-service", "--user", "0", "-a", "com.byd.extend.SR_DISTANCE", "-n",
                     "com.byd.sr/.service.SRForegroundService").redirectErrorStream(true).start()
-                val result = service.inputStream.bufferedReader().use { it.readText() }
-                val exit = service.waitFor()
-                check(exit == 0 && !result.contains("Error:") && !result.contains("Exception")) {
-                    "SRForegroundService exit=$exit output=$result"
-                }
+                awaitForegroundCommand(service, deadline)
             }
             do {
                 status = broker.call("status", brief)
@@ -146,6 +145,38 @@ internal class SrTransport(
                 SystemClock.sleep(60)
             } while (SystemClock.elapsedRealtime() < deadline)
             error("SR snapshot deadline, source=${status.getInt("source_pid")} client=${status.getInt("client_pid")} foreground=${status.getBoolean("foreground")} ready=${status.getBoolean("telemetry_ready")} ${sourceLog()}")
+        }
+    }
+
+    internal fun awaitForegroundCommand(service: java.lang.Process, deadline: Long) {
+        val output = StringBuffer()
+        // Even after am exits, a descendant can still hold its output pipe open.
+        val completion = FutureTask {
+            service.inputStream.bufferedReader().use { reader ->
+                val buffer = CharArray(1024)
+                while (true) {
+                    val count = reader.read(buffer)
+                    if (count < 0) break
+                    output.append(buffer, 0, minOf(4096 - output.length, count))
+                }
+            }
+            service.waitFor()
+        }
+        Thread(completion, "SrForegroundOutput").apply { isDaemon = true; start() }
+        try {
+            service.outputStream.close()
+            service.errorStream.close() // stderr is merged into stdout
+            val exit = completion.get((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0), TimeUnit.MILLISECONDS)
+            val text = output.toString()
+            check(exit == 0 && !text.contains("Error:") && !text.contains("Exception")) { "exit=$exit" }
+        } catch (cause: Exception) {
+            val error = IllegalStateException("SRForegroundService output=$output", cause)
+            completion.cancel(true)
+            try { if (service.isAlive) service.destroyForcibly() }
+            catch (cleanup: Exception) { error.addSuppressed(cleanup) }
+            try { service.inputStream.close() }
+            catch (cleanup: Exception) { error.addSuppressed(cleanup) }
+            throw error
         }
     }
 
@@ -263,7 +294,7 @@ internal class SrTransport(
             val e = IllegalStateException("SR renderer retirement exceeded 3 s")
             primary?.addSuppressed(e) ?: run { primary = e }
         }
-        scene = null
+        if (pendingRelease == null) scene = null
         lease = null
         primary?.let { throw it }
     }

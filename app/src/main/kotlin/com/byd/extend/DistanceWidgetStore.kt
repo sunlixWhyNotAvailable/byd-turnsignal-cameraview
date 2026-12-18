@@ -32,6 +32,9 @@ object DistanceWidgetStore {
             hiddenByButton = preferences.getBoolean(HIDDEN, false))
     }
 
+    internal fun forDisplay(preferences: SharedPreferences) =
+        read(preferences).copy(srAvailable = AdasPackage.supported())
+
     @JvmStatic fun save(context: Context, value: DistanceWidgetSettings) {
         val preferences = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
         val enabledBefore = preferences.getBoolean(ENABLED, false)

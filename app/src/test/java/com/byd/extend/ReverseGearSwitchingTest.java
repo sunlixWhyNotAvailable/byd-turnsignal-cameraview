@@ -18,6 +18,19 @@ import static org.robolectric.Shadows.shadowOf;
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest = Config.NONE, sdk = 33)
 public final class ReverseGearSwitchingTest {
+    @Test public void onlyManualFrontFallsBackOnActualSelectorLossInReverse() {
+        ReverseCameraController.DirectionState state = new ReverseCameraController.DirectionState();
+        state.accept(MODE_FRONT, true, false);
+        assertFalse(state.returnRearOnSelectorLoss(true, true, true));
+        state.accept(MODE_FRONT, false, false);
+        assertFalse(state.returnRearOnSelectorLoss(false, true, true));
+        assertFalse(state.returnRearOnSelectorLoss(true, false, true));
+        assertFalse(state.returnRearOnSelectorLoss(true, true, false));
+        assertTrue(state.returnRearOnSelectorLoss(true, true, true));
+        state.requested(MODE_REAR);
+        assertFalse(state.returnRearOnSelectorLoss(true, true, true));
+    }
+
     @Test public void manualIntentWorksWithoutAutomaticOemSwitchingAndIsNotReplayed() {
         NativeDirection state = new NativeDirection();
         state.selectManual(MODE_FRONT, true, RAW_REVERSE);

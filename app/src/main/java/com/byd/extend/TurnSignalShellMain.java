@@ -261,7 +261,7 @@ public final class TurnSignalShellMain {
 
         void stop() {
             nonAvasStopped = true;
-            tpms.stop();
+            tpms.awaitStopped();
             rescueButtons.configure(false);
             CameraRuntimeHost cameras = cameraRuntime;
             if (cameras != null) cameras.shutdown();
@@ -303,7 +303,8 @@ public final class TurnSignalShellMain {
                     return true;
                 }
                 if (code >= TurnSignalShellProtocol.TX_TPMS_READ && code <= TurnSignalShellProtocol.TX_TPMS_CHECK_VEHICLE) {
-                    if (nonAvasStopped) throw new IllegalStateException("TPMS helper shutting down");
+                    if (nonAvasStopped && code != TurnSignalShellProtocol.TX_TPMS_STATUS)
+                        throw new IllegalStateException("TPMS helper shutting down");
                     tpms.transact(code, data, reply, context, appUid, this::emit);
                     return true;
                 }
@@ -749,6 +750,7 @@ public final class TurnSignalShellMain {
                     return true;
                 }
                 if (code == TurnSignalShellProtocol.TX_SHUTDOWN) {
+                    tpms.stop();
                     rescueButtons.configure(false);
                     guardEnabled = false;
                     recoveryEnabled = false;
@@ -1222,6 +1224,7 @@ public final class TurnSignalShellMain {
                     try {
                         closeAvasOnce();
                     } finally {
+                        tpms.awaitStopped();
                         terminateProcessOnce();
                     }
                 });

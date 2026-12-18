@@ -139,18 +139,21 @@ final class Apn3Routes {
 
     boolean valid() throws Exception { return valid(false); }
 
-    boolean valid(boolean verifyPaths) throws Exception {
+    boolean valid(boolean verifyPaths) throws Exception { return invalidReason(verifyPaths) == null; }
+
+    String invalidReason(boolean verifyPaths) throws Exception {
         Set<String> checking = destinations();
         try (Apn3Timing timing = new Apn3Timing()) {
             try {
                 if (verifyPaths) verified.clear();
                 JSONObject before = store.snapshot();
                 JSONObject rows = validate(before);
-                if (!current(before) || !kernel.matches(link)) return false;
+                if (!current(before)) return "registry_changed_before";
+                if (!kernel.matches(link)) return "kernel_link_changed_before";
                 String inventory = null;
                 for (String host : checking) {
                     String status = claimState(rows, host);
-                    if (status == null) return false;
+                    if (status == null) return "claim_missing_before";
                     if ("owned".equals(status)) {
                         if (inventory == null) inventory = kernel.table(link.table);
                         if ("owned".equals(Apn3Packets.routeOwnership(inventory, host, link.iface))
@@ -159,7 +162,7 @@ final class Apn3Routes {
                     kernel.event("route_lost", "destination=" + host + " " + link);
                     // Only a confirmed path loss can drain this generation. Never touch its successor.
                     drain();
-                    return false;
+                    return "owned".equals(status) ? "owned_path_lost" : "borrowed_path_lost";
                 }
 
                 if (needsRecovery(rows)) {
@@ -172,12 +175,13 @@ final class Apn3Routes {
                 // Recheck our rows, not the global revision: a peer can join or release unrelated IPs.
                 JSONObject after = store.snapshot();
                 JSONObject latest = validate(after);
-                if (!current(after) || !kernel.matches(link)) return false;
+                if (!current(after)) return "registry_changed_after";
+                if (!kernel.matches(link)) return "kernel_link_changed_after";
                 for (String host : checking) {
-                    if (!claimState(rows, host).equals(claimState(latest, host))) return false;
+                    if (!claimState(rows, host).equals(claimState(latest, host))) return "claim_changed_after";
                 }
                 verified.addAll(checking);
-                return true;
+                return null;
             } finally {
                 kernel.timing("validation_timing", "hosts=" + checking.size() + " full=" + verifyPaths
                         + " " + timing.summary());

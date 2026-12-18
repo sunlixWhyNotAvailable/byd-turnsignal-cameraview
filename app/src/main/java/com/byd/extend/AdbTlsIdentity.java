@@ -1,6 +1,5 @@
 package com.byd.extend;
 
-import android.content.Context;
 
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.cert.X509CertificateHolder;
@@ -48,22 +47,34 @@ final class AdbTlsIdentity {
         this.certificate = certificate;
     }
 
-    static AdbTlsIdentity load(Context context) throws Exception {
-        return load(new File(context.getApplicationContext().getFilesDir(), "adb_keys"));
+    static AdbTlsIdentity load(File directory) throws Exception {
+        return load(directory, null);
     }
 
-    static AdbTlsIdentity load(File directory) throws Exception {
+    static AdbTlsIdentity load(File directory, java.util.function.BiConsumer<String, Object[]> log) throws Exception {
         KeyPair pair = LocalAdbClient.loadOrCreateKeys(directory);
         File certificateFile = new File(directory, CERTIFICATE_FILE);
+        Exception primary = null;
         if (certificateFile.isFile()) {
             try (FileInputStream input = new FileInputStream(certificateFile)) {
                 X509Certificate certificate = (X509Certificate) CertificateFactory
                         .getInstance("X.509").generateCertificate(input);
                 return new AdbTlsIdentity(pair, certificate);
-            } catch (Throwable ignored) {
-                // The RSA identity remains untouched; only its derived certificate is rebuilt.
+            } catch (Exception failure) {
+                primary = failure;
+                AdbRecoveryDiagnostics.failure(log, "adb_tls_certificate_rebuild", "load_certificate", failure);
             }
         }
+        try {
+            return rebuild(directory, certificateFile, pair);
+        } catch (Exception failure) {
+            if (primary == null) throw failure;
+            primary.addSuppressed(failure);
+            throw primary;
+        }
+    }
+
+    private static AdbTlsIdentity rebuild(File directory, File certificateFile, KeyPair pair) throws Exception {
         X509Certificate certificate = create(pair);
         if (!directory.isDirectory() && !directory.mkdirs()) {
             throw new java.io.IOException("Cannot create ADB identity directory");

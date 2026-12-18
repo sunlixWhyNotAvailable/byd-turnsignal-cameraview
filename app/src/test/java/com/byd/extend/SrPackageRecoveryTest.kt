@@ -71,19 +71,19 @@ class SrPackageRecoveryTest {
             assertTrue(errors.toString(), errors.isEmpty())
 
             val failure = SrSession::class.java.getDeclaredMethod("failure",
-                Long::class.javaPrimitiveType, String::class.java, Exception::class.java)
+                Long::class.javaPrimitiveType, String::class.java, Exception::class.java, Boolean::class.javaPrimitiveType)
                 .apply { isAccessible = true }
             attempt(201)
             field("stage").setInt(session, SrWire.LOADING)
             val death = DeadObjectException("frame")
-            failure.invoke(session, 201L, "frame", death)
-            failure.invoke(session, 201L, "death", DeadObjectException("late"))
+            failure.invoke(session, 201L, "frame", death, false)
+            failure.invoke(session, 201L, "death", DeadObjectException("late"), false)
             drain()
             assertSame(death, errors.first())
             assertEquals(2, reconciles)
             attempt(201)
             field("stage").setInt(session, SrWire.LOADING)
-            failure.invoke(session, 201L, "attach", DeadObjectException("repeat"))
+            failure.invoke(session, 201L, "attach", DeadObjectException("repeat"), true)
             drain()
             assertEquals(SrWire.ERROR, field("stage").getInt(session))
             assertEquals(2, reconciles)

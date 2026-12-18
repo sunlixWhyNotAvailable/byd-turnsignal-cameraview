@@ -20,6 +20,9 @@ public class LogShareRuntimeTest {
     @Test public void onlyMissingPickerOffersDownloadAndRetryReferencesTheOriginalZip() throws Exception {
         Context app = RuntimeEnvironment.getApplication();
         LogShareRuntime runtime = LogShareRuntime.get(app);
+        ActivityNotFoundException picker = new ActivityNotFoundException("no picker");
+        assertFalse(runtime.retainCompatibility(new File(app.getCacheDir(), "missing.zip"), "Compatibility", picker));
+        assertEquals(1, picker.getSuppressed().length);
         File cache = new File(app.getCacheDir(), "shared_logs");
         assertTrue(cache.isDirectory() || cache.mkdirs());
         long now = System.currentTimeMillis();
@@ -27,8 +30,8 @@ public class LogShareRuntimeTest {
             File zip = new File(cache, CompatibilityBundleExporter.archiveName(now++));
             Files.write(zip.toPath(), new byte[]{1, 2, 3});
             CompatibilityExportArtifacts.completed(zip, now);
-            runtime.retainCompatibility(zip, "Compatibility", missing
-                    ? new ActivityNotFoundException("no picker") : new IOException("write error"));
+            assertTrue(runtime.retainCompatibility(zip, "Compatibility", missing
+                    ? new ActivityNotFoundException("no picker") : new IOException("write error")));
             LogShareRuntime.Job job = runtime.snapshots().stream()
                     .filter(item -> item.createdAt == CompatibilityExportArtifacts.archiveExpiry(zip)
                             - CompatibilityExportArtifacts.RETENTION_MS).findFirst().get();

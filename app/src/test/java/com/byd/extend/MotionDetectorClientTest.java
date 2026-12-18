@@ -64,9 +64,15 @@ public class MotionDetectorClientTest {
             assertTrue(command.contains("tail -c 3072"));
             assertFalse(command.contains("kill "));
             assertFalse(command.contains("rm "));
-            assertNull(helper.repeated("missing", "a"));
-            assertEquals("a", helper.repeated("missing", "b"));
-            assertNull(helper.repeated("rejected", "c"));
+            String first = HelperStartupDiagnostics.signature("launch", null,
+                    new java.io.IOException("denied pid=123 rc=7"), "dead", "ps 123");
+            String again = HelperStartupDiagnostics.signature("launch", null,
+                    new java.io.IOException("denied pid=789 rc=7"), "missing", "ps 789");
+            String changed = HelperStartupDiagnostics.signature("launch", null,
+                    new java.io.IOException("denied pid=789 rc=8"), "missing", "ps 789");
+            assertNull(helper.repeated(first, "a"));
+            assertEquals("a", helper.repeated(again, "b"));
+            assertNull(helper.repeated(changed, "c"));
         }
     }
 

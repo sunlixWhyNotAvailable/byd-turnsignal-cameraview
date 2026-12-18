@@ -26,10 +26,13 @@ public class AvasAudioDiagnosticsTest {
     @Test public void importFailureRetainsCausesAndSuppressionsWithoutDocumentIdentity() {
         String uri = "content://private.provider/7/test-user.mp3";
         Throwable primary = new java.io.IOException("open failed " + uri,
-                new SecurityException("denied /storage/emulated/0/test-user.mp3"));
+                new SecurityException("denied /storage/emulated/0/test-user.mp3",
+                        new java.io.IOException("USB /mnt/media_rw/1234/Music folder/secret.wav")));
         primary.addSuppressed(new java.io.IOException("cleanup failed"));
         String trace = AvasImportDiagnostics.describe(primary, uri, "test-user.mp3");
         assertFalse(trace.contains("test-user"));
+        assertFalse(trace.contains("Music folder"));
+        assertTrue(trace.contains("USB [private path]"));
         assertFalse(trace.contains("private.provider"));
         assertTrue(trace.contains("open failed"));
         assertTrue(trace.contains("SecurityException: denied"));

@@ -148,7 +148,7 @@ public class Apn3RoutesTest {
         extend.begin(link);
         extend.claim(DNS);
         kernel.redirected = true;
-        assertFalse(extend.valid(true));
+        assertEquals("owned_path_lost", extend.invalidReason(true));
         assertEquals("DRAINING", snapshot().getString("phase"));
     }
 

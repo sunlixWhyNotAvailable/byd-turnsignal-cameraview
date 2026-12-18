@@ -45,7 +45,7 @@
 <string name="distance_data_unavailable">Дані дистанції недоступні</string>
 <string name="distance_display_unavailable">Вибраний екран недоступний</string>
 <string name="distance_button_hidden">Віджет дистанції приховано</string>
-<string name="distance_button_restored">Показ віджета дистанції відновлено</string>
+<string name="distance_button_restored">Показ віджета дистанції дозволено</string>
 <string name="distance_button_waiting">Показ віджета дистанції дозволено. Очікування умов показу.</string>
 <string name="distance_calibration_hint">"Стосується лише ADAS. Покази парктроніків не змінюються."</string>
 <string name="distance_calibration_front">"Перед"</string>

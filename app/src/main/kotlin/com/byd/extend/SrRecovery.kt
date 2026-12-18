@@ -16,5 +16,6 @@ internal class SrRecovery {
         return true
     }
     fun presented() { attempted = false }
+    fun hidden() { target = null }
     fun replaced() { attempted = true }
 }

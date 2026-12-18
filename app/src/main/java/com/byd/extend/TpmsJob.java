@@ -74,7 +74,12 @@ final class TpmsJob {
             sendMethod = type.getMethod("set", int[].class, BYDAutoEventValue.class);
             unregister = type.getMethod("unregisterListener", AbsBYDAutoMqttListener.class);
             registered = true;
-            call(type.getMethod("registerListener", AbsBYDAutoMqttListener.class, int[].class), device, listener, new int[]{0x9900010A});
+            step = "register_listener";
+            try {
+                call(type.getMethod("registerListener", AbsBYDAutoMqttListener.class, int[].class), device, listener, new int[]{0x9900010A});
+            } catch (Exception failure) {
+                throw new TpmsHost.FidFailure(0x9900010A, step, failure);
+            }
             byte[] passive = frames.poll(2000, TimeUnit.MILLISECONDS);
             if (passive != null) {
                 foreign = true;
@@ -113,7 +118,7 @@ final class TpmsJob {
             }
             if (registered) {
                 try { call(unregister, device, listener); }
-                catch (Throwable failure) { cleanup("unregister", failure); }
+                catch (Throwable failure) { cleanup("unregister", new TpmsHost.FidFailure(0x9900010A, "unregister", failure)); }
             }
         }
         return new Result(Phase.DONE, problem, block, actual, slot, attempted);
@@ -137,7 +142,7 @@ final class TpmsJob {
                 IOException error = new IOException("Could not verify wheel " + i, failure);
                 if (incomplete == null) incomplete = error;
                 else incomplete.addSuppressed(error);
-                if (foreign || callbackError != null || host.stopping() || failure instanceof InterruptedException
+                if (foreign || callbackError != null || failure instanceof InterruptedException
                         || problem == Problem.STATIONARY || problem == Problem.TELEMETRY_UNAVAILABLE
                         || problem == Problem.DIAGNOSTICS
                         || problem == Problem.COOLDOWN) break;
@@ -275,7 +280,6 @@ final class TpmsJob {
         boolean fixedRead = Arrays.asList(TpmsData.READS).contains(request);
         if (!fixedRead && !request.matches("100[13]|2701|2702[0-9A-F]{8}|2E330[5-8][0-9A-F]{8}")) throw new SecurityException("Request not allowed");
         if (plan == null && !fixedRead) throw new SecurityException("Read job cannot change session");
-        if (host.stopping() && !exit) throw new IOException("Helper is stopping");
         guard(plan != null && !exit && !sessionExited);
         drain();
         if (SystemClock.elapsedRealtime() - started > 60000 && !exit) throw new IOException("Job budget exceeded");
@@ -288,13 +292,17 @@ final class TpmsJob {
         if (request.equals("1003")) sessionSent = true;
         if (request.equals("1001")) exitAttempted = true;
         if (request.startsWith("2E")) attempted = true;
-        int rc = (Integer) call(sendMethod, device, new int[]{0xAA00010A}, value);
-        if (rc != 0) throw new IOException("OEM send rc=" + rc + " service=" + request.substring(0, 4));
+        try {
+            int rc = (Integer) call(sendMethod, device, new int[]{0xAA00010A}, value);
+            if (rc != 0) throw new IOException("OEM send rc=" + rc + " service=" + request.substring(0, 4));
+        } catch (Exception failure) {
+            throw new TpmsHost.FidFailure(0xAA00010A, "OEM send", failure);
+        }
         long until = began + 2500;
         int pending = 0;
         Set<String> pendingFrames = new HashSet<>();
         while (SystemClock.elapsedRealtime() < until) {
-            if (callbackError != null) throw new IOException("RX callback error", callbackError);
+            if (callbackError != null) throw new TpmsHost.FidFailure(0x9900010A, "RX callback error", callbackError);
             byte[] raw = frames.poll(Math.max(1, until - SystemClock.elapsedRealtime()), TimeUnit.MILLISECONDS);
             if (raw == null) break;
             JSONObject answer;
@@ -317,7 +325,7 @@ final class TpmsJob {
             drain();
             return answer;
         }
-        throw new IOException("No matching response in OEM response window service=" + request.substring(0, 4));
+        throw new TpmsHost.FidFailure(0x9900010A, "No matching response in OEM response window service=" + request.substring(0, 4), null);
     }
     private void drain() throws Exception {
         byte[] raw;
@@ -336,7 +344,6 @@ final class TpmsJob {
                 problem = condition;
                 throw new IOException("TPMS vehicle check: " + condition);
             }
-            if (host.stopping()) throw new IOException("Helper stopped during TPMS vehicle check");
         }
         String state = (String) call(Class.forName("android.os.SystemProperties").getMethod("get", String.class),
                 null, "sys.diagmgrsrv.task_bk");
@@ -344,7 +351,7 @@ final class TpmsJob {
             if (problem == Problem.NONE) problem = Problem.DIAGNOSTICS;
             throw new IOException("Diagnostic manager busy/unknown: " + state);
         }
-        if (callbackError != null) throw new IOException("OEM listener failed", callbackError);
+        if (callbackError != null) throw new TpmsHost.FidFailure(0x9900010A, "OEM listener failed", callbackError);
     }
     private static Object call(Method method, Object target, Object... args) throws Exception {
         try { return method.invoke(target, args); }

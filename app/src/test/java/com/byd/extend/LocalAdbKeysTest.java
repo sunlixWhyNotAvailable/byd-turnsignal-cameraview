@@ -106,6 +106,12 @@ public final class LocalAdbKeysTest {
         KeyPair loaded = LocalAdbClient.loadOrCreateKeys(directory);
         assertIdentityUnchanged(directory, created, loaded);
         assertAdbSignature(created, loaded);
+        Files.write(new File(directory, "adb_tls_certificate.der").toPath(), new byte[]{1, 2, 3});
+        java.util.List<String> events = new java.util.ArrayList<>();
+        AdbTlsIdentity repaired = AdbTlsIdentity.load(directory, (name, fields) -> events.add(name));
+        assertEquals(java.util.Collections.singletonList("adb_tls_certificate_rebuild"), events);
+        repaired.certificate.verify(created.getPublic());
+        assertIdentityUnchanged(directory, created, repaired.keyPair);
     }
 
     @Test public void restoresMissingPublicCacheUsingSavedPrivateIdentityAndExponent() throws Exception {
@@ -125,7 +131,7 @@ public final class LocalAdbKeysTest {
         assumeTrue("Host filesystem cannot exercise AtomicFile replacement", renameSource.renameTo(renameTarget));
         KeyPair original = generate(RSAKeyGenParameterSpec.F0);
         KeyPair unrelated = generate(RSAKeyGenParameterSpec.F4);
-        byte[][] publicInputs = {{1, 2, 3}, unrelated.getPublic().getEncoded()};
+        byte[][] publicInputs = {{1, 2, 3}, unrelated.getPublic().getEncoded(), new byte[16385]};
         for (byte[] publicInput : publicInputs) {
             File directory = temporary.newFolder();
             Files.write(new File(directory, "adb_key.priv").toPath(), original.getPrivate().getEncoded());

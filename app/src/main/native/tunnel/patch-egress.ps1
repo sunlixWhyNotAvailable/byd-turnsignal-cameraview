@@ -77,6 +77,52 @@ case <-self.mgr.context.closeNotify:
 if context.closed.Load() { return backoff.Permanent(stdctx.Canceled) }
         latestSvc, _ := context.services.Get(*service.Name)
 '@
+        # A dial can finish after Close has already walked routerConnections.
+        Replace-Required $sdk 'type ContextImpl struct {' @'
+type ContextImpl struct {
+    routerRegistration sync.Mutex
+'@
+        Replace-Required $sdk 'if context.closed.CompareAndSwap(false, true) {' @'
+context.routerRegistration.Lock()
+    closing := context.closed.CompareAndSwap(false, true)
+    context.routerRegistration.Unlock()
+    if closing {
+'@
+        Replace-Required $sdk 'useConn := context.routerConnections.Upsert(ingressUrl, edgeConn,' @'
+context.routerRegistration.Lock()
+    if context.closed.Load() {
+        context.routerRegistration.Unlock()
+        return &edgeRouterConnResult{routerName: routerName, routerUrl: ingressUrl, err: errors.Join(stdctx.Canceled, edgeConn.Close())}
+    }
+    useConn := context.routerConnections.Upsert(ingressUrl, edgeConn,
+'@
+        Replace-Required $sdk 'if useConn == edgeConn {' @'
+context.routerRegistration.Unlock()
+    if useConn == edgeConn {
+'@
+        # Report the first failed dial/bind through the existing redacted listener error chain.
+        Replace-Required $sdk 'type listenerManager struct {' @'
+type listenerManager struct {
+    firstRouterError atomic.Pointer[error]
+'@
+        Replace-Required $sdk 'routerConnection := result.routerConnection' @'
+if result.err != nil {
+        cause := fmt.Errorf("router connect: %w", result.err)
+        mgr.firstRouterError.CompareAndSwap(nil, &cause)
+    }
+    routerConnection := result.routerConnection
+'@
+        Replace-Required $sdk 'mgr.listener.NotifyOfChildError(err)' @'
+cause := fmt.Errorf("router bind: %w", err)
+        mgr.firstRouterError.CompareAndSwap(nil, &cause)
+        mgr.listener.NotifyOfChildError(err)
+'@
+        Replace-Required $sdk 'errList = append(errList, err)' @'
+errList = append(errList, err)
+            if first := listenerMgr.firstRouterError.Load(); first != nil {
+                errList = append(errList, *first)
+            }
+'@
         # Controller authentication uses this SDK factory, not edge-api/rest_util.
         $file = Join-Path $destination 'edge-apis/component.go'
         Replace-Required $file '"net/http"' ('"net/http"' + "`n`t" + $import)

@@ -157,7 +157,9 @@ public final class Apn3Network implements AutoCloseable {
         android.system.StructStat stat = Os.lstat(path.toString());
         if (stat.st_uid != 2000 || (directory ? !android.system.OsConstants.S_ISDIR(stat.st_mode)
                 : !android.system.OsConstants.S_ISREG(stat.st_mode) || stat.st_nlink != 1))
-            throw new IOException("Untrusted APN3 path " + path);
+            throw new IOException("Untrusted APN3 path " + path + " uid=" + stat.st_uid
+                    + " mode=" + Integer.toOctalString(stat.st_mode) + " nlink=" + stat.st_nlink
+                    + " inode=" + stat.st_ino + " directory=" + directory);
     }
     private static void secure(Path path, boolean directory) throws Exception {
         trusted(path, directory);
@@ -420,11 +422,11 @@ public final class Apn3Network implements AutoCloseable {
 
             operation = "route_revalidation";
             boolean same = next != null && next.same(link);
-            boolean retire = routes != null && (!same || !active || drainPending
-                    || !routes.valid(verifyPaths.getAndSet(false)));
-            if (retire) {
+            String reason = routes == null ? null : !same ? "network_changed" : !active ? "inactive"
+                    : drainPending ? "drain_pending" : routes.invalidReason(verifyPaths.getAndSet(false));
+            if (reason != null) {
                 startAllowed = false;
-                setActive(false, "network_or_claim_changed");
+                setActive(false, reason);
                 cancelLookups();
             }
             if (globalStop || routes != null && next != null && !same) {
@@ -432,9 +434,9 @@ public final class Apn3Network implements AutoCloseable {
                 if (routes != null) routes.drain();
                 else if (store != null) newSession().drain();
             }
-            if (retire || drainPending) {
+            if (reason != null || drainPending) {
                 operation = "retire";
-                retire("network_or_claim_changed");
+                retire(reason != null ? reason : "drain_pending");
                 // Re-read the power/network observations after stopping the old consumers.
                 if (next != null) { schedule(); return; }
             }
@@ -453,7 +455,13 @@ public final class Apn3Network implements AutoCloseable {
                 if (!stillAllowed(next)) { schedule(); return; }
                 operation = "egress_notification";
                 stopConsumers();
-                if (!stillAllowed(next) || !routes.valid()) { schedule(); return; }
+                if (!stillAllowed(next)) { schedule(); return; }
+                String invalid = routes.invalidReason(false);
+                if (invalid != null) {
+                    event("activation_deferred", "reason=" + invalid);
+                    schedule();
+                    return;
+                }
                 pinned = Collections.emptySet();
                 announcedActive = true;
                 setActive(true, "reconcile_ready");

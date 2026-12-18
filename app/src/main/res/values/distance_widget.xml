@@ -45,7 +45,7 @@
 <string name="distance_data_unavailable">Distance data unavailable</string>
 <string name="distance_display_unavailable">Selected display is unavailable</string>
 <string name="distance_button_hidden">Distance widget hidden</string>
-<string name="distance_button_restored">Distance widget display restored</string>
+<string name="distance_button_restored">Distance widget display enabled</string>
 <string name="distance_button_waiting">Distance widget display is enabled. Waiting for display conditions.</string>
 <string name="distance_calibration_hint">"Applies only to ADAS. Parking sensor readings stay unchanged."</string>
 <string name="distance_calibration_front">"Front"</string>

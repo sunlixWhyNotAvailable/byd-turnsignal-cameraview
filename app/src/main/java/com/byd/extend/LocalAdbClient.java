@@ -1203,9 +1203,14 @@ final class LocalAdbClient {
         RSAPublicKey publicKey = null;
         IOException cacheFailure = null;
         if (hasAtomicFile(publicFile)) {
-            byte[] publicBytes = readKey(publicFile, "adb_key_public_read");
             try {
+                byte[] publicBytes = read(publicFile, 16384);
                 publicKey = (RSAPublicKey) factory.generatePublic(new X509EncodedKeySpec(publicBytes));
+            } catch (IOException | SecurityException error) {
+                cacheFailure = new IOException("adb_key_public_read", error);
+                // Access and storage failures are not evidence of corrupt key material.
+                if (crt == null || !(error instanceof java.io.EOFException
+                        || error instanceof java.io.StreamCorruptedException)) throw cacheFailure;
             } catch (Exception error) {
                 cacheFailure = new IOException("adb_key_public_decode", error);
                 if (crt == null) throw cacheFailure;
@@ -1273,12 +1278,18 @@ final class LocalAdbClient {
         return !Files.notExists(file.toPath()) || !Files.notExists(new File(file.getPath() + ".bak").toPath());
     }
 
-    private static byte[] read(File file) throws IOException {
+    private static byte[] read(File file) throws IOException { return read(file, Integer.MAX_VALUE); }
+
+    private static byte[] read(File file, int limit) throws IOException {
         try (FileInputStream in = new AtomicFile(file).openRead();
                 ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             byte[] buffer = new byte[4096];
             int count;
-            while ((count = in.read(buffer)) >= 0) out.write(buffer, 0, count);
+            while ((count = in.read(buffer)) >= 0) {
+                if (count > limit - out.size())
+                    throw new java.io.StreamCorruptedException("Oversized ADB key file");
+                out.write(buffer, 0, count);
+            }
             return out.toByteArray();
         }
     }

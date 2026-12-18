@@ -73,10 +73,19 @@ public final class TpmsClient {
     private final IBinder binder;
     public final String reference = UUID.randomUUID().toString();
 
-    public TpmsClient() throws Exception {
+    public TpmsClient(android.content.Context context) throws Exception {
         TurnSignalController.Ping ping = TurnSignalController.probeGuard();
         if (!ping.healthy()) throw new IOException("TPMS helper: " + ping.error);
+        if (!CameraViewingShellProtocol.currentApkIdentity(context).equals(ping.apkIdentity))
+            throw new IOException("TPMS helper APK changed");
         binder = ping.binder;
+    }
+
+    private TpmsClient(IBinder binder) { this.binder = binder; }
+
+    static boolean busy(IBinder binder) throws Exception {
+        // A new reference can only observe BUSY or an unknown, completed request.
+        return new TpmsClient(binder).status().phase != Phase.DONE;
     }
 
     public Result read() throws Exception { return call(TX_TPMS_READ, null); }

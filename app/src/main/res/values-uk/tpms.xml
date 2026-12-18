@@ -75,4 +75,6 @@
     <string name="tpms_vehicle_ready">Авто увімкнене, стоїть на місці та в P.</string>
     <string name="tpms_vehicle_blocked">Умови не виконано — зупиніть авто, переведіть у P і залиште увімкненим.</string>
     <string name="tpms_telemetry_unavailable">Не вдалося перевірити стан автомобіля. Запис недоступний.</string>
+    <string name="tpms_accept_current">Прийняти поточний комплект</string>
+    <string name="tpms_accept_hint">Датчики відрізняються від комплектів перерваної операції. Після повторного зчитування цей комплект стане точкою відновлення. Запису в авто не буде.</string>
 </resources>

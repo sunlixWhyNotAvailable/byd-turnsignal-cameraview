@@ -134,7 +134,9 @@ public class LogShareArchiveTest {
                 "id -u".equals(cmd) ? "2000" : "1:2:100"), (cmd, output) -> {
                     output.write(0);
                     control.cancel();
-                    output.write(1);
+                    AdbShellStream shell = new AdbShellStream(1, "END:", output, 1024);
+                    shell.accept(new AdbPacket(AdbPacket.A_OKAY, 2, 1, new byte[0]));
+                    shell.accept(new AdbPacket(AdbPacket.A_WRTE, 2, 1, new byte[128]));
                     return DiagnosticLogExporter.CommandResult.success("");
                 }, control);
         File dir = temporary.newFolder();

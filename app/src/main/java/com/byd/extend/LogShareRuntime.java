@@ -212,7 +212,7 @@ public final class LogShareRuntime {
         return state == null ? null : new Job(state, ui.get(id));
     }
     // The compatibility exporter owns the original cache file and its fixed completion deadline.
-    void retainCompatibility(File archive, String title, Throwable error) {
+    boolean retainCompatibility(File archive, String title, Throwable error) {
         String id = LogShareFiles.newId();
         try {
             File dir = LogShareFiles.directory(root, id);
@@ -229,9 +229,11 @@ public final class LogShareRuntime {
             LogShareFiles.retainSaveFailure(state, missingPicker, System.currentTimeMillis());
             writeState(dir, state);
             scheduleRetryCleanup();
+            return true;
         } catch (Exception secondary) {
             error.addSuppressed(secondary);
             android.util.Log.e("BydExtendLogShare", "Could not retain compatibility archive", error);
+            return false;
         }
     }
 

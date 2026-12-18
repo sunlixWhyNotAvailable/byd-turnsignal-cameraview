@@ -552,7 +552,7 @@ public final class AdbRecoveryRuntime implements AutoCloseable {
         coordinator.stage(AdbRecoverySnapshot.Stage.SWITCHING_TO_5555);
         publish();
         try (LocalAdbTlsClient tls = LocalAdbTlsClient.connect(port,
-                AdbTlsIdentity.load(context), operation, log::log)) {
+                AdbTlsIdentity.load(new java.io.File(context.getFilesDir(), "adb_keys"), log::log), operation, log::log)) {
             if (closed || !settings.getBoolean(RECOVERY_ENABLED, false)
                     || !wifiConnected() || deferForPrerequisite()) {
                 consentPaused = false;

@@ -92,6 +92,35 @@ final class HelperStartupDiagnostics {
                 && !Thread.currentThread().isInterrupted();
     }
 
+    // Each Helper keeps its own reference. Process snapshots, stack lines and timing are evidence only.
+    static String signature(String stage, LocalAdbClient.Result launch, Throwable primary, String ping, String evidence) {
+        StringBuilder key = new StringBuilder(stage);
+        if (launch != null) {
+            key.append('|').append(launch.exitCode).append('|').append(launch.error);
+            if (primary == null) primary = launch.cause;
+            for (String line : launch.output.split("\n")) {
+                if (!line.startsWith("child_pid=") && !line.isEmpty()) key.append('|').append(line);
+            }
+        }
+        if (primary != null) {
+            java.util.Set<Throwable> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+            for (Throwable t = primary; t != null && seen.add(t); t = t.getCause()) {
+                key.append('|').append(t.getClass().getName()).append(':').append(t.getMessage());
+            }
+        } else {
+            key.append('|').append(ping.split("\n", 2)[0]);
+            String cause = "";
+            for (String line : evidence.split("\n")) {
+                if (line.matches(".*(?:Exception|Error)(?:: .*|$)|.*\\b(?:rc|errno)=-?\\d+.*"))
+                    cause = line.trim();
+            }
+            key.append('|').append(cause);
+        }
+        return AdbRecoveryDiagnostics.safeText(key.toString())
+                .replaceAll("(?i)\\b((?:child_|shell_|helper_)?pid|elapsed_ms|duration_ms|time_ms|timestamp)[=: ]+\\d+", "$1=*")
+                .replaceAll("\\b\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d\\.\\d+|\\(\\s*\\d+\\):", "*");
+    }
+
     void failed(Context context, String stage, LocalAdbClient.Result launch, Throwable error) {
         long duration = SystemClock.elapsedRealtime() - start;
         String detail = describe(error);
@@ -112,8 +141,7 @@ final class HelperStartupDiagnostics {
             }
         }
         String diagnostic = AdbRecoveryDiagnostics.safeText(detail + "\n" + evidence);
-        String previous = helper.repeated(stage + ping + diagnostic.replaceAll(
-                "(?:child_pid|shell_pid)=[0-9]+", "pid=*"), id);
+        String previous = helper.repeated(signature(stage, launch, error, ping, evidence), id);
         AvasRecoveryJournal.event(context, "helper_startup_failure",
                 "service", helper.service, "stage", stage, "attempt", id,
                 "protocol", helper.protocol, "build", BuildConfig.VERSION_CODE,

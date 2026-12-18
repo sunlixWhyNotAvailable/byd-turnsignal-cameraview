@@ -38,6 +38,6 @@ final class AvasImportDiagnostics {
 
     static String describe(Throwable error, String uri, String name) {
         return AdbRecoveryDiagnostics.safeText(CameraViewingDiagnostics.describe(error, uri, name))
-                .replaceAll("(?i)(?:content|file)://\\S+|/(?:storage|data|sdcard)/[^\\n]*", "[private path]");
+                .replaceAll("(?i)(?:content|file)://\\S+|/(?:storage|data|sdcard|mnt)/[^\\n]*", "[private path]");
     }
 }

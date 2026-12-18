@@ -34,10 +34,18 @@ final class DiagnosticLogExporter {
     private static final int BUFFER_SIZE = 64 * 1024;
     private static final String ARCHIVE_DIRECTORY = "shared_logs";
     private static final String MANIFEST_ENTRY = "manifest.json";
+    // Legacy ADB merges stderr. An empty glob is normal; an unreadable directory or failed cat is not.
+    static final String SHARE_DIAGNOSTICS = "(set -o pipefail && { "
+            + "for root in /data/local/tmp/bydextend-log-share-*; do "
+            + "[ -d \"$root\" ] || continue; "
+            + "[ -r \"$root\" ] && [ -x \"$root\" ] || { echo 'Permission denied: log share' >&2; exit 1; }; "
+            + "for job in \"$root\"/*; do [ -d \"$job\" ] || continue; "
+            + "[ -x \"$job\" ] || { echo 'Permission denied: log job' >&2; exit 1; }; "
+            + "f=\"$job/diagnostic.jsonl\"; if [ -e \"$f\" ] || [ -L \"$f\" ]; then cat \"$f\" || exit 1; fi; "
+            + "done; done; } | tail -c 1048576)";
 
     private static final CollectorSpec[] SYSTEM_COLLECTORS = {
-            new CollectorSpec("system/log-share-diagnostics.jsonl",
-                    "cat /data/local/tmp/bydextend-log-share-*/*/diagnostic.jsonl | tail -c 1048576"),
+            new CollectorSpec("system/log-share-diagnostics.jsonl", SHARE_DIAGNOSTICS),
             new CollectorSpec(
                     "system/bydextend_helper.log",
                     "tail -c 1048576 /data/local/tmp/bydextend_helper.log 2>/dev/null"),
@@ -109,6 +117,16 @@ final class DiagnosticLogExporter {
     };
 
     private DiagnosticLogExporter() {}
+
+    static boolean optionalMissing(String command, int exit, String message) {
+        if (exit != 1 || message == null) return false;
+        String file = command.replace(" 2>/dev/null", "");
+        String tool = file.startsWith("cat ") ? "cat" : "tail";
+        String prefix = tool.equals("cat") ? "cat " : "tail -c 1048576 ";
+        if (!file.startsWith(prefix + "/data/local/tmp/bydextend")) return false;
+        String path = file.substring(prefix.length());
+        return (tool + ": " + path + ": No such file or directory").equals(message.trim());
+    }
 
     /** Snapshot after the helper-service flush handshake and before background export starts. */
     static Snapshot snapshot(Context context) {
@@ -201,6 +219,17 @@ final class DiagnosticLogExporter {
                     fileRead ? command.replace("2>/dev/null", "") : command,
                     16L * 1024 * 1024, 5_000, control, (kind, fields) -> {});
             CommandResult read = result(response);
+            if (optionalMissing(command, read.exitCode, read.output)) return CommandResult.success("");
+            if (SHARE_DIAGNOSTICS.equals(command) && !read.ok) {
+                StringBuilder detail = new StringBuilder(String.valueOf(read.error));
+                for (String line : read.output.split("\n")) {
+                    // tail may start in the middle of a JSON record. Keep only shell diagnostics.
+                    if (line.startsWith("cat:") || line.startsWith("tail:") || line.startsWith("sh:")
+                            || line.startsWith("/system/bin/sh:") || line.startsWith("Permission denied: log "))
+                        detail.append(": ").append(AdbRecoveryDiagnostics.safeText(line));
+                }
+                return CommandResult.failure("", detail.toString(), read.exitCode);
+            }
             if (fileRead && read.exitCode > 0 && !read.output.isEmpty() && read.output.length() <= 1024
                     && (read.output.startsWith("cat:") || read.output.startsWith("tail:"))) {
                 return CommandResult.failure("", read.error + ": "
@@ -515,6 +544,8 @@ final class DiagnosticLogExporter {
                         + " error=" + result.error);
                 if (out.count != size) throw new java.io.EOFException("Logcat ended at " + out.count + " of " + size);
             } catch (LocalAdbClient.OutputSinkException sink) {
+                if (sink.getCause() instanceof CompatibilityBundleExporter.CancellationException)
+                    throw (CompatibilityBundleExporter.CancellationException) sink.getCause();
                 throw sink;
             } catch (IOException error) {
                 progress.check();

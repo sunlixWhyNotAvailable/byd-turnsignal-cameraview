@@ -70,6 +70,7 @@ internal data class TpmsCheck(val problem: Problem?, val startedMs: Long) {
 }
 
 internal sealed interface Sheet {
+    data object AcceptCurrent : Sheet
     data class View(val set: WheelSet) : Sheet
     data class Edit(val set: WheelSet?) : Sheet
     data class Remove(val set: WheelSet) : Sheet
@@ -104,6 +105,16 @@ internal data class TpmsLocal(
         require(pending == null)
         if (actual == target && action.operation == Operation.Install) return copy(baseline = target)
         return copy(pending = PendingChange(TpmsData.positions(actual, false), target, action.operation == Operation.Install))
+    }
+
+    fun conflict(identity: String, ids: List<String>): Boolean = pending != null &&
+        identity == block && TpmsData.supportedIdentity(identity) && ids.size == 4 &&
+        ids.distinct().size == 4 && ids != pending.before && ids != pending.target &&
+        !TpmsData.partial(pending.before, pending.target, ids)
+
+    fun acceptCurrent(identity: String, displayed: List<String>, confirmed: List<String>): TpmsLocal {
+        require(displayed == confirmed && conflict(identity, confirmed))
+        return copy(baseline = TpmsData.positions(confirmed, false), pending = null)
     }
 
     /** A verified read is the only way a pending operation can complete. Never infer success from ACK. */

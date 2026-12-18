@@ -2045,17 +2045,17 @@ public final class CameraProbeActivity extends ComponentActivity
                     .putExtra(Intent.EXTRA_TITLE, archive.getName()), ARCHIVE_SAVE_REQUEST);
         } catch (RuntimeException error) {
             pendingArchiveDocument = null;
-            if (compatibility) retainCompatibilitySave(archive, error);
-            else archive.delete();
-            record("archive_document_save", "state", "picker_failed", "error", error.toString());
-            boolean fallback = compatibility && error instanceof android.content.ActivityNotFoundException;
+            boolean retained = compatibility && retainCompatibilitySave(archive, error);
+            if (!compatibility) archive.delete();
+            record("archive_document_save", "state", "picker_failed", "error", HelperStartupDiagnostics.describe(error));
+            boolean fallback = retained && error instanceof android.content.ActivityNotFoundException;
             finishArchiveDocument(compatibility, fallback ? R.string.runtime_archive_choose_destination
                     : R.string.runtime_archive_picker_failed, fallback ? StatusTone.Warning : StatusTone.Error);
         }
     }
 
-    private void retainCompatibilitySave(File archive, Throwable failure) {
-        LogShareRuntime.get(this).retainCompatibility(archive, runtimeText(R.string.runtime_car_compat_title), failure);
+    private boolean retainCompatibilitySave(File archive, Throwable failure) {
+        return LogShareRuntime.get(this).retainCompatibility(archive, runtimeText(R.string.runtime_car_compat_title), failure);
     }
 
     private void acceptArchiveDocument(int resultCode, Intent data) {

@@ -14,12 +14,13 @@ import java.io.IOException
 import kotlinx.coroutines.*
 
 /** One owner for all tabs and activity recreations. Only an outstanding job polls its status. */
-internal class TpmsController private constructor(context: Context) {
+internal class TpmsController private constructor(private val context: Context) {
     private val store = TpmsStore(context.noBackupFilesDir)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var local by mutableStateOf(TpmsLocal())
     private var loaded by mutableStateOf(false)
     private var block by mutableStateOf("")
+    private var cleanRead by mutableStateOf(false)
     var sensors by mutableStateOf(SensorIds(emptyList()))
         private set
     var sheet by mutableStateOf<Sheet?>(null)
@@ -39,6 +40,7 @@ internal class TpmsController private constructor(context: Context) {
     val hasSnapshot get() = block.isNotEmpty() && car.size == 4
     val pendingTarget get() = if (hasSnapshot && block == local.block) pending?.expectedIds else null
     val canManage get() = loaded && !busy
+    val canAcceptCurrent get() = canManage && cleanRead && local.conflict(block, car)
     val canCopy get() = hasSnapshot && car.distinct().size == 4 && pending == null
     val canChange get() = canManage && canCopy && TpmsData.supportedIdentity(block) && block == local.block
     val canRecover get() = canManage && block == local.block && error != R.string.tpms_changed &&
@@ -101,7 +103,7 @@ internal class TpmsController private constructor(context: Context) {
 
     suspend fun checkVehicle(): Problem = try {
         withContext(Dispatchers.IO) {
-            val client = TpmsClient()
+            val client = TpmsClient(context)
             val started = SystemClock.elapsedRealtime()
             var result = client.checkVehicle()
             while (result.phase == Phase.CHECKING) {
@@ -118,6 +120,23 @@ internal class TpmsController private constructor(context: Context) {
         if (failure is CancellationException) throw failure
         report("check_vehicle", failure)
         Problem.TELEMETRY_UNAVAILABLE
+    }
+
+    fun acceptCurrent() {
+        if (sheet != Sheet.AcceptCurrent || !canAcceptCurrent) return
+        sheet = null
+        cleanRead = false
+        launch(R.string.tpms_reading) {
+            val result = query(null)
+            if (result.problem != Problem.NONE || result.block != block || result.ids != car) {
+                block = ""
+                error = if (result.problem == Problem.NONE) R.string.tpms_changed else R.string.tpms_read_error
+                return@launch
+            }
+            persist(local.acceptCurrent(result.block, car, result.ids))
+            sensors = SensorIds(local.baseline)
+            message = R.string.tpms_saved
+        }
     }
 
     fun confirm(write: Sheet.Write, check: TpmsCheck) {
@@ -209,7 +228,7 @@ internal class TpmsController private constructor(context: Context) {
         var delayMs = 500L
         while (true) {
             val client = try {
-                withContext(Dispatchers.IO) { TpmsClient() }
+                withContext(Dispatchers.IO) { TpmsClient(context) }
             } catch (failure: Exception) {
                 if (failure is CancellationException || !reconnect || SystemClock.elapsedRealtime() - started > 30000) throw failure
                 report("reconnect", failure)
@@ -247,6 +266,7 @@ internal class TpmsController private constructor(context: Context) {
     }
 
     private suspend fun receive(result: TpmsClient.Result, write: Sheet.Write?) {
+        cleanRead = write == null && result.problem == Problem.NONE
         val actual = result.ids.toList()
         val issue = when (result.problem) {
             Problem.NONE -> null

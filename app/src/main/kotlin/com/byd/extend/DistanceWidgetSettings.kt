@@ -82,11 +82,13 @@ data class DistanceWidgetSettings(
     val adasRightOffsetCm: Int = 0,
     val holdAfterObstacle: Boolean = true,
     val holdSeconds: Int = 3,
+    // Runtime capability only. The two stored display choices survive import on older tablets.
+    internal val srAvailable: Boolean = true,
 ) {
     init {
         AdasDistanceModel.Calibration.validate(adasFrontOffsetCm, adasRearOffsetCm, adasLeftOffsetCm, adasRightOffsetCm)
     }
-    val usesSr get() = if (target == DistanceTarget.Tablet) tabletSr else clusterSr
+    val usesSr get() = srAvailable && (if (target == DistanceTarget.Tablet) tabletSr else clusterSr)
     val diagramProfile get() = if (target == DistanceTarget.Tablet) tablet else cluster
     val holdMs get() = if (holdAfterObstacle && format == DistanceDisplayFormat.Obstacles)
         holdSeconds.coerceIn(1, 5) * 1000L else 0L

@@ -88,7 +88,7 @@ final class TpmsTelemetry {
             if (reply.dataAvail() < 4) throw new IOException("Missing telemetry value, bytes=" + reply.dataAvail());
             return reply.readInt();
         } catch (Exception failure) {
-            throw new IOException("TPMS telemetry device=" + device + " fid=" + fid + " tx=" + transaction, failure);
+            throw new TpmsHost.FidFailure(fid, "TPMS telemetry device=" + device + " fid=" + fid + " tx=" + transaction, failure);
         } finally {
             data.recycle();
             reply.recycle();

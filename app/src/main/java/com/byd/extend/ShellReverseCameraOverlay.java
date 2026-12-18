@@ -743,11 +743,15 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
     }
 
     private void disableControls(String stage, Throwable error) {
+        // Only the display owning WIDGET_PANE_ID has controls for this request.
+        boolean lostFront = "show".equals(stage) && widgetAvailable && widgetVisible
+                && isOpenForRequest(requestId) && visibilityFence.permits(requestId)
+                && root.sideMode() == ReverseSideSelectorView.MODE_FRONT;
         widgetAvailable = false;
         if (root != null) root.setWidgetAvailable(false);
         releaseControlsQuietly();
         emit("reverse_overlay_error", "stage", "selector_" + stage,
-                "request_id", requestId, "error", summary(error));
+                "request_id", requestId, "lost_front_selector", lostFront, "error", summary(error));
     }
 
     private void scheduleSelectorAction(int mode) {

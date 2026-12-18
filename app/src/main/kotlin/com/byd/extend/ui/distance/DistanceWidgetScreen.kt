@@ -94,7 +94,7 @@ internal fun DistanceWidgetScreen(
             CameraHelperService.distancePreview(context, false)
         }
     }
-    val settings = remember(revision) { DistanceWidgetStore.read(preferences) }
+    val settings = remember(revision) { DistanceWidgetStore.forDisplay(preferences) }
     val frame = DistanceWidgetUiFeed.frame
     val cornerRadius = DistanceDisplayGeometry.radius(context)
     val profile = settings.profile
@@ -162,10 +162,14 @@ internal fun DistanceWidgetScreen(
                                 Text(strings.distanceText(R.string.distance_appearance), color = palette.text,
                                     fontWeight = FontWeight.SemiBold, maxLines = 1)
                                 Segmented(listOf(strings.distanceText(R.string.distance_schematic), strings.distanceText(R.string.distance_sr_scene)),
-                                    if (settings.usesSr) 1 else 0, palette, Modifier.weight(1f)) {
+                                    if (settings.usesSr) 1 else 0, palette, Modifier.weight(1f),
+                                    enabled = { it == 0 || settings.srAvailable }) {
                                     update(settings.selectSr(it == 1), checkAdas = true)
                                 }
                             }
+                        }
+                        if (!settings.srAvailable) row("sr-unsupported") {
+                            Text(strings.distanceText(R.string.adas_unsupported), color = palette.muted)
                         }
                         row("position") {
                             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -264,7 +268,7 @@ internal fun DistanceWidgetScreen(
                                 DistanceActionButton(strings.distanceText(R.string.load_preset), palette = palette,
                                     modifier = Modifier.weight(1f), enabled = preferences.contains(DistanceWidgetStore.PRESET), maxLines = 2) {
                                     DistanceWidgetStore.applyPreset(context, false)
-                                    inspect(DistanceWidgetStore.read(preferences))
+                                    inspect(DistanceWidgetStore.forDisplay(preferences))
                                     Toast.makeText(context, strings.distanceText(R.string.preset_loaded), Toast.LENGTH_SHORT).show()
                                 }
                                 DistanceActionButton(strings.distanceText(R.string.reset_settings), palette = palette,

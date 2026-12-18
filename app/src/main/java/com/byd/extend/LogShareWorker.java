@@ -169,7 +169,11 @@ public final class LogShareWorker {
         }
         if (stderr.isFile()) try {
             String detail = new String(Files.readAllBytes(stderr.toPath()), StandardCharsets.UTF_8);
-            if (!detail.isBlank()) {
+            if (failure != null && failure.getSuppressed().length == 0
+                    && output instanceof ByteArrayOutputStream && ((ByteArrayOutputStream) output).size() == 0
+                    && DiagnosticLogExporter.optionalMissing(requested, exit, detail)) {
+                failure = null;
+            } else if (!detail.isBlank()) {
                 IOException reported = new IOException("Collector stderr (exit=" + exit + "): " + detail);
                 if (failure == null) failure = reported; else failure.addSuppressed(reported);
             }

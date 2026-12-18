@@ -175,16 +175,16 @@ func processNetworkChanges() {
 		providerMu.Lock()
 		entries := make([]*registeredProvider, 0, len(providers))
 		for _, entry := range providers {
-			entries = append(entries, entry)
+			if _, ok := entry.provider.(*tailscaleProvider); ok {
+				entries = append(entries, entry)
+			}
 		}
 		providerMu.Unlock()
 
 		for _, entry := range entries {
 			entry.mu.Lock()
 			if !entry.closed {
-				if provider, ok := entry.provider.(*tailscaleProvider); ok {
-					provider.NetworkChanged()
-				}
+				entry.provider.(*tailscaleProvider).NetworkChanged()
 			}
 			entry.mu.Unlock()
 		}

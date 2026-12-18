@@ -122,6 +122,7 @@ class DistanceWidgetController internal constructor(
     private var editorEpoch = 0L
     private var editorCause = ""
     private var reportedFailure = false
+    private var waitingForConditions = false
     private fun renderer() = session ?: SrSession(identity, handler, ::sceneState, ::failure) {
         if (!stopped) render()
     }.also { session = it }
@@ -289,7 +290,7 @@ class DistanceWidgetController internal constructor(
 
     fun settingsChanged() = dispatch {
         val previous = settings
-        try { settings = DistanceWidgetStore.read(context.settings); overlayFailure = false }
+        try { settings = DistanceWidgetStore.forDisplay(context.settings); overlayFailure = false }
         catch (error: Exception) {
             failure("settings", error)
             // Reject invalid configuration without replacing the last accepted settings.
@@ -326,11 +327,11 @@ class DistanceWidgetController internal constructor(
     fun toggle() = dispatch {
         if (!settings.enabled) return@dispatch
         context.settings.edit().putBoolean(DistanceWidgetStore.HIDDEN, !settings.hiddenByButton).apply()
-        settings = DistanceWidgetStore.read(context.settings)
+        settings = DistanceWidgetStore.forDisplay(context.settings)
         settingsDiagnostic()
         reconcile()
         event.accept("distance_button", arrayOf("hidden", settings.hiddenByButton,
-            "waiting", hosts.values.none { it.visible }))
+            "waiting", waitingForConditions))
     }
     private fun reconcile() {
         schedulePreparation()
@@ -478,6 +479,7 @@ class DistanceWidgetController internal constructor(
             if (visibility.deadline > now) handler.postDelayed(expireHold, visibility.deadline - now)
         }
         val show = hideReason == null
+        waitingForConditions = !show && !changing && hideReason != "overlay_error"
         try {
             val display = if (show && displayCached && cachedTarget == settings.target) cachedDisplay else null
             val metrics = cachedMetrics

@@ -21,10 +21,10 @@ final class TpmsHost {
     private volatile Result state;
     private String checkOwner;
     private volatile Result checkState;
-    private volatile boolean stopping;
 
     synchronized void transact(int code, Parcel data, Parcel reply, Context system, int appUid, LogEvent log) {
-        if (Binder.getCallingUid() != appUid || stopping) throw new SecurityException("TPMS caller or lifecycle");
+        if (Binder.getCallingUid() != appUid) throw new SecurityException("TPMS caller");
+        if (worker.isShutdown() && code != TX_TPMS_STATUS) throw new IllegalStateException("TPMS retiring");
         if (data.dataAvail() > 2048) throw new IllegalArgumentException("TPMS request too large");
         String ref = data.readString();
         if (ref == null || !ref.matches("[a-f0-9-]{36}")) throw new IllegalArgumentException("Invalid TPMS reference");
@@ -111,15 +111,37 @@ final class TpmsHost {
                 "write_attempted", result.writeAttempted, "positions", result.ids.size());
     }
 
+    static final class FidFailure extends java.io.IOException {
+        final int fid;
+        FidFailure(int fid, String operation, Throwable cause) {
+            super(operation, cause);
+            this.fid = fid;
+        }
+    }
+
     static void report(LogEvent log, String ref, String operation, Throwable failure) {
         java.io.StringWriter text = new java.io.StringWriter();
         failure.printStackTrace(new java.io.PrintWriter(text));
         String safe = text.toString().replaceAll("(?i)[0-9a-f]{8,}", "[redacted]");
         Log.e("Tpms", operation + " " + ref + " " + safe);
-        log.emit("tpms_error", "reference", ref, "operation", operation, "cause", safe);
+        Throwable source = failure;
+        for (int i = 0; i < 16 && !(source instanceof FidFailure) && source.getCause() != null; i++)
+            source = source.getCause();
+        log.emit("tpms_error", "reference", ref, "operation", operation,
+                "fid", source instanceof FidFailure ? ((FidFailure) source).fid : null, "cause", safe);
     }
 
     void progress(Phase phase, int slot) { state = Result.progress(phase, slot); }
-    boolean stopping() { return stopping; }
-    synchronized void stop() { stopping = true; worker.shutdown(); }
+    synchronized void stop() { worker.shutdown(); }
+
+    // Never interrupt a diagnostic session between writes, default-session exit and readback.
+    void awaitStopped() {
+        stop();
+        boolean interrupted = false;
+        while (!worker.isTerminated()) {
+            try { worker.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS); }
+            catch (InterruptedException ignored) { interrupted = true; }
+        }
+        if (interrupted) Thread.currentThread().interrupt();
+    }
 }

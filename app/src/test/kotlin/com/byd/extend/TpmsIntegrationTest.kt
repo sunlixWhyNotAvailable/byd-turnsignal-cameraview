@@ -55,6 +55,8 @@ class TpmsIntegrationTest {
             }
         assertTrue(TpmsTelemetry.powered(2) && TpmsTelemetry.parked(1) && TpmsTelemetry.stopped(0f))
         assertFalse(TpmsTelemetry.powered(0))
+        for (value in 1..4) assertTrue(TpmsTelemetry.powered(value))
+        assertThrows(java.io.IOException::class.java) { TpmsTelemetry.powered(5) }
         for (gear in 2..4) assertFalse(TpmsTelemetry.parked(gear))
         assertFalse(TpmsTelemetry.stopped(0.01f))
         assertThrows(java.io.IOException::class.java) { TpmsTelemetry.stopped(Float.NaN) }
@@ -111,6 +113,7 @@ class TpmsIntegrationTest {
             val interrupted = target.take(n) + wheels.drop(n)
             assertTrue(SensorIds(interrupted).movements().isEmpty())
             assertEquals(local, local.reconcile(he, interrupted))
+            assertFalse(local.conflict(he, interrupted))
             assertFalse(TpmsData.partial(wheels, target, interrupted, n - 2))
             assertTrue(TpmsData.partial(wheels, target, interrupted, n - 1))
             TpmsClient.Plan(he, interrupted, wheels, target)
@@ -126,6 +129,11 @@ class TpmsIntegrationTest {
             TpmsClient.Plan(he, target.take(1) + wheels.drop(1), wheels, null)
         }
         assertEquals(local, local.reconcile(k1, target))
+        val external = wheels.reversed()
+        assertFalse(local.conflict(k1, external))
+        assertThrows(IllegalArgumentException::class.java) { local.acceptCurrent(he, external, wheels) }
+        val accepted = local.acceptCurrent(he, external, external)
+        assertEquals(local.copy(pending = null, baseline = external), TpmsLocal.decode(accepted.encode()))
         assertEquals(wheels, local.reconcile(he, wheels).baseline)
         assertNull(local.reconcile(he, wheels).pending)
         assertEquals(target, local.reconcile(he, target).baseline)

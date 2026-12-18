@@ -324,6 +324,15 @@ final class ReverseCameraController {
                 }
             } else if ("reverse_overlay_error".equals(kind)) {
                 int requestId = event.optInt("request_id", -1);
+                String stage = event.optString("stage");
+                if ("selector_show".equals(stage) || "selector_hide".equals(stage)) {
+                    if (activeRequestId > 0 && requestId == activeRequestId && !stopping && !shutdown
+                            && loadWidgetVisible(settings) && direction.returnRearOnSelectorLoss(
+                                    gearValid, reverse, event.optBoolean("lost_front_selector"))) {
+                        requestAutomaticMode(ReverseGearSessionPolicy.MODE_REAR, "selector_lost");
+                    }
+                    return;
+                }
                 int displayTarget = event.optInt(
                         "display_target", CameraDisplayTarget.TABLET);
                 if (displayTarget == CameraDisplayTarget.TABLET
@@ -551,6 +560,7 @@ final class ReverseCameraController {
     /** One-way selector callbacks acknowledge queued automatic commands in shell order. */
     static final class DirectionState {
         private int confirmedMode = ReverseGearSessionPolicy.MODE_REAR;
+        private boolean manualFront;
         private int retryMode = -1;
         private final ArrayDeque<Integer> outstanding = new ArrayDeque<>();
 
@@ -559,6 +569,10 @@ final class ReverseCameraController {
         }
 
         boolean shouldRequest(int mode) { return effectiveMode() != mode; }
+
+        boolean returnRearOnSelectorLoss(boolean valid, boolean reverse, boolean lost) {
+            return valid && reverse && lost && manualFront && effectiveMode() == ReverseGearSessionPolicy.MODE_FRONT;
+        }
 
         boolean hasRetryMode() { return retryMode >= 0; }
 
@@ -597,7 +611,10 @@ final class ReverseCameraController {
                 outstanding.removeFirst();
             }
             if (!automatic) retryMode = -1;
-            if (!blocked) confirmedMode = mode;
+            if (!blocked) {
+                if (!automatic || mode != confirmedMode) manualFront = !automatic && mode == ReverseGearSessionPolicy.MODE_FRONT;
+                confirmedMode = mode;
+            }
         }
 
         void reset() {
@@ -606,6 +623,7 @@ final class ReverseCameraController {
         }
 
         void resetRequest() {
+            manualFront = false;
             outstanding.clear();
             confirmedMode = ReverseGearSessionPolicy.MODE_REAR;
         }

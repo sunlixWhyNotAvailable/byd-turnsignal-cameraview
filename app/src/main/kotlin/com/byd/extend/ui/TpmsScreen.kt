@@ -145,7 +145,11 @@ private fun CarPanel(model: TpmsController, p: UiPalette, s: UiStrings, modifier
         Row(horizontalArrangement = gap, verticalAlignment = Alignment.CenterVertically) {
             Text(s.resource(model.message ?: R.string.tpms_park), color = if (model.message != null) p.green else p.muted,
                 fontSize = 12.sp, modifier = Modifier.weight(1f))
-            ActionButton(s.resource(R.string.tpms_apply), p, icon = Icons.Outlined.Check,
+            if (model.canAcceptCurrent) {
+                ActionButton(s.resource(R.string.tpms_accept_current), p, primary = true) {
+                    open(Sheet.AcceptCurrent)
+                }
+            } else ActionButton(s.resource(R.string.tpms_apply), p, icon = Icons.Outlined.Check,
                 primary = true, enabled = model.canChange && sensors.pending) {
                 open(Sheet.Write(Operation.Apply, sensors.applyDraft()))
             }
@@ -359,6 +363,7 @@ private fun TpmsDialog(action: Sheet, model: TpmsController, p: UiPalette, s: Ui
         is Sheet.Copy -> s.resource(R.string.tpms_replace, action.set.title(s))
         is Sheet.Wheel -> s.resource(if (confirmingSwap) R.string.tpms_swap_title else wheels[action.index])
         is Sheet.Write -> s.resource(action.operation.label)
+        Sheet.AcceptCurrent -> s.resource(R.string.tpms_accept_current)
     }
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.imePadding().padding(16.dp).widthIn(max = 560.dp).fillMaxWidth().clip(shape)
@@ -373,6 +378,12 @@ private fun TpmsDialog(action: Sheet, model: TpmsController, p: UiPalette, s: Ui
             }
             when (action) {
                 is Sheet.Edit -> SetEditor(action.set, model, p, s, close)
+                Sheet.AcceptCurrent -> {
+                    Text(s.resource(R.string.tpms_accept_hint), color = p.muted)
+                    WheelGrid { i -> WheelValue(i, model.car[i], p, s) }
+                    DialogActions(p, s, R.string.tpms_accept_current, close,
+                        enabled = model.canAcceptCurrent, confirm = model::acceptCurrent)
+                }
                 is Sheet.View -> {
                     WheelGrid { i -> WheelValue(i, action.set.ids.getOrNull(i) ?: "—", p, s) }
                     DialogActions(p, s, R.string.motion_edit, close, cancel = R.string.motion_close) {

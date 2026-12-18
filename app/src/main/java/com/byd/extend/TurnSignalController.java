@@ -2074,7 +2074,7 @@ final class TurnSignalController {
             return;
         }
         Ping ping = ping(resolveHelper());
-        if (ping.healthy() && !shouldReplaceInstalledHelper()) {
+        if (ping.healthy() && !shouldReplaceInstalledHelper(ping)) {
             if (!healthy || helper != ping.binder) {
                 attach(ping);
                 return;
@@ -2128,7 +2128,7 @@ final class TurnSignalController {
         }
         synchronized (LAUNCH_LOCK) {
             Ping current = ping(resolveHelper());
-            boolean replaceInstalledApk = shouldReplaceInstalledHelper();
+            boolean replaceInstalledApk = shouldReplaceInstalledHelper(current);
             boolean helperReady = current.healthy() && !replaceInstalledApk;
             if (canReuseHealthyHelperBeforeAuthorization(helperReady, mode)) {
                 attach(current);
@@ -2208,11 +2208,43 @@ final class TurnSignalController {
                 launchFailed("helper_namespace_migration_failed");
                 return;
             }
+            // Authorization may have taken a minute. Inspect the actual owner again before replacing it.
+            Ping owner;
+            try {
+                owner = probeGuard();
+                if (owner.healthy() && !shouldReplaceInstalledHelper(owner)) {
+                    attach(owner);
+                    return;
+                }
+                if (owner.binder != null && owner.protocol >= 69) {
+                    boolean busy;
+                    try {
+                        busy = TpmsClient.busy(owner.binder);
+                    } catch (IllegalStateException rejected) {
+                        // Older AVAS-only helpers reject STATUS until the controller reattaches.
+                        // Let the next health check prove idleness before retiring this process.
+                        emit("helper_replacement_deferred", "reason", "tpms_status_rejected",
+                                "pid", owner.pid, "error", HelperStartupDiagnostics.describe(rejected));
+                        transactAttach(owner.binder, false);
+                        return;
+                    }
+                    if (busy) {
+                        emit("helper_replacement_deferred", "reason", "tpms_active", "pid", owner.pid);
+                        return;
+                    }
+                    transactNoArgs(owner.binder, TurnSignalShellProtocol.TX_SHUTDOWN);
+                } else if (owner.binder == null && !"helper_unavailable".equals(owner.error)) {
+                    emit("helper_ping_failed", "error", owner.error);
+                }
+            } catch (Exception failure) {
+                launchFailed("helper_retirement: " + HelperStartupDiagnostics.describe(failure));
+                return;
+            }
             HelperStartupDiagnostics startup = new HelperStartupDiagnostics(
                     HelperStartupDiagnostics.Helper.GUARD, null);
             LocalAdbClient.Result launch = LocalAdbClient.executeAuthorized(
                     context, launchCommand(context.getApplicationInfo().sourceDir,
-                            Process.myUid(), BuildConfig.VERSION_CODE),
+                            Process.myUid(), BuildConfig.VERSION_CODE, owner),
                     cancellationToken, this::emit);
             if (launch.superseded) {
                 emit("authorization_superseded", "mode", mode.name(),
@@ -3237,7 +3269,8 @@ final class TurnSignalController {
             int pid = reply.readInt();
             String incompatible = TurnSignalShellProtocol.compatibilityError(protocol, build);
             return new Ping(value, protocol, build, pid,
-                    incompatible.isEmpty() && pid <= 0 ? "invalid_pid" : incompatible);
+                    incompatible.isEmpty() && pid <= 0 ? "invalid_pid" : incompatible,
+                    reply.dataAvail() > 0 ? reply.readString() : "");
         } catch (Throwable error) {
             return Ping.failed("ping_failed: " + HelperStartupDiagnostics.describe(error));
         } finally {
@@ -4451,6 +4484,12 @@ final class TurnSignalController {
         if (value == null || !value.isBinderAlive()) return;
         try {
             transactAttach(value, false);
+            Ping owner = ping(value);
+            if (owner.binder == null) throw new java.io.IOException(owner.error);
+            if (owner.protocol >= 69 && !apkMarker.equals(owner.apkIdentity) && TpmsClient.busy(value)) {
+                emit("shell_shutdown_deferred", "reason", "tpms_active", "pid", owner.pid);
+                return;
+            }
             transactNoArgs(value, TurnSignalShellProtocol.TX_SHUTDOWN);
             emit("shell_shutdown_requested", "helper", "turn");
         } catch (Throwable error) {
@@ -4666,7 +4705,9 @@ final class TurnSignalController {
                 + current + ".migrating " + current + "; fi)";
     }
 
-    private boolean shouldReplaceInstalledHelper() {
+    private boolean shouldReplaceInstalledHelper(Ping ping) {
+        if (ping.healthy() && ping.apkIdentity != null && !ping.apkIdentity.isEmpty()
+                && !apkMarker.endsWith(":unknown")) return !apkMarker.equals(ping.apkIdentity);
         String previous = settings.getString("helper_apk_marker", "");
         return !previous.isEmpty() && !previous.equals(apkMarker);
     }
@@ -4681,11 +4722,13 @@ final class TurnSignalController {
         }
     }
 
-    static String launchCommand(String apkPath, int appUid, int versionCode) {
+    private static String launchCommand(String apkPath, int appUid, int versionCode, Ping owner) {
         String apk = shellQuote(apkPath);
         String process = TurnSignalShellProtocol.PROCESS_NAME;
-        return "for pid in $(pidof " + process
-                + " 2>/dev/null); do kill \"$pid\" 2>/dev/null || true; done; "
+        // Only a positively identified pre-TPMS owner can be stopped forcibly.
+        return (owner.protocol > 0 && owner.protocol < 69 && owner.pid > 0
+                ? "for pid in $(pidof " + process + " 2>/dev/null); do if [ \"$pid\" = "
+                + owner.pid + " ]; then kill \"$pid\" || exit 1; fi; done; " : "")
                 + "wait_count=0; while [ -n \"$(pidof " + process + " 2>/dev/null)\" ] "
                 + "&& [ \"$wait_count\" -lt 30 ]; do sleep 0.1; "
                 + "wait_count=$((wait_count + 1)); done; "
@@ -5257,9 +5300,15 @@ final class TurnSignalController {
         final int build;
         final int pid;
         final String error;
+        final String apkIdentity;
 
         Ping(IBinder binder, int protocol, int build, int pid, String error) {
+            this(binder, protocol, build, pid, error, "");
+        }
+
+        Ping(IBinder binder, int protocol, int build, int pid, String error, String apkIdentity) {
             this.binder = binder;
+            this.apkIdentity = apkIdentity;
             this.protocol = protocol;
             this.build = build;
             this.pid = pid;
