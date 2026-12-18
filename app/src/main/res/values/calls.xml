@@ -47,8 +47,8 @@
     <string name="calls_picker_number_choice_title">Choose a phone number</string>
     <string name="calls_picker_number_choice_cancel">Cancel this selection</string>
     <plurals name="calls_picker_number_count">
-        <item quantity="one">One phone number for %2$s</item>
-        <item quantity="other">%1$d phone numbers for %2$s</item>
+        <item quantity="one">%1$d phone number</item>
+        <item quantity="other">%1$d phone numbers</item>
     </plurals>
     <string name="calls_picker_oem_cancel_failed">Could not confirm that the vehicle call prompt was cancelled. No call was placed.</string>
     <string name="calls_picker_dial_failed">Could not start a call through the connected Bluetooth phone.</string>

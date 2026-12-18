@@ -47,10 +47,10 @@
     <string name="calls_picker_number_choice_title">Виберіть номер телефону</string>
     <string name="calls_picker_number_choice_cancel">Скасувати вибір номера</string>
     <plurals name="calls_picker_number_count">
-        <item quantity="one">Один номер телефону для %2$s</item>
-        <item quantity="few">%1$d номери телефону для %2$s</item>
-        <item quantity="many">%1$d номерів телефону для %2$s</item>
-        <item quantity="other">%1$d номера телефону для %2$s</item>
+        <item quantity="one">%1$d номер телефону</item>
+        <item quantity="few">%1$d номери телефону</item>
+        <item quantity="many">%1$d номерів телефону</item>
+        <item quantity="other">%1$d номера телефону</item>
     </plurals>
     <string name="calls_picker_oem_cancel_failed">Не вдалося підтвердити скасування штатного вікна виклику. Дзвінок не здійснено.</string>
     <string name="calls_picker_dial_failed">Не вдалося розпочати дзвінок через підключений Bluetooth-телефон.</string>

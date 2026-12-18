@@ -47,7 +47,7 @@
     <string name="calls_picker_number_choice_title">选择电话号码</string>
     <string name="calls_picker_number_choice_cancel">取消本次选择</string>
     <plurals name="calls_picker_number_count">
-        <item quantity="other">%1$d 个电话号码（%2$s）</item>
+        <item quantity="other">%1$d 个电话号码</item>
     </plurals>
     <string name="calls_picker_oem_cancel_failed">无法确认车辆呼叫提示已取消，未拨出电话。</string>
     <string name="calls_picker_dial_failed">无法通过已连接的蓝牙手机发起呼叫。</string>

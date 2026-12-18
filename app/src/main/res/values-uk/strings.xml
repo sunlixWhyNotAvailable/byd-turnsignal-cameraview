@@ -29,7 +29,7 @@
     <string name="placement_value">"Розміщення • %1$s"</string>
     <string name="calibration_value">"Калібрування • %1$s"</string>
     <string name="preview_value">"Попередній перегляд • %1$s"</string>
-    <string name="auto_start_hint">"Запускати фонову службу BYD Extend після завантаження системи, розблокування, оновлення пакета та перевірки стану"</string>
+    <string name="auto_start_hint">"Запускати службу BYD Extend після завантаження системи, розблокування екрана, оновлення застосунку та перевірки стану."</string>
     <string name="background_hint">"Це потрібно перевірити після кожного встановлення або оновлення, інакше DiLink може зупинити BYD Extend у фоні."</string>
     <string name="location_ok">"Геолокація: ОК"</string>
     <string name="location_error">"Геолокація: Помилка"</string>
@@ -174,12 +174,12 @@
     <string name="permissions_camera_output_settings_and_logs">"Дозволи, вивід камер, логи та кнопки керма"</string>
     <string name="categories">"КАТЕГОРІЇ"</string>
     <string name="adb_permissions">"Дозволи ADB"</string>
-    <string name="adb_permissions_hint">"Самоперевірка автоматично видає потрібні дозволи, коли ADB авторизований"</string>
+    <string name="adb_permissions_hint">"Після авторизації ADB застосунок автоматично перевіряє й надає відсутні службові дозволи."</string>
     <string name="grant_adb">"Видати ADB"</string>
     <string name="background_apps">"Робота у фоні"</string>
     <string name="open_background_management_screen">"Відкрити екран керування фоновою роботою"</string>
     <string name="disable_bg_apps">"Робота у фоні"</string>
-    <string name="boot_runtime_service">"Авто-запуск"</string>
+    <string name="boot_runtime_service">"Автозапуск"</string>
     <string name="check_for_updates">"Перевіряти оновлення"</string>
     <string name="check_for_new_version_and_offer_updating">"Перевіряти наявність нової версії та пропонувати оновитися"</string>
     <string name="check_for_updates_2">"Перевірити оновлення"</string>
@@ -225,10 +225,10 @@
     <string name="got_it">"Зрозуміло"</string>
     <string name="done">"Готово"</string>
     <string name="direct_camera">"Пряма камера"</string>
-    <string name="index_1_rear">"Index 1 • rear"</string>
-    <string name="index_2_left">"Index 2 • left"</string>
-    <string name="index_3_right">"Index 3 • right"</string>
-    <string name="index_4_front">"Index 4 • front"</string>
+    <string name="index_1_rear">"Індекс 1 • задня"</string>
+    <string name="index_2_left">"Індекс 2 • ліва"</string>
+    <string name="index_3_right">"Індекс 3 • права"</string>
+    <string name="index_4_front">"Індекс 4 • передня"</string>
     <string name="slider_label">"%1$s • повзунок"</string>
     <string name="rearview_mirror">"Заднє дзеркало"</string>
     <string name="enable_rearview_mirror">"Увімкнути заднє дзеркало"</string>
@@ -251,7 +251,7 @@
     <string name="weather_updating">"Оновлення…"</string>
     <string name="weather_attribution">"Дані погоди: Open-Meteo (адаптовано)"</string>
     <string name="weather_accessibility_service_label">"Погода та кнопка камери"</string>
-    <string name="weather_accessibility_service_description">"Оновлює BYD Weather та обробляє призначену кнопку віджета камери заднього ходу."</string>
+    <string name="weather_accessibility_service_description">"Оновлює погоду в BYD Weather і виконує дії, призначені кнопкам керма."</string>
     <string name="ui_frame">"Кадр"</string>
     <string name="mirror_independent_widget">"Окремий віджет задньої камери"</string>
     <string name="mirror_preview_title">"ПЕРЕГЛЯД • ДЗЕРКАЛО ЗАДНЬОГО ВИДУ"</string>

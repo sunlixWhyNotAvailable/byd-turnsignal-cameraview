@@ -6,7 +6,7 @@
     <string name="weather_background_limited">Разрешение «Всегда» не предоставлено. Фоновый доступ к геолокации ограничен.</string>
     <string name="runtime_weather_location_permission_needed">Требуется разрешение геолокации. Настройки погоды сохранены.</string>
     <string name="runtime_weather_location_denied">Android отклонил доступ к координатам. Проверьте разрешения геолокации.</string>
-    <string name="runtime_weather_location_unavailable">Провайдеры геолокации GPS/network недоступны или выключены. Повтор через 5 минут.</string>
+    <string name="runtime_weather_location_unavailable">Определение местоположения по GPS или через сеть недоступно или отключено. Повторная попытка через 5 минут.</string>
     <string name="runtime_weather_location_timeout">За 60 секунд не получены свежие координаты. Повтор через 5 минут.</string>
     <string name="runtime_weather_provider_failed">Прогноз получен, но не удалось записать его в провайдер погоды.</string>
     <string name="runtime_archive_finalizing">Завершение архива…</string>

@@ -64,7 +64,7 @@
     <string name="ui_gap_065">"滚轮按下"</string>
     <string name="ui_gap_066" formatted="false">"0% 可见，100% 不可见"</string>
     <string name="ui_gap_067">"安装或更新后请检查此设置，否则 DiLink 可能会停止后台运行的 BYD Extend。"</string>
-    <string name="ui_gap_073">""</string>
+    <string name="ui_gap_073">"启用前置摄像头"</string>
     <string name="ui_gap_074">"正在导入…"</string>
     <string name="ui_gap_075">"添加文件…"</string>
     <string name="ui_gap_076">"所选按键将切换前后摄像头，并取代原有操作。前方视角仅在启用集成后可用。"</string>

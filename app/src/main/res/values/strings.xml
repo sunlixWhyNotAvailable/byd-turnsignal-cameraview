@@ -29,7 +29,7 @@
     <string name="placement_value">"Placement • %1$s"</string>
     <string name="calibration_value">"Calibration • %1$s"</string>
     <string name="preview_value">"Preview • %1$s"</string>
-    <string name="auto_start_hint">"Start the BYD Extend foreground service after boot and watchdog events"</string>
+    <string name="auto_start_hint">"Start the BYD Extend service after system startup, screen unlock, app updates and status checks."</string>
     <string name="background_hint">"Check this after every install or update, otherwise DiLink can stop BYD Extend while the app is in the background."</string>
     <string name="location_ok">"Location: OK"</string>
     <string name="location_error">"Location: Error"</string>
@@ -174,12 +174,12 @@
     <string name="permissions_camera_output_settings_and_logs">"Permissions, camera output, logs and steering wheel buttons"</string>
     <string name="categories">"CATEGORIES"</string>
     <string name="adb_permissions">"ADB permissions"</string>
-    <string name="adb_permissions_hint">"Self-check grants required nav capture permissions automatically when ADB is authorized"</string>
+    <string name="adb_permissions_hint">"Once ADB is authorized, the app automatically checks for and grants any missing permissions needed by its services."</string>
     <string name="grant_adb">"Grant ADB"</string>
     <string name="background_apps">"Background apps"</string>
     <string name="open_background_management_screen">"Open background management screen"</string>
     <string name="disable_bg_apps">"Disable BG Apps"</string>
-    <string name="boot_runtime_service">"Boot runtime service"</string>
+    <string name="boot_runtime_service">"Automatic startup"</string>
     <string name="check_for_updates">"Check for updates"</string>
     <string name="check_for_new_version_and_offer_updating">"Check for new version and offer updating"</string>
     <string name="check_for_updates_2">"Check for updates"</string>
@@ -249,7 +249,7 @@
     <string name="weather_updating">Updating…</string>
     <string name="weather_attribution">Weather data: Open-Meteo (adapted)</string>
     <string name="weather_accessibility_service_label">Weather and camera button</string>
-    <string name="weather_accessibility_service_description">Updates BYD Weather and handles the assigned reverse-camera widget button.</string>
+    <string name="weather_accessibility_service_description">Refreshes BYD Weather and performs actions assigned to steering wheel buttons.</string>
     <string name="weather_current_location">Current location</string>
     <string name="service_active">BYD Extend service active</string>
     <string name="ui_frame">Frame</string>

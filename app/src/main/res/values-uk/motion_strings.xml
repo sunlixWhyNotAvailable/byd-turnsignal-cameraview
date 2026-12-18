@@ -141,7 +141,7 @@
     <string name="motion_mono">"Cousine"</string>
     <string name="motion_carlito">"Carlito"</string>
     <string name="motion_size">"Розмір"</string>
-    <string name="motion_width">"Ширина поля (%%)"</string>
+    <string name="motion_width" formatted="false">"Ширина поля (%)"</string>
     <string name="motion_color">"Колір"</string>
     <string name="motion_white">"Білий"</string>
     <string name="motion_black">"Чорний"</string>
@@ -176,7 +176,7 @@
     <string name="motion_video_enable">"Зберігати відео при виявленні руху"</string>
     <string name="cameras_error_name">"Некоректна назва підключення. Використовуйте 1–63 малі латинські літери, цифри або дефіси; без дефіса на початку й у кінці."</string>
     <string name="cameras_error_provider_start">"Сервіс не завершив запуск. Повторіть без відкликання доступу; подробиці — у діагностичних логах."</string>
-    <string name="cameras_error_identity">"Не вдалося завантажити збережену identity Zrok або відкрити її слухач. Подробиці — у діагностичних логах."</string>
+    <string name="cameras_error_identity">"Не вдалося завантажити збережені дані доступу zrok або почати приймати підключення. Подробиці — у діагностичних журналах."</string>
     <string name="cameras_error_environment">"Середовища Zrok більше немає в обліковому записі. Відкличте цей збережений доступ і авторизуйтеся знову."</string>
     <string name="cameras_error_endpoint">"Zrok не повернув придатної HTTPS-адреси перегляду. Подробиці — у діагностичних логах."</string>
     <string name="cameras_error_listener">"Слухач перегляду несподівано зупинився. Підключіться повторно; подробиці — у діагностичних логах."</string>

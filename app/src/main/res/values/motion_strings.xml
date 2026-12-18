@@ -141,7 +141,7 @@
     <string name="motion_mono">"Cousine"</string>
     <string name="motion_carlito">"Carlito"</string>
     <string name="motion_size">"Size"</string>
-    <string name="motion_width">"Field width (%%)"</string>
+    <string name="motion_width" formatted="false">"Field width (%)"</string>
     <string name="motion_color">"Color"</string>
     <string name="motion_white">"White"</string>
     <string name="motion_black">"Black"</string>
@@ -176,7 +176,7 @@
     <string name="motion_video_enable">"Save video when motion is detected"</string>
     <string name="cameras_error_name">"Invalid connection name. Use 1–63 lowercase Latin letters, digits or hyphens; no hyphen at either end."</string>
     <string name="cameras_error_provider_start">"The provider could not complete startup. Retry without revoking access; details are in diagnostic logs."</string>
-    <string name="cameras_error_identity">"Could not load the saved Zrok identity or open its listener. Details are in diagnostic logs."</string>
+    <string name="cameras_error_identity">"Could not load the saved zrok credentials or start accepting connections. See the diagnostic logs for details."</string>
     <string name="cameras_error_environment">"The Zrok environment no longer exists in the account. Revoke this saved access and authorize again."</string>
     <string name="cameras_error_endpoint">"Zrok returned no usable HTTPS viewing address. Details are in diagnostic logs."</string>
     <string name="cameras_error_listener">"The viewing listener stopped unexpectedly. Reconnect; details are in diagnostic logs."</string>

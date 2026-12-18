@@ -141,7 +141,7 @@
     <string name="motion_mono">"Cousine"</string>
     <string name="motion_carlito">"Carlito"</string>
     <string name="motion_size">"大小"</string>
-    <string name="motion_width">"文本框宽度（%%）"</string>
+    <string name="motion_width" formatted="false">"文本框宽度（%）"</string>
     <string name="motion_color">"颜色"</string>
     <string name="motion_white">"白色"</string>
     <string name="motion_black">"黑色"</string>
@@ -176,7 +176,7 @@
     <string name="motion_video_enable">"检测到移动时保存视频"</string>
     <string name="cameras_error_name">"连接名称无效。请使用 1–63 个小写英文字母、数字或连字符，开头和结尾不能是连字符。"</string>
     <string name="cameras_error_provider_start">"服务未能完成启动。无需撤销访问即可重试；详情见诊断日志。"</string>
-    <string name="cameras_error_identity">"无法加载保存的 Zrok 身份或打开其监听器。详情见诊断日志。"</string>
+    <string name="cameras_error_identity">"无法加载已保存的 zrok 凭据或开始接收连接。详情请查看诊断日志。"</string>
     <string name="cameras_error_environment">"账户中已不存在此 Zrok 环境。请撤销此保存的访问并重新授权。"</string>
     <string name="cameras_error_endpoint">"Zrok 未返回可用的 HTTPS 查看地址。详情见诊断日志。"</string>
     <string name="cameras_error_listener">"查看监听器意外停止。请重新连接；详情见诊断日志。"</string>

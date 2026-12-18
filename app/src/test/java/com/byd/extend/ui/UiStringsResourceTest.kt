@@ -1,6 +1,7 @@
 package com.byd.extend.ui
 
 import androidx.compose.ui.text.LinkAnnotation
+import com.byd.extend.AppLanguage
 import com.byd.extend.R
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -39,11 +40,24 @@ class UiStringsResourceTest {
         assertEquals(listOf(apk, "Завантажити APK"), links.map { notes.text.substring(it.start, it.end) })
     }
 
+    @Test fun contactCountsUseTheActualNumberAcrossPluralForms() {
+        val context = RuntimeEnvironment.getApplication()
+        val locales = listOf(AppLanguage.UKRAINIAN, AppLanguage.RUSSIAN, AppLanguage.ENGLISH, AppLanguage.CHINESE)
+        for (locale in locales) {
+            val resources = AppLanguage.localizedContext(context, locale).resources
+            for (count in listOf(2, 11, 21, 31)) {
+                val summary = resources.getQuantityString(R.plurals.calls_picker_number_count, count, count)
+                assertEquals(count.toString(), summary.filter(Char::isDigit))
+            }
+        }
+    }
+
     @Test fun recordingQualityAndArchiveCountsSupportDeferredAndDirectFormatting() {
         val context = RuntimeEnvironment.getApplication()
         val archiveLabels = mutableSetOf<String>()
         for (language in UiLanguage.entries) {
             val strings = UiStrings(language, context)
+            assertEquals(1, strings.resource(R.string.motion_width).count { it == '%' })
             val quality = strings.resource(R.string.motion_quality_hint).format(1920, 4)
             assertTrue(quality.contains("1920"))
             assertEquals(quality, strings.resource(R.string.motion_quality_hint, 1920, 4))

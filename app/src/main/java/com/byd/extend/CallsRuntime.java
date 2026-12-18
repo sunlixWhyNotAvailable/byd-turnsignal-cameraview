@@ -518,7 +518,7 @@ public final class CallsRuntime {
         } else {
             numberSummary = confirmationSelection.getContext().getResources().getQuantityString(
                     R.plurals.calls_picker_number_count, currentCard.numbers.size(),
-                    currentCard.numbers.size(), currentCard.name);
+                    currentCard.numbers.size());
         }
         confirmationSelection.setText(confirmationSelection.getContext().getString(
                 R.string.calls_picker_selection, currentCard.name, numberSummary));

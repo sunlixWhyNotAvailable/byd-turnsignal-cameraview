@@ -135,9 +135,8 @@ internal fun SettingsScreen(
 private fun FormScope.PermissionsSettings(state: SettingsUiState, strings: UiStrings, colors: UiPalette,
     onAction: (BydExtendUiAction) -> Unit, onEditUpdateHint: () -> Unit): FormScope {
     FormSection(strings.settingsCategories[0], colors, bodyPadding = 0.dp, key = "permissions") {
-        row("adb") { SettingsActionRow(strings.text("Дозволи ADB", "ADB permissions"),
-            strings.text("Самоперевірка автоматично видає потрібні дозволи, коли ADB авторизований",
-                "Self-check grants required nav capture permissions automatically when ADB is authorized"),
+        row("adb") { SettingsActionRow(strings.resource(R.string.adb_permissions),
+            strings.resource(R.string.adb_permissions_hint),
             colors, verticalPadding = 14.dp) {
             ActionButton(strings.text("Видати ADB", "Grant ADB"), colors, Modifier.width(190.dp), primary = true,
                 enabled = state.adbOperation.enabled) {
@@ -155,9 +154,8 @@ private fun FormScope.PermissionsSettings(state: SettingsUiState, strings: UiStr
         } }
         row("divider-2") { Divider(colors) }
         row("autostart") { Box(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-            SwitchLine(strings.text("Авто-запуск", "Boot runtime service"),
-                strings.text("Запускати фонову службу BYD Extend після завантаження системи, розблокування, оновлення пакета та перевірки стану",
-                    "Start the BYD Extend foreground service after boot and watchdog events"), state.automaticStart,
+            SwitchLine(strings.resource(R.string.boot_runtime_service),
+                strings.resource(R.string.auto_start_hint), state.automaticStart,
                 { onAction(BydExtendUiAction.Toggle(ToggleTarget.Simple(ToggleId.AutoStart), it)) }, colors,
                 pending = state.automaticStartOperation.pending, enabled = state.automaticStartOperation.enabled,
                 compactSwitch = false)

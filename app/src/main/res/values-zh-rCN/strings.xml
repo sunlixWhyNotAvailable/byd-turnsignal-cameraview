@@ -29,7 +29,7 @@
     <string name="placement_value">"位置 • %1$s"</string>
     <string name="calibration_value">"校准 • %1$s"</string>
     <string name="preview_value">"预览 • %1$s"</string>
-    <string name="auto_start_hint">"在系统启动、解锁、应用更新及状态检查后启动 BYD Extend 前台服务"</string>
+    <string name="auto_start_hint">"系统启动、屏幕解锁、应用更新或状态检查后，启动 BYD Extend 服务。"</string>
     <string name="background_hint">"每次安装或更新后都需要检查此设置，否则 DiLink 可能会停止后台运行的 BYD Extend。"</string>
     <string name="location_ok">"定位：正常"</string>
     <string name="location_error">"定位：错误"</string>
@@ -174,12 +174,12 @@
     <string name="permissions_camera_output_settings_and_logs">"权限、摄像头输出、日志和方向盘按键"</string>
     <string name="categories">"类别"</string>
     <string name="adb_permissions">"ADB 权限"</string>
-    <string name="adb_permissions_hint">"ADB 授权后，自检会自动授予所需权限"</string>
+    <string name="adb_permissions_hint">"ADB 授权后，应用会自动检查服务所需的权限，并授予尚未获得的权限。"</string>
     <string name="grant_adb">"授予 ADB 权限"</string>
     <string name="background_apps">"后台运行"</string>
     <string name="open_background_management_screen">"打开后台运行管理页面"</string>
     <string name="disable_bg_apps">"后台运行"</string>
-    <string name="boot_runtime_service">"开机启动"</string>
+    <string name="boot_runtime_service">"自动启动"</string>
     <string name="check_for_updates">"检查更新"</string>
     <string name="check_for_new_version_and_offer_updating">"检查新版本并提示更新"</string>
     <string name="check_for_updates_2">"检查更新"</string>
@@ -251,7 +251,7 @@
     <string name="weather_updating">"正在更新…"</string>
     <string name="weather_attribution">"天气数据：Open-Meteo（经适配）"</string>
     <string name="weather_accessibility_service_label">"天气和摄像头按键"</string>
-    <string name="weather_accessibility_service_description">"更新 BYD Weather，并处理已分配的倒车摄像头小组件按键。"</string>
+    <string name="weather_accessibility_service_description">"刷新比亚迪天气，并执行分配给方向盘按键的操作。"</string>
     <string name="ui_frame">"画面"</string>
     <string name="mirror_independent_widget">"独立后置摄像头小组件"</string>
     <string name="mirror_preview_title">"预览 • 后视镜"</string>
