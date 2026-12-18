@@ -41,9 +41,7 @@ final class TpmsTelemetry {
         }
     }
 
-    private static String readConditions() throws Exception { return readConditions(false); }
-
-    static String readConditions(boolean requireOn) throws Exception {
+    private static String readConditions() throws Exception {
         long started = SystemClock.elapsedRealtime();
         IBinder service = (IBinder) Class.forName("android.os.ServiceManager")
                 .getMethod("getService", String.class).invoke(null, "autoservice");
@@ -51,8 +49,6 @@ final class TpmsTelemetry {
         // Short-circuit a known violation, even if a subsequent read would fail.
         int power = readInt(service, 1001, 315621418, 5);
         if (!powered(power)) return "power=" + power;
-        if (requireOn && power != AvasEngineSessionPolicy.POWER_ON && power != AvasEngineSessionPolicy.POWER_OK)
-            return "power=" + power;
         int gear = readInt(service, 1011, 555745336, 5);
         if (!parked(gear)) return "gear=" + gear;
         float speed = Float.intBitsToFloat(readInt(service, 1013, -1807745016, 7));

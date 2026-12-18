@@ -56,7 +56,9 @@
     <string name="adas_unsupported">"需要 Android 12L 或更新版本和 ARM64。"</string>
     <string name="adas_no_backup">"没有原始安装包备份，无法恢复。"</string>
     <string name="adas_clean">"未找到原始安装包。没有备份将无法恢复原始版本。"</string>
-    <string name="adas_park">"请启动车辆，停稳后挂入 P 挡。"</string>
+    <string name="adas_cancel_download">取消下载</string>
+    <string name="adas_cancelled">已取消下载。</string>
+    <string name="adas_cached">ADAS 安装包已保存，重试时无需再次下载。</string>
     <string name="adas_adb">"请检查 ADB 连接和 Extend 服务。"</string>
     <string name="adas_space">"没有足够的空间存放安装包和备份。"</string>
     <string name="adas_download_error">"无法下载 ADAS 软件包。"</string>

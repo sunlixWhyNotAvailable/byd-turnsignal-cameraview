@@ -40,6 +40,7 @@ private fun AdasUi.message(): Int = when (step) {
     AdasStep.Idle -> 0
     AdasStep.Preflight -> R.string.adas_preflight
     AdasStep.Download -> R.string.adas_download
+    AdasStep.Cancelled -> R.string.adas_cancelled
     AdasStep.Verify -> R.string.adas_verify
     AdasStep.Backup -> R.string.adas_backup
     AdasStep.Snapshot -> R.string.adas_snapshot
@@ -61,7 +62,6 @@ private fun AdasUi.message(): Int = when (step) {
         AdasProblem.Protected -> R.string.adas_protected
         AdasProblem.Unknown -> R.string.adas_unknown
         AdasProblem.Adb -> R.string.adas_adb
-        AdasProblem.Park -> R.string.adas_park
         AdasProblem.Space -> R.string.adas_space
         AdasProblem.Verification -> R.string.adas_invalid
         AdasProblem.Download -> R.string.adas_download_error
@@ -90,7 +90,7 @@ internal fun AdasInstallDialog(
         AdasKind.Original -> strings.distanceText(R.string.adas_original) + " · " + installed.version
         else -> "BYD Extend · " + installed.version + if (installed.revision > 0) " r" + installed.revision else ""
     }
-    Dialog(onDismissRequest = { if (!busy) onDismiss() },
+    Dialog(onDismissRequest = { if (!busy || state.step == AdasStep.Download) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
         Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().clip(shape).background(palette.surface)
             .border(1.dp, palette.borderStrong, shape).padding(20.dp),
@@ -113,6 +113,8 @@ internal fun AdasInstallDialog(
                     AdasStep.Error -> palette.red
                     else -> palette.text
                 }, fontWeight = FontWeight.SemiBold)
+                if (state.cached && !busy && installed?.compatible != true && !confirm)
+                    Text(strings.distanceText(R.string.adas_cached), color = palette.muted, fontSize = 14.sp)
                 when {
                     state.step == AdasStep.Download -> {
                         LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth(),
@@ -126,7 +128,7 @@ internal fun AdasInstallDialog(
                     installed.protected -> Text(strings.distanceText(R.string.adas_protected), color = palette.yellow)
                     confirm && restore -> Text(strings.distanceText(R.string.adas_restore_warning), color = palette.text)
                     installed.kind == AdasKind.Original -> {
-                        Text(strings.distanceText(R.string.adas_install_info), color = palette.text)
+                        if (!state.cached) Text(strings.distanceText(R.string.adas_install_info), color = palette.text)
                         Text(strings.distanceText(R.string.adas_replace_warning), fontSize = 14.sp, color = palette.yellow)
                     }
                     installed.kind != AdasKind.Unknown -> {
@@ -155,12 +157,18 @@ internal fun AdasInstallDialog(
                 } else {
                     DistanceActionButton(strings.distanceText(R.string.update_dialog_close), palette = palette,
                         modifier = Modifier.weight(1f), enabled = !busy || state.step == AdasStep.Download, onClick = onDismiss)
+                    if (state.step == AdasStep.Download) {
+                        DistanceActionButton(strings.distanceText(R.string.adas_cancel_download), palette = palette,
+                            modifier = Modifier.weight(1.8f), destructive = true, maxLines = 2, enabled = !state.cancelling) {
+                            AdasInstaller.cancelDownload(context)
+                        }
+                    }
                     if (!busy && installed != null && state.problem != AdasProblem.Unsupported) {
                         if (state.pending || state.problem == AdasProblem.Adb || state.problem == AdasProblem.Changed) {
                             DistanceActionButton(strings.distanceText(R.string.distance_sr_retry), palette = palette,
                                 modifier = Modifier.weight(1f), primary = true) {
                                 if (state.pending) AdasInstaller.start(context, AdasAction.Recover)
-                                else AdasInstaller.refresh(context)
+                                else AdasInstaller.refresh(context, retry = true)
                             }
                         } else if (!installed.protected && installed.kind != AdasKind.Unknown) {
                             if (restore || installed.compatible || installed.kind == AdasKind.Legacy)

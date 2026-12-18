@@ -4,7 +4,7 @@ import java.io.File
 import java.io.IOException
 
 internal enum class AdasStep {
-    Idle, Preflight, Download, Verify, Backup, Snapshot, VerifyBackup, Remove, Install, Restore, Check, Rollback, Done, Error
+    Idle, Preflight, Download, Verify, Backup, Snapshot, VerifyBackup, Remove, Install, Restore, Check, Rollback, Done, Error, Cancelled
 }
 
 /** All mutating calls are scoped to com.byd.sr. Only the authenticated helper implements this port. */

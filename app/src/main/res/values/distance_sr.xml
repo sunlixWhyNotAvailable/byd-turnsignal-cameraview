@@ -56,7 +56,9 @@
     <string name="adas_unsupported">"Requires Android 12L or newer and ARM64."</string>
     <string name="adas_no_backup">"No original backup is available for restoration."</string>
     <string name="adas_clean">"No original package was found. Restoring the original requires a backup."</string>
-    <string name="adas_park">"Switch on the vehicle, come to a stop and select P."</string>
+    <string name="adas_cancel_download">Cancel download</string>
+    <string name="adas_cancelled">Download cancelled.</string>
+    <string name="adas_cached">The ADAS package is saved. You can retry without downloading it again.</string>
     <string name="adas_adb">"Check the ADB connection and the Extend service."</string>
     <string name="adas_space">"Not enough space for the package and backup."</string>
     <string name="adas_download_error">"Could not download the ADAS package."</string>

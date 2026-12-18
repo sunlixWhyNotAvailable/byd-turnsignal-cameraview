@@ -1,16 +1,12 @@
 package com.byd.extend
 
-import android.app.DownloadManager
 import android.content.Context
-import android.net.Uri
-import android.os.Environment
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
-import java.io.File
 import java.io.IOException
 import java.util.UUID
 
@@ -20,9 +16,9 @@ internal data class AdasUi(
     val step: AdasStep = AdasStep.Idle,
     val problem: AdasProblem = AdasProblem.None,
     val backup: Boolean = false, val pending: Boolean = false, val progress: Float = 0f,
-    val checking: Boolean = false
+    val checking: Boolean = false, val cached: Boolean = false, val cancelling: Boolean = false
 ) {
-    val busy get() = step !in listOf(AdasStep.Idle, AdasStep.Done, AdasStep.Error)
+    val busy get() = step !in listOf(AdasStep.Idle, AdasStep.Done, AdasStep.Error, AdasStep.Cancelled)
     val ready get() = installed?.compatible == true && !busy && !pending
 }
 
@@ -32,24 +28,29 @@ internal object AdasInstaller {
     private val lock = Mutex()
     private val ui = MutableStateFlow(AdasUi())
     val state = ui.asStateFlow()
-    private const val PREFS = "adas_package"
 
-    fun refresh(context: Context) = submit(context, null)
+    fun refresh(context: Context, retry: Boolean = false) = submit(context, null, retry)
+    fun cancelDownload(context: Context) = AdasDownload(context.applicationContext, ui).cancel()
+
+    @JvmStatic fun downloadCompleted(context: Context, id: Long) {
+        if (AdasDownload(context, ui).ownsCompletion(id) && !GuardRecovery.isUserShutdownActive(context))
+            refresh(context)
+    }
     @JvmStatic fun attached(context: Context) {
-        if (context.getSharedPreferences(PREFS, 0).contains("action") || state.value.installed != null)
+        if (context.getSharedPreferences(AdasDownload.PREFS, 0).contains("action") || state.value.installed != null)
             refresh(context)
     }
 
     fun start(context: Context, action: AdasAction) = submit(context, action)
 
-    private fun submit(context: Context, requested: AdasAction?) {
+    private fun submit(context: Context, requested: AdasAction?, retry: Boolean = false) {
         if (!lock.tryLock()) return
         val app = context.applicationContext
         val expected = state.value.installed
         ui.value = state.value.copy(checking = true)
         scope.launch {
             try {
-                run(app, requested, expected)
+                run(app, requested, expected, retry)
             } catch (error: Exception) {
                 val old = state.value
                 val problem = when {
@@ -62,7 +63,7 @@ internal object AdasInstaller {
                     else AdasIdentity(AdasKind.Unknown) }
                     catch (secondary: Exception) { error.addSuppressed(secondary); AdasIdentity(AdasKind.Unknown) }
                 CameraHelperService.logAdas(app, "error_${old.step}_$problem", error.stackTraceToString())
-                ui.value = old.copy(installed = actual, step = AdasStep.Error, problem = problem)
+                ui.value = old.copy(installed = actual, step = AdasStep.Error, problem = problem, cancelling = false)
             } finally {
                 ui.value = state.value.copy(checking = false)
                 lock.unlock()
@@ -70,8 +71,9 @@ internal object AdasInstaller {
         }
     }
 
-    private suspend fun run(context: Context, requested: AdasAction?, expected: AdasIdentity?) {
-        val prefs = context.getSharedPreferences(PREFS, 0)
+    private suspend fun run(context: Context, requested: AdasAction?, expected: AdasIdentity?, retry: Boolean) {
+        val prefs = context.getSharedPreferences(AdasDownload.PREFS, 0)
+        val transfer = AdasDownload(context, ui)
         val pm = context.packageManager
         if (!AdasPackage.supported()) throw AdasFailure(AdasProblem.Unsupported, "ADAS requires SDK 32+ ARM64")
         val actual = AdasPackage.installed(pm)
@@ -80,26 +82,33 @@ internal object AdasInstaller {
         if (requested != null && actual != expected)
             throw AdasFailure(AdasProblem.Changed, "ADAS target changed since confirmation")
         if (actual != previous.installed) ui.value = AdasUi(actual, checking = true)
+        if (transfer.consumeCancellation()) return
         val prior = transact(AdasRequest.Status)
         val active = if (prior.busy) waitFor(prior) else prior
         val result = call(AdasRequest.Inspect)
-        ui.value = state.value.copy(backup = result.backup, pending = result.pending,
-            installed = AdasPackage.installed(pm))
+        val inspected = AdasPackage.installed(pm)
+        ui.value = state.value.copy(backup = result.backup, pending = result.pending, cached = transfer.cached,
+            installed = inspected)
         if (result.pending && requested != AdasAction.Recover && saved == null) {
             throw AdasFailure(AdasProblem.Interrupted, "Pending ADAS transaction requires recovery")
         }
         val handedOff = prefs.getString("apply", null)
         if (handedOff != null && !result.pending) {
             // The guard may have completed while the app was gone. Never send Apply twice.
-            clear(context)
-            if (active.id == handedOff && active.problem != AdasProblem.None) failed(active)
-            if (active.id != handedOff) throw AdasFailure(AdasProblem.Interrupted, "Guard lost ADAS receipt $handedOff")
-            ui.value = state.value.copy(step = AdasStep.Done, action = saved, problem = AdasProblem.None)
+            if (active.id != handedOff || active.problem != AdasProblem.None) {
+                transfer.forgetAction()
+                if (active.id == handedOff) failed(active)
+                throw AdasFailure(AdasProblem.Interrupted, "Guard lost ADAS receipt $handedOff")
+            }
+            transfer.finish(saved, inspected)
+            ui.value = state.value.copy(step = AdasStep.Done, action = saved, problem = AdasProblem.None, cached = transfer.cached)
             return
         }
         val action = if (result.pending) AdasAction.Recover else saved ?: requested
         if (action == null || action == AdasAction.Recover && !result.pending) {
-            ui.value = state.value.copy(step = AdasStep.Idle, problem = AdasProblem.None, action = null)
+            // Reopening the screen must not erase a result delivered in the background.
+            if (retry || state.value.busy)
+                ui.value = state.value.copy(step = AdasStep.Idle, problem = AdasProblem.None, action = null)
             return
         }
         ui.value = state.value.copy(action = action, step = AdasStep.Preflight, problem = AdasProblem.None,
@@ -111,12 +120,11 @@ internal object AdasInstaller {
                 (prefs.getString("token", null) != token || prefs.getString("catalogue", null) != AdasPackage.HASH))
                 throw AdasFailure(AdasProblem.Changed, "Interrupted download has a different target or catalogue")
             authorize(context)
-            if (action != AdasAction.Recover && saved == null) call(AdasRequest.Prepare, action, token)
+            // Apply performs the same package/space checks without reserving another download.
+            if (action == AdasAction.Restore || (action != AdasAction.Recover && !transfer.active))
+                call(AdasRequest.Prepare, action, token)
             val file = if (action == AdasAction.Install || action == AdasAction.Update) {
-                ui.value = state.value.copy(step = AdasStep.Download)
-                val apk = download(context, action, token)
-                ui.value = state.value.copy(step = AdasStep.Verify)
-                AdasPackage.verify(apk)
+                val apk = transfer.acquire(action, token) ?: return
                 if (AdasPackage.archive(pm, apk).kind != AdasKind.Current)
                     throw AdasFailure(AdasProblem.Verification, "Unexpected ADAS archive identity")
                 authorize(context)
@@ -128,11 +136,15 @@ internal object AdasInstaller {
                 check(prefs.edit().putString("action", action.name).putString("apply", id).commit())
                 sent = true
                 val outcome = call(request, action, token, fd, id)
-                ui.value = AdasUi(AdasPackage.installed(pm), action, AdasStep.Done, backup = outcome.backup)
-                sent = false
+                val installed = AdasPackage.installed(pm)
+                transfer.finish(action, installed)
+                ui.value = AdasUi(installed, action, AdasStep.Done, backup = outcome.backup, cached = transfer.cached)
             }
-        } finally {
-            if (!state.value.pending && (!sent || state.value.step == AdasStep.Error)) clear(context)
+        } catch (error: Exception) {
+            // Keep the receipt if Apply may still be running. A known refusal consumes
+            // the request only, never a verified APK or an interrupted replacement.
+            if (!state.value.pending && (!sent || state.value.step == AdasStep.Error)) transfer.forgetAction()
+            throw error
         }
     }
 
@@ -143,53 +155,6 @@ internal object AdasInstaller {
         }
         if (!check.ok || check.output.trim() != "BYD_EXTEND_ADB_CHECK")
             throw AdasFailure(AdasProblem.Adb, "ADAS authorization failed: ${check.exitCode} ${check.error}", check.cause)
-    }
-
-    private fun clear(context: Context) {
-        val prefs = context.getSharedPreferences(PREFS, 0)
-        val job = prefs.getLong("job", -1)
-        try {
-            if (job >= 0) context.getSystemService(DownloadManager::class.java).remove(job)
-        } catch (error: Exception) { CameraHelperService.logAdas(context, "download_cleanup_failed", error.stackTraceToString()) }
-        try {
-            check(prefs.edit().clear().commit()) { "Cannot clear ADAS transfer state" }
-        } catch (error: Exception) { CameraHelperService.logAdas(context, "receipt_cleanup_failed", error.stackTraceToString()) }
-    }
-
-    private suspend fun download(context: Context, action: AdasAction, token: String): File {
-        val prefs = context.getSharedPreferences(PREFS, 0)
-        val downloads = context.getSystemService(DownloadManager::class.java)
-        val directory = checkNotNull(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS))
-        var job = prefs.getLong("job", -1)
-        val name = prefs.getString("file", null) ?: "adas-${UUID.randomUUID()}.apk"
-        require(Regex("adas-[a-f0-9-]{36}\\.apk").matches(name))
-        if (job < 0) {
-            if (directory.usableSpace < AdasPackage.SIZE) throw AdasFailure(AdasProblem.Space, "Insufficient space in $directory")
-            job = downloads.enqueue(DownloadManager.Request(Uri.parse(AdasPackage.URL))
-                .setTitle("BYD Extend — ADAS").setMimeType("application/vnd.android.package-archive")
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
-                .setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, name))
-            if (!prefs.edit().putLong("job", job).putString("file", name).putString("action", action.name)
-                    .putString("token", token).putString("catalogue", AdasPackage.HASH).commit()) {
-                val error = IOException("Cannot persist ADAS download $job")
-                try { downloads.remove(job) } catch (secondary: Exception) { error.addSuppressed(secondary) }
-                throw error
-            }
-        }
-        while (true) {
-            if (GuardRecovery.isUserShutdownActive(context)) throw IOException("ADAS download stopped by shutdown")
-            downloads.query(DownloadManager.Query().setFilterById(job)).use { cursor ->
-                if (cursor == null || !cursor.moveToFirst()) throw IOException("Missing ADAS download $job")
-                val size = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
-                if (size > AdasPackage.SIZE) throw IOException("Oversize ADAS download $job: $size")
-                val status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
-                if (status == DownloadManager.STATUS_FAILED)
-                    throw IOException("ADAS download $job failed: " + cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON)))
-                if (status == DownloadManager.STATUS_SUCCESSFUL) return File(directory, name)
-                ui.value = state.value.copy(progress = (size.toFloat() / AdasPackage.SIZE).coerceIn(0f, 1f))
-            }
-            delay(500)
-        }
     }
 
     private fun failed(result: AdasReport): Nothing =

@@ -19,7 +19,7 @@ class AdasReplacementTest {
     private val incoming by lazy { temp.newFile("verified.apk").apply { writeText(mod.token) } }
     private val store by lazy { AdasStore(temp.newFolder("guard"), incoming.length(), AdasPackage.hash(incoming)) }
     private val events = mutableListOf<String>()
-    private var ready = true
+    private var helperAvailable = true
     private var failures = 0
     private var current = stock
 
@@ -35,7 +35,7 @@ class AdasReplacementTest {
         override fun files() = assets.listFiles()!!.sortedBy { it.name }
         override fun inspect(file: File) = listOf(stock, older, mod).single { it.token == file.readText() }
         override fun preflight(current: AdasIdentity, action: AdasAction) {
-            if (!ready) throw AdasFailure(AdasProblem.Park, "not parked")
+            if (!helperAvailable) throw AdasFailure(AdasProblem.Adb, "helper stopped")
         }
         override fun pause() { events += "pause" }
         override fun resume() { events += "resume" }
@@ -134,8 +134,8 @@ class AdasReplacementTest {
     @Test fun rejectCorruptDownloadsAndChangesBeforeRemoval() {
         setup()
         assertThrows(AdasFailure::class.java) { change(AdasAction.Install) { store.stage("damaged".byteInputStream()) } }
-        assertThrows(AdasFailure::class.java) { change(AdasAction.Install) { stage(); ready = false } }
-        ready = true
+        assertThrows(AdasFailure::class.java) { change(AdasAction.Install) { stage(); helperAvailable = false } }
+        helperAvailable = true
         assertThrows(AdasFailure::class.java) {
             change(AdasAction.Install) { stage(); current = stock.copy(token = "new firmware") }
         }
@@ -184,10 +184,10 @@ class AdasReplacementTest {
         assertEquals("pm failure 1", error.suppressed.single().message)
         assertEquals(absent, current)
         assertTrue(store.interrupted)
-        ready = false
+        helperAvailable = false
         assertThrows(AdasFailure::class.java) { change(AdasAction.Recover) }
         assertTrue(store.interrupted)
-        ready = true
+        helperAvailable = true
         change(AdasAction.Recover)
         assertEquals(stock, current)
         assertFalse(store.interrupted)

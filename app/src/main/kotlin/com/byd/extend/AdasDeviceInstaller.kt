@@ -20,17 +20,6 @@ internal class AdasDeviceInstaller(
         }
     }
 
-    private fun stationary() {
-        try {
-            val reason = TpmsTelemetry.readConditions(true)
-            if (reason != null) throw AdasFailure(AdasProblem.Park, "ADAS preflight blocked: $reason")
-        } catch (error: AdasFailure) {
-            throw error
-        } catch (error: Exception) {
-            throw AdasFailure(AdasProblem.Park, "ADAS stationary check failed", error)
-        }
-    }
-
     override fun preflight(current: AdasIdentity, action: AdasAction) {
         check(!stopping() && Process.myUid() == 2000) { "ADAS requires a running shell helper" }
         if (!AdasPackage.supported()) throw AdasFailure(AdasProblem.Unsupported, "ADAS requires SDK 32+ and arm64-v8a")
@@ -46,7 +35,6 @@ internal class AdasDeviceInstaller(
                 (id != 0 || current.kind == AdasKind.Missing))
                 throw AdasFailure(AdasProblem.Protected, "ADAS registered outside active owner: user=$id")
         }
-        stationary()
     }
 
     fun checkSpace(current: AdasIdentity, action: AdasAction, backup: Long, beforeDownload: Boolean) {
@@ -64,7 +52,6 @@ internal class AdasDeviceInstaller(
     override fun remove(expected: AdasIdentity) {
         check(!stopping() && current() == expected && !expected.protected && expected.kind !in
             setOf(AdasKind.Missing, AdasKind.Unknown)) { "ADAS removal target changed" }
-        stationary()
         success("uninstall", "--versionCode", expected.version.toString(), SrWire.SR)
     }
 

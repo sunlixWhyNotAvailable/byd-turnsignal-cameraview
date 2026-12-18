@@ -56,7 +56,9 @@
     <string name="adas_unsupported">"Потрібні Android 12L або новіша версія та ARM64."</string>
     <string name="adas_no_backup">"Немає резервної копії оригіналу. Відновлення недоступне."</string>
     <string name="adas_clean">"Оригінального пакета немає. Після встановлення ADAS повернути оригінал без резервної копії буде неможливо."</string>
-    <string name="adas_park">"Увімкніть авто, зупиніться й увімкніть режим P."</string>
+    <string name="adas_cancel_download">Скасувати завантаження</string>
+    <string name="adas_cancelled">Завантаження скасовано.</string>
+    <string name="adas_cached">Пакет ADAS збережено. Повторне завантаження не потрібне.</string>
     <string name="adas_adb">"Перевірте підключення ADB та роботу служби Extend."</string>
     <string name="adas_space">"Недостатньо місця для пакета та резервної копії."</string>
     <string name="adas_download_error">"Не вдалося завантажити пакет ADAS."</string>
