@@ -71,4 +71,10 @@
     <string name="adas_recovered">"软件包恢复检查已完成。"</string>
     <string name="adas_snapshot">正在保存当前软件包以便回滚…</string>
     <string name="adas_original">原始版本</string>
+    <string name="adas_install_option">Android 无法识别 ADAS 安装命令中的参数。需要修复 BYD Extend 安装程序。</string>
+    <string name="adas_install_conflict">更新包与已安装的 ADAS 软件包不兼容，Android 已拒绝更新。</string>
+    <string name="adas_install_downgrade">设备已安装更高版本的 ADAS，Android 不允许降级。</string>
+    <string name="adas_install_restricted">由于当前用户受到限制，Android 已阻止安装 ADAS。</string>
+    <string name="adas_install_invalid">Android 无法读取 ADAS 软件包，或检测到软件包无效。</string>
+    <string name="adas_install_incompatible">此 ADAS 软件包与车机硬件或 Android 版本不兼容。</string>
 </resources>

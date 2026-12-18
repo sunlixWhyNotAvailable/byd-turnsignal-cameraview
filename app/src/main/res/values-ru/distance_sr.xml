@@ -71,4 +71,10 @@
     <string name="adas_recovered">"Проверка и восстановление завершены."</string>
     <string name="adas_snapshot">Сохраняем текущий пакет для отката…</string>
     <string name="adas_original">Оригинал</string>
+    <string name="adas_install_option">Android не распознал параметр команды установки ADAS. Требуется исправление установщика BYD Extend.</string>
+    <string name="adas_install_conflict">Android отклонил обновление из-за несовместимости с уже установленным пакетом ADAS.</string>
+    <string name="adas_install_downgrade">На устройстве уже установлена более новая версия ADAS. Android не разрешил перейти на старую.</string>
+    <string name="adas_install_restricted">Android запретил установку ADAS из-за ограничений для текущего пользователя.</string>
+    <string name="adas_install_invalid">Android не смог прочитать пакет ADAS или признал его недействительным.</string>
+    <string name="adas_install_incompatible">Этот пакет ADAS несовместим с оборудованием планшета или версией Android.</string>
 </resources>

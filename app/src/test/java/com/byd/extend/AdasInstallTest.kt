@@ -1,0 +1,57 @@
+package com.byd.extend
+
+import android.os.Parcel
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
+import java.io.File
+import java.lang.reflect.InvocationTargetException
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [32])
+class AdasInstallTest {
+    @Test fun android12LParsesSingleApkForUpdateAndRestore() {
+        // Exercise Android's actual option parser, stopping before it creates an install session.
+        val app = RuntimeEnvironment.getApplication()
+        val type = Class.forName("com.android.server.pm.PackageManagerShellCommand")
+        val parser = type.declaredConstructors.single().apply { isAccessible = true }.newInstance(null, app, null)
+        val init = type.methods.single { it.name == "init" && it.parameterCount == 6 }
+        val parse = type.getDeclaredMethod("makeInstallParams").apply { isAccessible = true }
+        fun params(args: Array<String>): Any {
+            init.invoke(parser, null, null, null, null, args, 1)
+            return parse.invoke(parser)
+        }
+        val base = File(app.applicationInfo.sourceDir)
+        assertTrue(base.isFile && base.length() > 0)
+        val snapshot = AdasStore.Snapshot(AdasStore.INCOMING, listOf(base))
+        for (replace in listOf(true, false)) {
+            val result = params(snapshot.installArgs(replace))
+            val session = ReflectionHelpers.getField<Any>(result, "sessionParams")
+            assertEquals(base.length(), ReflectionHelpers.getField<Long>(session, "sizeBytes"))
+            assertEquals(0, ReflectionHelpers.getField<Int>(result, "userId"))
+            assertNull(type.getMethod("peekNextArg").invoke(parser))
+        }
+
+        // Reproduce the rejected legacy command and carry its real exception through the reply.
+        val failure = assertThrows(InvocationTargetException::class.java) {
+            params(snapshot.installArgs(true) + "-")
+        }
+        val problem = adasInstallProblem(failure.targetException.stackTraceToString())
+        assertEquals(AdasProblem.InstallOption, problem)
+        for (reason in listOf(problem, AdasProblem.Install)) {
+            val report = AdasReport(step = AdasStep.Error, problem = reason, backup = true)
+            val reply = Parcel.obtain()
+            try {
+                report.send(reply)
+                reply.setDataPosition(0)
+                assertEquals(report, AdasReport.read(reply))
+            } finally {
+                reply.recycle()
+            }
+        }
+    }
+}

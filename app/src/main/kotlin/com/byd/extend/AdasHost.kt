@@ -26,9 +26,27 @@ internal data class AdasReport(
         reply.writeNoException()
         reply.writeString(id)
         reply.writeString(step.name)
-        reply.writeString(problem.name)
+        // Keep the original five fields readable by clients without install details.
+        reply.writeString(if (problem.installDetail) AdasProblem.Install.name else problem.name)
         reply.writeInt(if (backup) 1 else 0)
         reply.writeInt(if (pending) 1 else 0)
+        if (problem.installDetail) reply.writeString(problem.name)
+    }
+
+    companion object {
+        fun read(reply: Parcel): AdasReport {
+            reply.readException()
+            val id = requireNotNull(reply.readString())
+            val step = AdasStep.valueOf(requireNotNull(reply.readString()))
+            val problem = AdasProblem.valueOf(requireNotNull(reply.readString()))
+            val backup = reply.readInt() != 0
+            val pending = reply.readInt() != 0
+            val detail = if (problem == AdasProblem.Install && reply.dataAvail() > 0) {
+                val name = reply.readString()
+                AdasProblem.entries.firstOrNull { it.installDetail && it.name == name }
+            } else null
+            return AdasReport(id, step, detail ?: problem, backup, pending)
+        }
     }
 }
 
@@ -67,12 +85,15 @@ class AdasHost {
                 val start = SystemClock.elapsedRealtime()
                 var store: AdasStore? = null
                 var failure: Throwable? = null
+                var primaryStep = AdasStep.Preflight
                 fun log(message: String, error: Throwable? = null) {
                     event.accept("adas_package", arrayOf("ref", id, "action", action.name, "request", request.name,
                         "stage", message, "elapsed_ms", SystemClock.elapsedRealtime() - start,
                         "stack", error?.stackTraceToString().orEmpty()))
                 }
                 fun stage(value: AdasStep) {
+                    // Recovery during Apply must not relabel the exception that triggered it.
+                    if (value != AdasStep.Rollback || request == AdasRequest.Recover) primaryStep = value
                     report = report.copy(step = value)
                     log(value.name)
                 }
@@ -121,7 +142,10 @@ class AdasHost {
                     }
                 } catch (e: Throwable) {
                     failure = e
-                    log("failed_${report.step}", e)
+                    log("failed_$primaryStep", e)
+                    if (request == AdasRequest.Apply && report.step == AdasStep.Rollback) {
+                        log(if (store?.interrupted == false) "rollback_verified" else "rollback_pending")
+                    }
                 } finally {
                     val disk = store
                     if (disk != null) try { disk.cleanup() }
@@ -129,8 +153,8 @@ class AdasHost {
                     val problem = when {
                         failure == null -> AdasProblem.None
                         failure is AdasFailure -> failure.problem
-                        report.step in listOf(AdasStep.Backup, AdasStep.Snapshot, AdasStep.VerifyBackup) -> AdasProblem.Backup
-                        report.step == AdasStep.Verify -> AdasProblem.Verification
+                        primaryStep in listOf(AdasStep.Backup, AdasStep.Snapshot, AdasStep.VerifyBackup) -> AdasProblem.Backup
+                        primaryStep == AdasStep.Verify -> AdasProblem.Verification
                         else -> AdasProblem.Install
                     }
                     if (request != AdasRequest.Inspect) log("finished_$problem")

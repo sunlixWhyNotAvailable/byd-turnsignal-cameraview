@@ -62,7 +62,8 @@ internal object AdasInstaller {
                 val actual = try { if (AdasPackage.supported()) AdasPackage.installed(app.packageManager)
                     else AdasIdentity(AdasKind.Unknown) }
                     catch (secondary: Exception) { error.addSuppressed(secondary); AdasIdentity(AdasKind.Unknown) }
-                CameraHelperService.logAdas(app, "error_${old.step}_$problem", error.stackTraceToString())
+                val stage = if (old.step == AdasStep.Error) "error_$problem" else "error_${old.step}_$problem"
+                CameraHelperService.logAdas(app, stage, error.stackTraceToString())
                 ui.value = old.copy(installed = actual, step = AdasStep.Error, problem = problem, cancelling = false)
             } finally {
                 ui.value = state.value.copy(checking = false)
@@ -199,9 +200,7 @@ internal object AdasInstaller {
             }
             if (!guard.binder.transact(TurnSignalShellProtocol.TX_ADAS_PACKAGE, data, reply, 0))
                 throw IOException("ADAS transaction rejected")
-            reply.readException()
-            return AdasReport(requireNotNull(reply.readString()), AdasStep.valueOf(requireNotNull(reply.readString())),
-                AdasProblem.valueOf(requireNotNull(reply.readString())), reply.readInt() != 0, reply.readInt() != 0)
+            return AdasReport.read(reply)
         } catch (error: Exception) { throw AdasFailure(AdasProblem.Adb, "ADAS helper $request ref=$id", error) }
         finally { reply.recycle(); data.recycle() }
     }

@@ -71,4 +71,10 @@
     <string name="adas_recovered">"Package recovery check completed."</string>
     <string name="adas_snapshot">Saving the current package for rollback…</string>
     <string name="adas_original">Original</string>
+    <string name="adas_install_option">Android did not recognize an option in the ADAS installation command. The BYD Extend installer needs a fix.</string>
+    <string name="adas_install_conflict">Android rejected the update because it conflicts with the installed ADAS package.</string>
+    <string name="adas_install_downgrade">A newer version of ADAS is already installed. Android blocked the downgrade.</string>
+    <string name="adas_install_restricted">Android blocked the ADAS installation because of restrictions on the current user.</string>
+    <string name="adas_install_invalid">Android could not read the ADAS package or found it invalid.</string>
+    <string name="adas_install_incompatible">This ADAS package is incompatible with the tablet hardware or Android version.</string>
 </resources>

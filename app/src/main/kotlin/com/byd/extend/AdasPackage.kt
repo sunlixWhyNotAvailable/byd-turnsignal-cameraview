@@ -13,9 +13,11 @@ import java.util.zip.ZipFile
 
 internal enum class AdasKind { Missing, Original, Legacy, Current, Newer, Unknown }
 internal enum class AdasAction { Install, Update, Restore, Recover }
-internal enum class AdasProblem {
+internal enum class AdasProblem(val installDetail: Boolean = false) {
     None, Unsupported, Protected, Unknown, Adb, Space, Download, Verification,
-    Backup, Changed, Install, Interrupted, NoBackup
+    Backup, Changed, Install, Interrupted, NoBackup,
+    InstallOption(true), InstallConflict(true), InstallDowngrade(true), InstallRestricted(true),
+    InstallInvalid(true), InstallIncompatible(true)
 }
 internal class AdasFailure(val problem: AdasProblem, message: String, cause: Throwable? = null) :
     IOException(message, cause)

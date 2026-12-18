@@ -6,6 +6,32 @@ import com.byd.extend.sr.SrWire
 import java.io.File
 import java.io.IOException
 
+// With -S and no path Android reads stdin. A trailing "-" is parsed as an option on API 32.
+internal fun AdasStore.Snapshot.installArgs(replace: Boolean) = arrayOf(
+    if (files.size == 1) "install" else "install-create", if (replace) "-r" else "-R",
+    "--user", "0", "-S", files.sumOf { it.length() }.toString()
+)
+
+/** Only recognized Package Manager failures reach the UI. The helper keeps the full diagnostic. */
+internal fun adasInstallProblem(output: String): AdasProblem {
+    val code = Regex("""\bINSTALL_(?:FAILED|PARSE_FAILED)_[A-Z0-9_]+\b""").find(output)?.value
+    return when (code) {
+        "INSTALL_FAILED_INSUFFICIENT_STORAGE" -> AdasProblem.Space
+        "INSTALL_FAILED_UPDATE_INCOMPATIBLE" -> AdasProblem.InstallConflict
+        "INSTALL_FAILED_VERSION_DOWNGRADE" -> AdasProblem.InstallDowngrade
+        "INSTALL_FAILED_USER_RESTRICTED" -> AdasProblem.InstallRestricted
+        "INSTALL_FAILED_INVALID_APK" -> AdasProblem.InstallInvalid
+        "INSTALL_FAILED_NO_MATCHING_ABIS", "INSTALL_FAILED_OLDER_SDK",
+        "INSTALL_FAILED_NEWER_SDK", "INSTALL_FAILED_MISSING_FEATURE" -> AdasProblem.InstallIncompatible
+        else -> when {
+            code?.startsWith("INSTALL_PARSE_FAILED_") == true -> AdasProblem.InstallInvalid
+            output.contains("IllegalArgumentException: Unknown option ") ||
+                output.startsWith("Error: Unknown option ") -> AdasProblem.InstallOption
+            else -> AdasProblem.Install
+        }
+    }
+}
+
 /** Runs on the existing helper worker (shell UID 2000), never on the incoming Binder thread. */
 internal class AdasDeviceInstaller(
     private val pm: PackageManager, private val root: File,
@@ -56,15 +82,14 @@ internal class AdasDeviceInstaller(
     }
 
     override fun install(snapshot: AdasStore.Snapshot, replace: Boolean) {
-        val mode = if (replace) "-r" else "-R"
         val files = snapshot.files
+        val args = snapshot.installArgs(replace)
         if (files.size == 1) {
-            val base = files.single()
-            success("install", mode, "--user", "0", "-S", base.length().toString(), "-", input = base)
+            success(*args, input = files.single())
             return
         }
         // Split packages must commit as a single PackageInstaller session.
-        val response = success("install-create", mode, "--user", "0", "-S", files.sumOf { it.length() }.toString())
+        val response = success(*args)
         val session = Regex("\\[(\\d+)]").find(response)?.groupValues?.get(1)
             ?: throw IOException("Invalid install-create response: $response")
         try {
@@ -81,7 +106,11 @@ internal class AdasDeviceInstaller(
 
     private fun success(vararg args: String, input: File? = null): String {
         val output = command(*args, input = input)
-        if (!output.startsWith("Success")) throw IOException("ADAS ${args.first()} rejected: $output")
+        if (!output.startsWith("Success")) {
+            val message = "ADAS ${args.first()} rejected: $output"
+            if (args.first().startsWith("install")) throw AdasFailure(adasInstallProblem(output), message)
+            throw IOException(message)
+        }
         return output
     }
 
@@ -94,7 +123,9 @@ internal class AdasDeviceInstaller(
         if (code != 0 || output.startsWith("Error") || output.startsWith("Failure")) {
             val detail = if (args.last() == "users")
                 output.replace(Regex("UserInfo\\{(\\d+):.*?}"), "UserInfo{$1:<redacted>}") else output
-            throw IOException("ADAS pm ${args.first()} exit=$code: $detail")
+            val message = "ADAS pm ${args.first()} exit=$code: $detail"
+            if (args.first().startsWith("install")) throw AdasFailure(adasInstallProblem(detail), message)
+            throw IOException(message)
         }
         return output
     }

@@ -69,6 +69,12 @@ private fun AdasUi.message(): Int = when (step) {
         AdasProblem.NoBackup -> R.string.adas_no_backup
         AdasProblem.Changed -> R.string.adas_changed
         AdasProblem.Interrupted -> R.string.adas_interrupted
+        AdasProblem.InstallOption -> R.string.adas_install_option
+        AdasProblem.InstallConflict -> R.string.adas_install_conflict
+        AdasProblem.InstallDowngrade -> R.string.adas_install_downgrade
+        AdasProblem.InstallRestricted -> R.string.adas_install_restricted
+        AdasProblem.InstallInvalid -> R.string.adas_install_invalid
+        AdasProblem.InstallIncompatible -> R.string.adas_install_incompatible
         AdasProblem.None, AdasProblem.Install -> R.string.adas_error
     }
 }
