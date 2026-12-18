@@ -578,24 +578,32 @@ public final class UpdateHintRuntime implements Application.ActivityLifecycleCal
             screenObserved(null, "Display reader not attached", screenEpoch);
             return;
         }
+        android.os.IBinder owner = reader.attachment();
+        if (owner == null) return;
         screenReadActive = true;
         long epoch = screenEpoch;
         screenReads.execute(() -> {
             Bundle state = null;
             String failure = null;
-            try { state = reader.readUpdateDisplayState(); }
+            try { state = reader.readUpdateDisplayState(owner); }
             catch (Exception error) { failure = CellularRecovery.diagnosticDetail(error, "operation=update_display_ipc"); }
             Bundle observed = state;
             String error = failure;
             main.post(() -> {
                 screenReadActive = false;
+                if (reader != displayReader || owner != reader.attachment()) {
+                    reconcileDisplay();
+                    return;
+                }
                 screenObserved(observed, error, epoch);
             });
         });
     }
 
     void setDisplayReader(CameraRuntimeClient reader) {
+        android.os.IBinder owner = reader.attachment();
         main.post(() -> {
+            if (owner == null || reader.attachment() != owner) return;
             displayReader = reader;
             vehiclePowerKnown = false;
             screenEpoch++;
@@ -618,8 +626,9 @@ public final class UpdateHintRuntime implements Application.ActivityLifecycleCal
     }
 
     void vehiclePowerChanged(CameraRuntimeClient source, boolean known, boolean off) {
+        android.os.IBinder owner = source.attachment();
         main.post(() -> {
-            if (displayReader != source) return;
+            if (owner == null || displayReader != source || source.attachment() != owner) return;
             if (vehiclePowerKnown == known && vehiclePowerOff == off) return;
             vehiclePowerKnown = known;
             vehiclePowerOff = off;

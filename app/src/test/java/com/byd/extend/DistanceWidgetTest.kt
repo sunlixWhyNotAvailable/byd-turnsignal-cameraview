@@ -69,11 +69,11 @@ class DistanceWidgetTest {
         assertEquals(3, settings.zoneAt(100.0)?.id)
         assertNull(settings.zoneAt(100.001)); assertNull(settings.zoneAt(Double.NaN))
         assertFalse(settings.visible(true,true,List(8){null}))
-        assertTrue(settings.copy(format=DistanceDisplayFormat.Always).visible(true,true,List(8){null}))
+        assertTrue(settings.withProfile(settings.profile.copy(format=DistanceDisplayFormat.Always)).visible(true,true,List(8){null}))
         assertFalse(settings.visible(false,true,listOf(10.0)))
         assertFalse(settings.visible(true,false,listOf(10.0)))
         val hidden=settings.toggleVisibility()
-        assertFalse(hidden.copy(format=DistanceDisplayFormat.Always).visible(true,true,listOf(10.0)))
+        assertFalse(hidden.withProfile(hidden.profile.copy(format=DistanceDisplayFormat.Always)).visible(true,true,listOf(10.0)))
         assertTrue(hidden.toggleVisibility().visible(true,true,listOf(10.0)))
         val extra=settings.addZone(250,0xffaabbcc.toInt())
         assertNotNull(extra.zoneAt(151.0)); assertNull(extra.zoneAt(250.1))
@@ -141,10 +141,10 @@ class DistanceWidgetTest {
 
     @Test fun presetLoadResetAndHelperReattachPreserveManualVisibility() {
         prefs.edit().putBoolean(DistanceWidgetStore.ENABLED,true).putBoolean(DistanceWidgetStore.HIDDEN,true).commit()
-        val chosen=DistanceWidgetStore.read(prefs).copy(carModel="sk2",carColor="red",
+        val chosen=DistanceWidgetStore.read(prefs).copy(clusterCarModel="sk2",clusterCarColor="red",
             target=DistanceTarget.Cluster, clusterSr=true, tabletSr=true,
             clusterSrProfile=DistanceWidgetProfile(x=34.67654f, y=71.5432f, borderDp=5),
-            sr=SrSceneSettings(width=91, panY=21, background=SrBackground.Light),
+            clusterScene=SrSceneSettings(width=91, panY=21, background=SrBackground.Light),
             tablet=DistanceWidgetProfile(sizePercent=35,x=25f,backgroundPercent=70),
             cluster=DistanceWidgetProfile(sizePercent=60,y=75f,backgroundPercent=85),
             adasFrontOffsetCm=200,adasRearOffsetCm=-20,adasLeftOffsetCm=-15,adasRightOffsetCm=35)
@@ -183,9 +183,10 @@ class DistanceWidgetTest {
     }
 
     @Test fun currentPresetExportsAllFourProfilesAndOldImportsKeepNewSettings() {
-        val chosen=DistanceWidgetSettings(carModel="sk24",carColor="black",
+        val chosen=DistanceWidgetSettings(clusterCarModel="sk24",clusterCarColor="black",
             target=DistanceTarget.Cluster, tabletSr=true, clusterSr=true,
-            clusterSrProfile=DistanceWidgetProfile(sizePercent=61, y=65.98765f, transparency=15),
+            tabletScene=SrSceneSettings(zoom=104), clusterScene=SrSceneSettings(zoom=168),
+            clusterSrProfile=DistanceWidgetProfile(format=DistanceDisplayFormat.Always, sizePercent=61, y=65.98765f, transparency=15),
             srProfile=DistanceWidgetProfile(sizePercent=49, x=13.157f, borderColor=0xff676767.toInt()),
             tablet=DistanceWidgetProfile(backgroundPercent=70),cluster=DistanceWidgetProfile(x=80f,backgroundPercent=85),
             adasFrontOffsetCm=250,adasRearOffsetCm=-40,adasLeftOffsetCm=-35,adasRightOffsetCm=12)

@@ -42,13 +42,13 @@ class SrDeliveryTest {
     @Test fun measuredViewportUsesOneScreenOffsetAndDiagramRestoresFullLayer() {
         val sr = DistanceWidgetSettings(
             tabletSr = true, srProfile = DistanceWidgetProfile(sizePercent = 50, x = 100f, y = 100f),
-            sr = SrSceneSettings(width = 40, height = 45, zoom = 140, panY = -30)
+            tabletScene = SrSceneSettings(width = 40, height = 45, zoom = 140, panY = -30)
         )
         fun place(settings: DistanceWidgetSettings): DistanceLayer =
             settings.placement(settings.profile, 1920f, 1080f).layer(1920, 1080, settings.usesSr)
         assertEquals(DistanceLayer(1536, 837, 384, 243), place(sr))
         assertEquals(DistanceLayer(0, 0, 384, 243), place(sr.copy(srProfile = sr.profile.copy(x = 0f, y = 0f))))
-        assertEquals(DistanceLayer(1440, 837, 480, 243), place(sr.copy(sr = sr.sr.copy(width = 50))))
+        assertEquals(DistanceLayer(1440, 837, 480, 243), place(sr.withScene(sr.sr.copy(width = 50))))
         assertEquals(DistanceLayer(0, 0, 1920, 1080), place(sr.selectSr(false)))
         assertEquals(DistanceLayer(0, 0, 1920, 1080), place(sr.copy(target = DistanceTarget.Cluster)))
         val wide = sr.copy(target = DistanceTarget.Cluster).selectSr(true)

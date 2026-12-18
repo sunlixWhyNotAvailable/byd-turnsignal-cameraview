@@ -24,9 +24,11 @@ internal class AdasFailure(val problem: AdasProblem, message: String, cause: Thr
 
 internal data class AdasIdentity(
     val kind: AdasKind, val version: Long = 0, val revision: Int = 0,
-    val token: String = "", val protected: Boolean = false
+    val token: String = "", val protected: Boolean = false, val installedBytes: Long? = null
 ) {
-    val compatible get() = kind == AdasKind.Current || kind == AdasKind.Newer
+    // A catalogue update alone never retires a signed renderer speaking our protocol.
+    val compatible get() = kind == AdasKind.Current || kind == AdasKind.Newer ||
+        (kind == AdasKind.Legacy && revision > 0)
     fun allows(action: AdasAction, backup: Boolean) = !protected && when (action) {
         AdasAction.Install -> kind == AdasKind.Original || kind == AdasKind.Missing
         AdasAction.Update -> kind == AdasKind.Legacy
@@ -37,11 +39,11 @@ internal data class AdasIdentity(
 
 /** Only the catalogue entry may be downloaded. Never select a release by APK versionCode alone. */
 internal object AdasPackage {
-    const val NAME = "byd-adas-103-r1.apk"
+    const val NAME = "byd-adas-103-r2.apk"
     const val URL = "https://github.com/sunlixWhyNotAvailable/byd-turnsignal-cameraview/releases/download/supplementary-v1/" + NAME
-    const val REVISION = 1
-    const val SIZE = 849861537L
-    const val HASH = "0178dfadbc116c7a51dd37dd01c7fe9f6801f024742a48de35e45aca23db334d"
+    const val REVISION = 2
+    const val SIZE = 849886113L
+    const val HASH = "bcdc1d28e4ccf5dcf8de5ad3d43e4faa093c2da64915762d37f92f461024952c"
     const val OEM = "efe3ca8ada0d10c655c3df9910ad2ebc121a47d9a6358434eb24074309933efc"
     private const val FLAGS = PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_PROVIDERS
     private const val MARKER = "assets/byd-extend-adas.properties"
@@ -53,7 +55,7 @@ internal object AdasPackage {
         signer == OEM -> AdasKind.Original
         signer != extend || !providers || version != 103L -> AdasKind.Unknown
         revision == 0 -> AdasKind.Legacy
-        protocol != SrWire.VERSION -> AdasKind.Unknown
+        revision < 0 || protocol != SrWire.VERSION -> AdasKind.Unknown
         revision == REVISION -> AdasKind.Current
         revision > REVISION -> AdasKind.Newer
         else -> AdasKind.Legacy
@@ -97,7 +99,9 @@ internal object AdasPackage {
         val blocked = app.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0 ||
             app.uid / 100000 != 0 || info.sharedUserId != null
         val identity = identify(pm, info, File(app.sourceDir))
-        return identity.copy(token = "${app.uid}:${info.lastUpdateTime}:${app.sourceDir}", protected = blocked)
+        val sizes = (listOf(app.sourceDir) + app.splitSourceDirs.orEmpty()).map { File(it).length() }
+        return identity.copy(token = "${app.uid}:${info.lastUpdateTime}:${app.sourceDir}", protected = blocked,
+            installedBytes = sizes.takeIf { parts -> parts.all { it > 0 } }?.sum())
     }
 
     private fun identify(pm: PackageManager, info: PackageInfo, file: File): AdasIdentity {

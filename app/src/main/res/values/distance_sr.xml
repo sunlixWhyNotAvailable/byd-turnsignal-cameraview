@@ -27,7 +27,8 @@
     <string name="distance_sr_dusk">"Dusk"</string>
     <string name="distance_sr_night">"Night"</string>
     <string name="adas_installation">"ADAS scene installation"</string>
-    <string name="adas_required">"Install the BYD Extend ADAS package to view the scene."</string>
+    <string name="adas_required">"Tap to open the ADAS scene installer."</string>
+    <string name="adas_download_size">"Download"</string>
     <string name="adas_package">"Installed package"</string>
     <string name="adas_install_info">"The scene requires the BYD Extend ADAS package. Before replacing the original, the app will download and verify the package and back up the original."</string>
     <string name="adas_replace_warning">"Replacing the original app may erase its data and settings."</string>

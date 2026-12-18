@@ -169,6 +169,8 @@ final class AsyncServiceLog {
         if (!accepting) return;
         accepting = false; scheduleDrain();
     }
+    // Serialize shutdown with flush() checking and submitting its final completion.
+    private synchronized void shutdownWorker() { worker.shutdown(); }
     private void drain() {
         while (true) {
             List<Entry> batch = new ArrayList<>();
@@ -192,7 +194,7 @@ final class AsyncServiceLog {
                 if (batch.isEmpty() && lost == null) draining = false;
             }
             if (batch.isEmpty() && lost == null) {
-                if (closing) { finishPolicy(); cancelScheduledFlush(); flushOnWorker(); closeWriter(); worker.shutdown(); }
+                if (closing) { finishPolicy(); cancelScheduledFlush(); flushOnWorker(); closeWriter(); shutdownWorker(); }
                 return;
             }
             // Counters include the in-flight batch until I/O completes. No I/O under the lock.
@@ -236,7 +238,7 @@ final class AsyncServiceLog {
                     // A later append/flush retries the retained counter; never spin on failed storage.
                     draining = false; closing = !accepting;
                 }
-                if (closing) { cancelScheduledFlush(); closeWriter(); worker.shutdown(); }
+                if (closing) { cancelScheduledFlush(); closeWriter(); shutdownWorker(); }
                 return;
             }
         }

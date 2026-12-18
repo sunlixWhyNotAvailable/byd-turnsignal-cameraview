@@ -44,7 +44,7 @@ class SrViewportTest {
         }
         val buffer = ObservedTexture()
         val config = DistanceWidgetSettings().selectSr(true).copy(
-            sr = SrSceneSettings(width = 40, height = 45, zoom = 140, panY = -30))
+            tabletScene = SrSceneSettings(width = 40, height = 45, zoom = 140, panY = -30))
         lateinit var target: SrSession.Target
         val view = onOwner {
             SrWidgetSurface(RuntimeEnvironment.getApplication(), floating = true).apply {
@@ -111,7 +111,7 @@ class SrViewportTest {
         val context = RuntimeEnvironment.getApplication()
         val prefs = context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
         val saved = DistanceWidgetSettings(holdAfterObstacle = true, holdSeconds = 4,
-            sr = SrSceneSettings(theme = SrTheme.Dusk, background = SrBackground.Light, strokeDp = 24)).selectSr(true)
+            tabletScene = SrSceneSettings(theme = SrTheme.Dusk, background = SrBackground.Light, strokeDp = 24)).selectSr(true)
         DistanceWidgetStore.save(context, saved)
         DistanceWidgetStore.savePreset(prefs)
         val contour = SrWire.Contour()
@@ -141,7 +141,7 @@ class SrViewportTest {
         assertEquals(saved, DistanceWidgetStore.read(prefs))
     }
 
-    @Test fun lightRequiresRendererSupportAndOnlyReturningToDarkNeedsAFreshEngine() {
+    @Test fun lightFallsBackOnOlderRenderersAndReturningToDarkNeedsAFreshEngine() {
         val dark = SrSceneSettings()
         val light = dark.copy(background = SrBackground.Light)
         assertNull(light.restartReasonFrom(dark))
@@ -155,9 +155,9 @@ class SrViewportTest {
             assertFalse(legacy.containsKey(SrWire.LIGHT_BACKGROUND))
             assertFalse(legacy.getBoolean(SrWire.LIGHT_BACKGROUND))
         }
-        assertThrows(UnsupportedOperationException::class.java) {
-            SrWire.attachment(42, light.theme.name, true, false)
-        }
+        val legacyLight = SrWire.attachment(42, light.theme.name, true, false)
+        assertFalse(legacyLight.containsKey(SrWire.LIGHT_BACKGROUND))
+        assertEquals(light.theme.name, legacyLight.getString(SrWire.THEME_MODE))
         val parcel = Parcel.obtain()
         try {
             parcel.writeBundle(SrWire.attachment(42, light.theme.name, true, true))
@@ -176,7 +176,7 @@ class SrViewportTest {
                 SrSceneSettings(width = 39, height = 72, zoom = 127, panX = 18, panY = -32),
                 SrSceneSettings(width = 82, height = 67, zoom = 62, panX = -13, panY = 26),
                 SrSceneSettings(width = 1, height = 1, zoom = 200, panX = -100, panY = 100))) {
-                val cfg = DistanceWidgetSettings(sr = sr).selectSr(true)
+                val cfg = DistanceWidgetSettings(tabletScene = sr).selectSr(true)
                 val actual = cfg.placement(cfg.profile.copy(sizePercent = 43), dw.toFloat(), dh.toFloat())
                 val w = actual.width.roundToInt()
                 val h = actual.height.roundToInt()
@@ -212,7 +212,7 @@ class SrViewportTest {
     @Test fun changesResizeOnlyFloatingProjectionAndNeverApplyZoomTwice() {
         val ctx = RuntimeEnvironment.getApplication()
         val base = DistanceWidgetSettings().selectSr(true).copy(
-            sr = SrSceneSettings(width = 61, height = 83, zoom = 120, panX = 16, panY = -4))
+            tabletScene = SrSceneSettings(width = 61, height = 83, zoom = 120, panX = 16, panY = -4))
         for (role in listOf("floating", "editor", "position")) {
             val floating = role == "floating"
             val view = SrWidgetSurface(ctx, editing = role == "editor", floating = floating)
@@ -230,7 +230,7 @@ class SrViewportTest {
                 assertFalse(texture.getTransform(Matrix()).isIdentity)
                 view.useProjection(true)
                 assertEquals(floating, texture.getTransform(Matrix()).isIdentity)
-                val moved = base.copy(sr = base.sr.copy(panY = 52))
+                val moved = base.withScene(base.sr.copy(panY = 52))
                 android.os.SystemClock.sleep(1)
                 view.configure(moved, 0f, 1f)
                 val updated = view.ticket
@@ -240,24 +240,24 @@ class SrViewportTest {
                 view.target = { _, surface, scene -> if (surface != null) published += scene }
                 for (theme in SrTheme.entries) {
                     val next = moved.sr.copy(strokeDp = 24, theme = theme)
-                    view.configure(moved.copy(sr = next), 0f, 1f)
+                    view.configure(moved.withScene(next), 0f, 1f)
                     assertEquals(updated, view.ticket)
                     assertEquals(next, published.last())
-                    view.configure(moved.copy(sr = next), 0f, 1f)
+                    view.configure(moved.withScene(next), 0f, 1f)
                 }
                 assertEquals(SrTheme.entries.size, published.size)
                 view.configure(moved, 0f, 1f)
                 assertEquals(moved.sr, published.last())
                 assertEquals(updated, view.ticket)
                 val originalAlpha = view.alpha
-                val light = moved.copy(sr = moved.sr.copy(background = SrBackground.Light))
+                val light = moved.withScene(moved.sr.copy(background = SrBackground.Light))
                 android.os.SystemClock.sleep(1)
                 view.configure(light, 0f, 1f)
                 val lightTicket = view.ticket
                 assertNotEquals(updated, lightTicket)
                 assertEquals(light.sr, published.last())
                 assertEquals(originalAlpha, view.alpha, 0f)
-                view.configure(light.copy(sr = light.sr.copy(theme = SrTheme.Night)), 0f, 1f)
+                view.configure(light.withScene(light.sr.copy(theme = SrTheme.Night)), 0f, 1f)
                 assertEquals(lightTicket, view.ticket)
                 android.os.SystemClock.sleep(1)
                 view.configure(moved, 0f, 1f)
@@ -280,7 +280,7 @@ class SrViewportTest {
                 val beforeModel = view.ticket
                 view.layoutParams = FrameLayout.LayoutParams(412, 306)
                 val model = moved.sr.withModel(SrCar.SK24).copy(theme = SrTheme.Night)
-                view.configure(moved.copy(sr = model), 0f, 1f)
+                view.configure(moved.withScene(model), 0f, 1f)
                 assertNotEquals(beforeModel, view.ticket)
                 assertEquals(model, published.last())
             } finally {

@@ -1,5 +1,9 @@
 package com.byd.extend.ui.distance
 
+import android.hardware.display.DisplayManager
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -25,10 +29,30 @@ import com.byd.extend.ui.*
 import kotlin.math.roundToInt
 
 @Composable
-internal fun DistanceDisplayPreview(settings: DistanceWidgetSettings, radius: Float, frame: DistanceFrame,
-    palette: UiPalette, strings: UiStrings, modifier: Modifier, onMove: ((DistanceWidgetProfile) -> Unit)? = null) {
+internal fun rememberDistanceDisplay(target: DistanceTarget): Pair<Int, Int>? {
     val context = LocalContext.current
-    val display = DistanceDisplayGeometry.read(context, settings.target)
+    val configuration = LocalConfiguration.current
+    var display by remember(context, configuration, target) {
+        mutableStateOf(DistanceDisplayGeometry.read(context, target))
+    }
+    DisposableEffect(context, configuration, target) {
+        val displays = context.getSystemService(DisplayManager::class.java)
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(id: Int) = refresh()
+            override fun onDisplayChanged(id: Int) = refresh()
+            override fun onDisplayRemoved(id: Int) = refresh()
+            private fun refresh() { display = DistanceDisplayGeometry.read(context, target) }
+        }
+        displays?.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
+        onDispose { displays?.unregisterDisplayListener(listener) }
+    }
+    return display
+}
+
+@Composable
+internal fun DistanceDisplayPreview(settings: DistanceWidgetSettings, radius: Float, display: Pair<Int, Int>?,
+    palette: UiPalette, strings: UiStrings, modifier: Modifier, onManage: () -> Unit,
+    onMove: ((DistanceWidgetProfile) -> Unit)? = null) {
     val density = LocalDensity.current.density
     val current by rememberUpdatedState(settings.profile)
     BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
@@ -62,8 +86,8 @@ internal fun DistanceDisplayPreview(settings: DistanceWidgetSettings, radius: Fl
                 val placed = Modifier.offset {
                     IntOffset((bounds.x*scale*density).roundToInt(),(bounds.y*scale*density).roundToInt())
                 }.size((bounds.width*scale).dp,(bounds.height*scale).dp)
-                if (settings.usesSr) SrLiveView(settings, radius, placed, scale*density, palette, strings)
-                else DistanceWidgetSample(settings,radius,placed,frame,scale*density)
+                if (settings.usesSr) SrLiveView(settings, radius, placed, scale*density, palette, strings, onManage)
+                else DistanceWidgetSample(settings,radius,placed,scale*density)
             }
         }
     }
@@ -71,16 +95,16 @@ internal fun DistanceDisplayPreview(settings: DistanceWidgetSettings, radius: Fl
 
 @Composable
 internal fun DistancePositionDialog(settings: DistanceWidgetSettings, radius: Float, palette: UiPalette,
-    strings: UiStrings, onDismiss: () -> Unit, onApply: (DistanceWidgetProfile) -> Unit) {
-    var draft by remember { mutableStateOf(settings.profile) }
-    val available = DistanceDisplayGeometry.read(LocalContext.current, settings.target) != null
+    strings: UiStrings, display: Pair<Int, Int>?, onManage: () -> Unit, onDismiss: () -> Unit, onApply: (DistanceWidgetProfile) -> Unit) {
+    var draft by remember(settings.target, settings.usesSr) { mutableStateOf(settings.profile) }
+    val available = display != null
     Dialog(onDismissRequest=onDismiss,properties=DialogProperties(usePlatformDefaultWidth=false)) {
         Column(Modifier.fillMaxWidth(.94f).fillMaxHeight(.9f).clip(RoundedCornerShape(10.dp))
             .background(palette.surface).padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             Text(strings.distanceText(R.string.distance_position),color=palette.text,fontSize=20.sp)
             Text(strings.distanceText(R.string.distance_position_hint),color=palette.muted,fontSize=12.sp)
-            DistanceDisplayPreview(settings.withProfile(draft),radius,DistanceWidgetUiFeed.frame,palette,strings,
-                Modifier.fillMaxWidth().weight(1f),onMove={ draft=it })
+            DistanceDisplayPreview(settings.withProfile(draft),radius,display,palette,strings,
+                Modifier.fillMaxWidth().weight(1f),onManage,onMove={ draft=it })
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(20.dp)) {
                 Column(Modifier.weight(1f)) { DistanceNumericSetting(
                     strings.resource(R.string.position_horizontal), distanceCoordinateText(draft.x),

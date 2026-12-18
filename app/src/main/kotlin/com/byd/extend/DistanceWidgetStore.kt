@@ -10,6 +10,9 @@ object DistanceWidgetStore {
     const val HIDDEN = "distance_widget_hidden"
     const val PRESET = "distance_widget_preset"
     /** Visibility-button preferences: never configuration; older files carrying them still import. */
+    fun affectsEditor(key: String?) = key == null || key == CONFIG || key == ENABLED ||
+        key == HIDDEN || key == PRESET || key == BlindSpotOverlayController.PREF_CORNER_RADIUS || key in BUTTON_KEYS
+
     @JvmField val BUTTON_KEYS: Set<String> = setOf("distance_widget_key_code", "distance_widget_press",
         "distance_widget_source", "distance_widget_press_android")
     @JvmStatic fun transferKeys(): Set<String> = setOf(CONFIG, ENABLED, PRESET)

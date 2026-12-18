@@ -1,6 +1,8 @@
 package com.byd.extend.ui.distance
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -27,11 +29,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 @Composable
-internal fun AdasRequiredMessage(palette: UiPalette, strings: UiStrings) {
-    Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally,
+internal fun AdasRequiredMessage(palette: UiPalette, strings: UiStrings, onManage: () -> Unit) {
+    Column(Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button, onClick = onManage)
+        .padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Icon(Icons.Outlined.FileDownload, null, Modifier.size(36.dp), tint = palette.muted)
-        Text(strings.distanceText(R.string.adas_required), color = palette.muted, fontSize = 15.sp,
+        Text(strings.distanceText(R.string.adas_required), color = palette.accent, fontSize = 15.sp,
             textAlign = TextAlign.Center)
     }
 }
@@ -89,13 +92,15 @@ internal fun AdasInstallDialog(
     var confirm by rememberSaveable(installed?.token) { mutableStateOf(false) }
     val restore = installed?.allows(AdasAction.Restore, state.backup) == true
     val shape = RoundedCornerShape(10.dp)
+    fun fileSize(bytes: Long) = android.text.format.Formatter.formatFileSize(context, bytes)
+    val download = "103 r" + AdasPackage.REVISION + " · " + fileSize(AdasPackage.SIZE)
     val label = when (installed?.kind) {
         null -> strings.distanceText(R.string.adas_check)
         AdasKind.Missing -> strings.distanceText(R.string.adas_absent)
         AdasKind.Unknown -> strings.distanceText(R.string.adas_unknown)
         AdasKind.Original -> strings.distanceText(R.string.adas_original) + " · " + installed.version
         else -> "BYD Extend · " + installed.version + if (installed.revision > 0) " r" + installed.revision else ""
-    }
+    } + (installed?.installedBytes?.let { " · " + fileSize(it) } ?: "")
     Dialog(onDismissRequest = { if (!busy || state.step == AdasStep.Download) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
         Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().clip(shape).background(palette.surface)
@@ -113,13 +118,19 @@ internal fun AdasInstallDialog(
                         .padding(horizontal = 12.dp, vertical = 6.dp), fontSize = 14.sp,
                         color = if (installed?.compatible == true) palette.green else palette.text)
                 }
+                if (installed != null && installed.allows(AdasAction.Install, state.backup)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(strings.distanceText(R.string.adas_download_size), Modifier.weight(1f), color = palette.muted, fontSize = 14.sp)
+                        Text("ADAS $download", color = palette.text, fontSize = 14.sp)
+                    }
+                }
                 val message = state.message()
                 if (message != 0 && !confirm) Text(strings.distanceText(message), color = when (state.step) {
                     AdasStep.Done -> palette.green
                     AdasStep.Error -> palette.red
                     else -> palette.text
                 }, fontWeight = FontWeight.SemiBold)
-                if (state.cached && !busy && installed?.compatible != true && !confirm)
+                if (state.cached && !busy && installed?.kind !in listOf(AdasKind.Current, AdasKind.Newer) && !confirm)
                     Text(strings.distanceText(R.string.adas_cached), color = palette.muted, fontSize = 14.sp)
                 when {
                     state.step == AdasStep.Download -> {
@@ -140,7 +151,7 @@ internal fun AdasInstallDialog(
                     installed.kind != AdasKind.Unknown -> {
                         if (installed.kind != AdasKind.Missing) {
                             Text(if (installed.kind == AdasKind.Legacy)
-                                strings.distanceText(R.string.adas_available, "103 r" + AdasPackage.REVISION)
+                                strings.distanceText(R.string.adas_available, download)
                                 else strings.distanceText(R.string.adas_latest), color = palette.text)
                         }
                         Text(strings.distanceText(when {
@@ -180,8 +191,8 @@ internal fun AdasInstallDialog(
                             if (restore || installed.compatible || installed.kind == AdasKind.Legacy)
                                 DistanceActionButton(strings.distanceText(R.string.adas_restore), palette = palette,
                                     modifier = Modifier.weight(1.55f), enabled = restore, maxLines = 2) { confirm = true }
-                            if (!installed.compatible) {
-                                val update = installed.kind == AdasKind.Legacy
+                            val update = installed.allows(AdasAction.Update, state.backup)
+                            if (update || installed.allows(AdasAction.Install, state.backup)) {
                                 DistanceActionButton(strings.distanceText(if (update) R.string.adas_update else R.string.adas_install),
                                     palette = palette, modifier = Modifier.weight(1f), primary = true) {
                                     AdasInstaller.start(context, if (update) AdasAction.Update else AdasAction.Install)

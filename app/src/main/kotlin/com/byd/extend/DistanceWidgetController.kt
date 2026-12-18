@@ -321,7 +321,11 @@ class DistanceWidgetController internal constructor(
         if (!preview) closeEditor()
         reconcile(); publishPreview()
     }
-    fun loggingChanged() = dispatch { settingsDiagnostic(); if (demand == Demand.LIVE) publishFrame() }
+    fun loggingChanged() = dispatch {
+        session?.loggingChanged()
+        settingsDiagnostic()
+        if (demand == Demand.LIVE) publishFrame()
+    }
     @JvmName("radarSnapshot")
     internal fun radarSnapshot(snapshot: ParkingRadarState.Snapshot) { radarPackets.offer(snapshot) }
     fun toggle() = dispatch {

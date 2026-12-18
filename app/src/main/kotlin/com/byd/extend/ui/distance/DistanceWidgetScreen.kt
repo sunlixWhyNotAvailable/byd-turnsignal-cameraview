@@ -76,7 +76,9 @@ internal fun DistanceWidgetScreen(
     val preferences = remember(context) { context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE) }
     var revision by remember { mutableIntStateOf(0) }
     DisposableEffect(context) {
-        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> revision++ }
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (DistanceWidgetStore.affectsEditor(key)) revision++
+        }
         preferences.registerOnSharedPreferenceChangeListener(listener)
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
@@ -95,12 +97,16 @@ internal fun DistanceWidgetScreen(
         }
     }
     val settings = remember(revision) { DistanceWidgetStore.forDisplay(preferences) }
-    val frame = DistanceWidgetUiFeed.frame
+    val display = rememberDistanceDisplay(settings.target)
     val cornerRadius = DistanceDisplayGeometry.radius(context)
     val profile = settings.profile
     val adas by AdasInstaller.state.collectAsState()
     val needsInstall = settings.usesSr && !adas.ready
     var managingAdas by rememberSaveable { mutableStateOf(false) }
+    fun manageAdas() {
+        managingAdas = true
+        AdasInstaller.refresh(context)
+    }
     var checkPackage by rememberSaveable { mutableStateOf(false) }
     fun inspect(next: DistanceWidgetSettings) {
         checkPackage = next.usesSr
@@ -119,11 +125,11 @@ internal fun DistanceWidgetScreen(
         if (notify) Toast.makeText(context, strings.distanceText(R.string.settings_applied), Toast.LENGTH_SHORT).show()
     }
     val toggleWidget: (Boolean) -> Unit = { update(settings.copy(enabled = it), true, checkAdas = it) }
-    var colorTarget by rememberSaveable { mutableStateOf<Int?>(null) }
+    var colorTarget by rememberSaveable(settings.target, settings.usesSr) { mutableStateOf<Int?>(null) }
     var adding by rememberSaveable { mutableStateOf(false) }
-    var choosingCar by rememberSaveable { mutableStateOf(false) }
-    var editingSr by rememberSaveable { mutableStateOf(false) }
-    var positioning by rememberSaveable { mutableStateOf(false) }
+    var choosingCar by rememberSaveable(settings.target, settings.usesSr) { mutableStateOf(false) }
+    var editingSr by rememberSaveable(settings.target, settings.usesSr) { mutableStateOf(false) }
+    var positioning by rememberSaveable(settings.target, settings.usesSr) { mutableStateOf(false) }
     var calibrating by rememberSaveable { mutableStateOf(false) }
     val textMeasurer = rememberTextMeasurer()
     val labelStyle = LocalTextStyle.current.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
@@ -199,7 +205,7 @@ internal fun DistanceWidgetScreen(
                                     fontWeight = FontWeight.SemiBold, maxLines = 1)
                                 Segmented(listOf(strings.distanceText(R.string.distance_format_always), strings.distanceText(R.string.distance_format_obstacles)),
                                     settings.format.ordinal, palette, Modifier.weight(1f)) {
-                                    update(settings.copy(format = DistanceDisplayFormat.entries[it]), true)
+                                    update(settings.withProfile(profile.copy(format = DistanceDisplayFormat.entries[it])), true)
                                 }
                             }
                         }
@@ -322,12 +328,12 @@ internal fun DistanceWidgetScreen(
                     this
                 }
                 Section(strings.distanceText(R.string.preview), palette, Modifier.width(previewWidth).fillMaxHeight()) {
-                    if (!frame.fresh(android.os.SystemClock.elapsedRealtime())) Text(
-                        strings.distanceText(R.string.distance_data_unavailable), color = palette.muted, fontSize = 12.sp)
+                    DistanceFreshness(palette, strings)
                     if (needsInstall) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { AdasRequiredMessage(palette, strings) }
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { AdasRequiredMessage(palette, strings, ::manageAdas) }
                     } else if (!settings.usesSr || (!editingSr && !positioning)) {
-                        DistanceDisplayPreview(settings, cornerRadius, frame, palette, strings, Modifier.fillMaxWidth().weight(1f))
+                        DistanceDisplayPreview(settings, cornerRadius, display, palette, strings,
+                            Modifier.fillMaxWidth().weight(1f), ::manageAdas)
                     }
                 }
             }
@@ -345,14 +351,15 @@ internal fun DistanceWidgetScreen(
         update(settings.addZone(distance, color)); adding = false
     })
     if (editingSr && settings.usesSr) SrSceneDialog(settings, cornerRadius, palette, strings,
-        ready = adas.ready, onManage = { managingAdas = true; AdasInstaller.refresh(context) },
-        onDismiss = { editingSr = false }, onSave = { update(settings.copy(sr = it), true); editingSr = false })
-    if (managingAdas) AdasInstallDialog(adas, palette, strings, onDismiss = { managingAdas = false })
+        ready = adas.ready, onManage = ::manageAdas,
+        onDismiss = { editingSr = false }, onSave = { update(settings.withScene(it), true); editingSr = false })
     if (choosingCar) DistanceCarDialog(settings, palette, strings, onDismiss = { choosingCar = false }, onSelect = { car ->
-        update(settings.copy(carModel = car.model, carColor = car.color)); choosingCar = false
+        update(settings.withCar(car.model, car.color)); choosingCar = false
     })
-    if (positioning && !needsInstall) DistancePositionDialog(settings, cornerRadius, palette, strings, onDismiss = { positioning = false },
+    if (positioning && !needsInstall) DistancePositionDialog(settings, cornerRadius, palette, strings, display,
+        onManage = ::manageAdas, onDismiss = { positioning = false },
         onApply = { update(settings.withProfile(it), true); positioning = false })
+    if (managingAdas) AdasInstallDialog(adas, palette, strings, onDismiss = { managingAdas = false })
     if (calibrating) DistanceCalibrationDialog(settings, palette, strings, onDismiss = { calibrating = false },
         onApply = { front, rear, left, right ->
             update(settings.copy(adasFrontOffsetCm = front, adasRearOffsetCm = rear,
@@ -423,8 +430,8 @@ private fun DistanceCarDialog(
     settings: DistanceWidgetSettings, palette: UiPalette, strings: UiStrings,
     onDismiss: () -> Unit, onSelect: (DistanceCarArt) -> Unit,
 ) {
-    var model by rememberSaveable { mutableStateOf(settings.carModel) }
-    var color by rememberSaveable { mutableStateOf(settings.carColor) }
+    var model by rememberSaveable(settings.target) { mutableStateOf(settings.carModel) }
+    var color by rememberSaveable(settings.target) { mutableStateOf(settings.carColor) }
     val car = DistanceCarCatalog.resolve(model, color)
     val colors = DistanceCarCatalog.variants.filter { it.model == car.model }
     val bitmap = ImageBitmap.imageResource(car.drawable)
@@ -525,8 +532,16 @@ private fun DistanceZoneColorButtons(color: Int, palette: UiPalette, strings: Ui
 }
 
 @Composable
+private fun DistanceFreshness(palette: UiPalette, strings: UiStrings) {
+    if (!DistanceWidgetUiFeed.frame.fresh(android.os.SystemClock.elapsedRealtime())) {
+        Text(strings.distanceText(R.string.distance_data_unavailable), color = palette.muted, fontSize = 12.sp)
+    }
+}
+
+@Composable
 internal fun DistanceWidgetSample(settings: DistanceWidgetSettings, radius: Float, modifier: Modifier,
-    frame: DistanceFrame = DistanceWidgetUiFeed.frame, displayScale: Float = 1f) {
+    displayScale: Float) {
+    val frame = DistanceWidgetUiFeed.frame
     AndroidView(factory = { DistanceWidgetView(it) }, modifier = modifier,
         update = { it.update(settings, radius, frame, displayScale) })
 }

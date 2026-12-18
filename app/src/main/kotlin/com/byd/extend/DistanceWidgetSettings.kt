@@ -17,6 +17,7 @@ data class DistanceWidgetProfile(
     val x: Float = 50f,
     val y: Float = 50f,
     val backgroundPercent: Int = 100,
+    val format: DistanceDisplayFormat = DistanceDisplayFormat.Obstacles,
 ) {
     fun frame(displayWidth: Float, displayHeight: Float): DistanceWidgetFrame {
         val width = minOf(500f * sizePercent / 100f, displayWidth, displayHeight * 500f / 620f)
@@ -34,17 +35,18 @@ data class DistanceWidgetProfile(
 
     fun encode() = JSONObject().put("sizePercent", sizePercent).put("transparency", transparency)
         .put("borderDp", borderDp).put("borderColor", borderColor).put("x", x).put("y", y)
-        .put("backgroundPercent", backgroundPercent)
+        .put("backgroundPercent", backgroundPercent).put("format", format.name)
 
     companion object {
-        fun decode(data: JSONObject) = DistanceWidgetProfile(
+        fun decode(data: JSONObject, fallback: DistanceDisplayFormat = DistanceDisplayFormat.Obstacles) = DistanceWidgetProfile(
             data.optInt("sizePercent", 100).coerceIn(20, 100),
             data.optInt("transparency", 0).coerceIn(0, 100),
             data.optInt("borderDp", 2).coerceIn(0, 16),
             data.optInt("borderColor", 0xFFF2C34E.toInt()),
             data.optDouble("x", 50.0).takeIf { it.isFinite() }?.toFloat()?.coerceIn(0f, 100f) ?: 50f,
             data.optDouble("y", 50.0).takeIf { it.isFinite() }?.toFloat()?.coerceIn(0f, 100f) ?: 50f,
-            data.optInt("backgroundPercent", 100).coerceIn(70, 100))
+            data.optInt("backgroundPercent", 100).coerceIn(70, 100),
+            DistanceDisplayFormat.entries.firstOrNull { it.name == data.optString("format") } ?: fallback)
     }
 }
 
@@ -64,17 +66,19 @@ data class DistanceWidgetSettings(
         DistanceZone(3, 100, 0xFF54D898.toInt()),
     ),
     val showDistance: Boolean = false,
-    val carModel: String = "uke",
-    val carColor: String = "white",
+    val tabletCarModel: String = "uke",
+    val tabletCarColor: String = "white",
+    val clusterCarModel: String = "uke",
+    val clusterCarColor: String = "white",
     val target: DistanceTarget = DistanceTarget.Tablet,
-    val format: DistanceDisplayFormat = DistanceDisplayFormat.Obstacles,
     val tablet: DistanceWidgetProfile = tabletDefaults(sr = false),
     val cluster: DistanceWidgetProfile = clusterDefaults(),
     val tabletSr: Boolean = false,
     val srProfile: DistanceWidgetProfile? = tabletDefaults(sr = true),
     val clusterSr: Boolean = false,
     val clusterSrProfile: DistanceWidgetProfile = clusterDefaults(),
-    val sr: SrSceneSettings = SrSceneSettings(),
+    val tabletScene: SrSceneSettings = SrSceneSettings(),
+    val clusterScene: SrSceneSettings = SrSceneSettings(),
     val hiddenByButton: Boolean = false,
     val adasFrontOffsetCm: Int = 0,
     val adasRearOffsetCm: Int = 0,
@@ -88,6 +92,18 @@ data class DistanceWidgetSettings(
     init {
         AdasDistanceModel.Calibration.validate(adasFrontOffsetCm, adasRearOffsetCm, adasLeftOffsetCm, adasRightOffsetCm)
     }
+    val carModel get() = if (target == DistanceTarget.Tablet) tabletCarModel else clusterCarModel
+    val carColor get() = if (target == DistanceTarget.Tablet) tabletCarColor else clusterCarColor
+    val sr get() = if (target == DistanceTarget.Tablet) tabletScene else clusterScene
+    val format get() = profile.format
+
+    fun withScene(value: SrSceneSettings) =
+        if (target == DistanceTarget.Tablet) copy(tabletScene = value) else copy(clusterScene = value)
+
+    fun withCar(model: String, color: String) =
+        if (target == DistanceTarget.Tablet) copy(tabletCarModel = model, tabletCarColor = color)
+        else copy(clusterCarModel = model, clusterCarColor = color)
+
     val usesSr get() = srAvailable && (if (target == DistanceTarget.Tablet) tabletSr else clusterSr)
     val diagramProfile get() = if (target == DistanceTarget.Tablet) tablet else cluster
     val holdMs get() = if (holdAfterObstacle && format == DistanceDisplayFormat.Obstacles)
@@ -101,7 +117,8 @@ data class DistanceWidgetSettings(
     fun withProfile(value: DistanceWidgetProfile) = when {
         usesSr && target == DistanceTarget.Cluster -> copy(clusterSrProfile = value)
         usesSr -> copy(srProfile = value)
-        target == DistanceTarget.Tablet -> copy(tablet = value)
+        // Freeze a missing legacy SR profile before the diagram is edited for the first time.
+        target == DistanceTarget.Tablet -> copy(tablet = value, srProfile = srProfile ?: initialSrProfile())
         else -> copy(cluster = value)
     }
 
@@ -156,8 +173,10 @@ data class DistanceWidgetSettings(
     fun encode(): String = JSONObject().apply {
         put("enabled", enabled)
         put("showDistance", showDistance)
-        put("carModel", carModel)
-        put("carColor", carColor)
+        put("carModel", tabletCarModel)
+        put("carColor", tabletCarColor)
+        put("clusterCarModel", clusterCarModel)
+        put("clusterCarColor", clusterCarColor)
         put("target", target.name)
         put("format", format.name)
         put("holdAfterObstacle", holdAfterObstacle)
@@ -168,7 +187,8 @@ data class DistanceWidgetSettings(
         srProfile?.let { put("srProfile", it.encode()) }
         put("clusterSr", clusterSr)
         put("clusterSrProfile", clusterSrProfile.encode())
-        put("sr", sr.encode())
+        put("sr", tabletScene.encode())
+        put("clusterScene", clusterScene.encode())
         put("hiddenByButton", hiddenByButton)
         put("adasFrontOffsetCm", adasFrontOffsetCm)
         put("adasRearOffsetCm", adasRearOffsetCm)
@@ -192,24 +212,31 @@ data class DistanceWidgetSettings(
             require((0..3).all { id -> zones.any { it.id == id } })
             require(zones.all { it.endCm in 1..9999 } && zones.zipWithNext().all { (a, b) -> a.endCm < b.endCm })
             val car = DistanceCarCatalog.resolve(data.optString("carModel", "uke"), data.optString("carColor", "white"))
-            // The old single appearance initializes both displays without discarding user edits.
+            val clusterCar = DistanceCarCatalog.resolve(data.optString("clusterCarModel", car.model),
+                data.optString("clusterCarColor", car.color))
+            // Old files shared the diagram car, scene and visibility format across displays.
+            val sharedFormat = DistanceDisplayFormat.entries.firstOrNull { it.name == data.optString("format") }
+                ?: DistanceDisplayFormat.Obstacles
+            fun profile(key: String) = data.optJSONObject(key)?.let { DistanceWidgetProfile.decode(it, sharedFormat) }
+            val scene = data.optJSONObject("sr")?.let(SrSceneSettings::decode) ?: SrSceneSettings.decode(JSONObject())
             val legacy = DistanceWidgetProfile.decode(data)
             // Older files may still carry keyCode/press: the button belongs to CameraButtonBindings.
             return DistanceWidgetSettings(enabled = data.getBoolean("enabled"), zones = zones,
-                showDistance = data.optBoolean("showDistance", true), carModel = car.model, carColor = car.color,
+                showDistance = data.optBoolean("showDistance", true),
+                tabletCarModel = car.model, tabletCarColor = car.color,
+                clusterCarModel = clusterCar.model, clusterCarColor = clusterCar.color,
                 target = DistanceTarget.entries.firstOrNull { it.name == data.optString("target") } ?: DistanceTarget.Tablet,
-                format = DistanceDisplayFormat.entries.firstOrNull { it.name == data.optString("format") }
-                    ?: DistanceDisplayFormat.Obstacles,
                 holdAfterObstacle = data.optBoolean("holdAfterObstacle", false),
                 holdSeconds = data.optInt("holdSeconds", 3).coerceIn(1, 5),
-                tablet = data.optJSONObject("tablet")?.let(DistanceWidgetProfile::decode) ?: legacy,
-                cluster = data.optJSONObject("cluster")?.let(DistanceWidgetProfile::decode) ?: legacy,
+                tablet = profile("tablet") ?: legacy,
+                cluster = profile("cluster") ?: legacy,
                 tabletSr = data.optBoolean("tabletSr", false),
-                srProfile = data.optJSONObject("srProfile")?.let(DistanceWidgetProfile::decode),
+                srProfile = profile("srProfile"),
                 clusterSr = data.optBoolean("clusterSr", false),
-                clusterSrProfile = data.optJSONObject("clusterSrProfile")?.let(DistanceWidgetProfile::decode)
-                    ?: clusterDefaults(),
-                sr = SrSceneSettings.decode(data.optJSONObject("sr") ?: JSONObject()),
+                clusterSrProfile = profile("clusterSrProfile")
+                    ?: clusterDefaults().copy(format = sharedFormat),
+                tabletScene = scene,
+                clusterScene = data.optJSONObject("clusterScene")?.let(SrSceneSettings::decode) ?: scene,
                 hiddenByButton = data.optBoolean("hiddenByButton", false),
                 adasFrontOffsetCm = calibrationInt(data, "adasFrontOffsetCm"),
                 adasRearOffsetCm = calibrationInt(data, "adasRearOffsetCm"),

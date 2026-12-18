@@ -25,6 +25,7 @@ internal class SrTransport(
     private var supportsViewport = false
     private var supportsLightBackground = false
     private var supportsDelta = false
+    private var supportsLogging = false
     private val contour = SrWire.Contour()
     private var sentTheme: SrTheme? = null
     @Volatile private var uid = -1
@@ -198,6 +199,7 @@ internal class SrTransport(
         supportsViewport = info.getBoolean(SrWire.VIEWPORT)
         supportsLightBackground = info.getBoolean(SrWire.LIGHT_BACKGROUND)
         supportsDelta = info.getBoolean(SrWire.CONTOUR_DELTA)
+        supportsLogging = info.getBoolean(SrWire.LOG_MODE)
         scene = renderer
         renderer.linkToDeath({
             ended.countDown()
@@ -228,6 +230,7 @@ internal class SrTransport(
         if (!currentTarget(requested != null)) return
         check(surface.isValid) { "SR target was destroyed before attachment epoch=$epoch" }
         send(SrWire.ATTACH, request.apply {
+            if (supportsLogging) putBoolean(SrWire.LOG_MODE, DiagnosticLogPolicy.extended())
             putParcelable("surface", surface)
             requested?.put(this)
             putString("model", settings.model.name)
@@ -273,6 +276,14 @@ internal class SrTransport(
             putLong("expiry", expiry)
         })
         contour.accepted(epoch, id, offset, stroke, samples, expiry)
+    }
+
+    fun loggingChanged(epoch: Long) {
+        if (supportsLogging && current == epoch && !retiring) {
+            send(SrWire.LOGGING, SrWire.identify(epoch).apply {
+                putBoolean(SrWire.LOG_MODE, DiagnosticLogPolicy.extended())
+            })
+        }
     }
 
     fun park() {

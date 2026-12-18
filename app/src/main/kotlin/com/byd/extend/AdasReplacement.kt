@@ -123,10 +123,14 @@ internal class AdasReplacement(
         if (actual.kind != AdasKind.Missing) {
             // A late success or a rejected removal/update can already be safe. Never delete
             // an installed package on replay, even if its package name looks familiar.
-            val hashes = device.files().map(AdasPackage::hash)
+            val files = device.files()
+            val hashes = files.map(AdasPackage::hash)
             val previous = entry.before.takeIf { it.isNotEmpty() }?.let(store::open)
-            val snapshot = previous?.takeIf { store.matches(it, hashes) } ?: store.open(entry.after)
-            requireInstalled(snapshot, hashes)
+            when {
+                previous != null && store.matches(previous, hashes) -> requireInstalled(previous, hashes)
+                entry.after == AdasStore.INCOMING -> store.verifyCompletedInstall(actual, files.singleOrNull(), hashes)
+                else -> requireInstalled(store.open(entry.after), hashes)
+            }
         } else if (entry.before.isNotEmpty()) {
             val rollback = store.open(entry.before)
             requireSnapshot(rollback)

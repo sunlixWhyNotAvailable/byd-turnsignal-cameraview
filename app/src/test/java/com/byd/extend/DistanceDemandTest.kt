@@ -9,7 +9,7 @@ import org.junit.Test
 class DistanceDemandTest {
     @Test fun manualHidingAndAppPagesPauseOnlyTheMeasurements() {
         for (format in DistanceDisplayFormat.values()) {
-            val widget = DistanceWidgetSettings(enabled = true, format = format)
+            val widget = DistanceWidgetSettings(enabled = true, tablet = DistanceWidgetProfile(format = format))
             val hidden = widget.copy(hiddenByButton = true)
             assertEquals(Demand.LIVE, widget.distanceDemand(true, false, false))
             assertEquals(Demand.PAUSED, hidden.distanceDemand(true, false, false))
@@ -29,7 +29,7 @@ class DistanceDemandTest {
     }
 
     @Test fun noObstacleStillListensForTheNextObject() {
-        val widget = DistanceWidgetSettings(enabled = true, tabletSr = true, format = DistanceDisplayFormat.Obstacles)
+        val widget = DistanceWidgetSettings(enabled = true, tabletSr = true)
         assertFalse(widget.visible(true, true, List(8) { null }))
         assertEquals(Demand.LIVE, widget.distanceDemand(true, false, false))
         assertTrue(widget.visible(true, true, List(8) { if (it == 5) 25.0 else null }))

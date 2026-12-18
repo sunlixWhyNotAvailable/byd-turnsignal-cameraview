@@ -38,7 +38,7 @@ internal fun SrSceneDialog(
 ) {
     var busy by remember(ready) { mutableStateOf(false) }
     val editable = ready && !busy
-    var draft by rememberSaveable(stateSaver = sceneSaver) { mutableStateOf(settings.sr) }
+    var draft by rememberSaveable(settings.target, stateSaver = sceneSaver) { mutableStateOf(settings.sr) }
     var reset by rememberSaveable { mutableIntStateOf(0) }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize(.95f)) {
@@ -101,13 +101,13 @@ internal fun SrSceneDialog(
                         .background(palette.panelAlt).padding(8.dp)) {
                         BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             if (!ready) {
-                                AdasRequiredMessage(palette, strings)
+                                AdasRequiredMessage(palette, strings, onManage)
                                 return@BoxWithConstraints
                             }
                             val aspect = SrSceneSettings.ASPECT
                             val w = minOf(maxWidth.value, maxHeight.value * aspect)
-                            SrLiveView(settings.copy(sr = draft), radius, Modifier.size(w.dp, (w / aspect).dp),
-                                1f, palette, strings, editing = true) { busy = it }
+                            SrLiveView(settings.withScene(draft), radius, Modifier.size(w.dp, (w / aspect).dp),
+                                1f, palette, strings, onManage, editing = true) { busy = it }
                         }
                     }
                 }
@@ -148,7 +148,7 @@ private fun SrSlider(title: String, value: Int, range: IntRange, palette: UiPale
 
 @Composable
 internal fun SrLiveView(settings: DistanceWidgetSettings, radius: Float, modifier: Modifier, scale: Float,
-    palette: UiPalette, strings: UiStrings, editing: Boolean = false, onBusy: (Boolean) -> Unit = {}) {
+    palette: UiPalette, strings: UiStrings, onManage: () -> Unit, editing: Boolean = false, onBusy: (Boolean) -> Unit = {}) {
     val status = DistanceWidgetUiFeed.scene
     var widget by remember { mutableStateOf<SrWidgetSurface?>(null) }
     var state by remember { mutableIntStateOf(SrWire.LOADING) }
@@ -186,11 +186,14 @@ internal fun SrLiveView(settings: DistanceWidgetSettings, radius: Float, modifie
         if (!status.vehicleOn || state != SrWire.READY) {
             Column(Modifier.fillMaxSize().background(Color(0xff11151b)), verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally) {
+                if (status.target == widget?.ticket && status.vehicleOn && status.cause == "install") {
+                    AdasRequiredMessage(palette, strings, onManage)
+                    return@Column
+                }
                 if (busy) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                 Text(strings.distanceText(when {
                     !status.vehicleOn -> R.string.distance_sr_power
                     busy -> R.string.distance_sr_reloading
-                    status.cause == "install" -> R.string.distance_sr_install
                     else -> R.string.distance_sr_ended
                 }), fontSize = 14.sp, color = Color.White)
                 if (status.vehicleOn && state == SrWire.ERROR) {

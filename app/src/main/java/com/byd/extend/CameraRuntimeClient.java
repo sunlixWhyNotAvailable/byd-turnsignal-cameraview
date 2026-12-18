@@ -24,6 +24,7 @@ final class CameraRuntimeClient {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Consumer<String> events;
     private final SharedPreferences settings;
+    private final String apkMarker;
     private IBinder shell;
     private IBinder camera;
     private IBinder attemptedShell;
@@ -71,14 +72,17 @@ final class CameraRuntimeClient {
         boolean feedback = target.containsKey("stall") || target.containsKey("presented");
         if (!feedback) sceneTarget = target;
         CameraRuntimeClient client = sceneClient;
-        if (client != null) client.handler.post(() -> {
+        if (client == null) return;
+        IBinder owner = client.attachment();
+        client.handler.post(() -> {
             if (client.detached) return;
-            if (feedback) client.sendSceneFeedback(target);
+            if (feedback) client.sendSceneFeedback(target, owner);
             else if (sceneTarget == target) client.sendSceneTarget();
         });
     }
-    private synchronized void sendSceneFeedback(Bundle data) {
-        if (distancePreview) command(CameraRuntimeHost.SR_PREVIEW, false, "", data);
+    private synchronized void sendSceneFeedback(Bundle data, IBinder owner) {
+        if (owner != null && owner == attachment() && distancePreview)
+            command(CameraRuntimeHost.SR_PREVIEW, false, "", data);
     }
     private synchronized void sendSceneTarget() {
         Bundle target = sceneTarget;
@@ -148,29 +152,35 @@ final class CameraRuntimeClient {
     private final SharedPreferences.OnSharedPreferenceChangeListener preferenceListener =
             (prefs, key) -> scheduleSettingsSync();
     private final Runnable preferenceSync = this::syncPreferenceEdits;
-    private final Binder callback = new Binder() {
+    private volatile Attachment callback;
+
+    IBinder attachment() { return detached ? null : callback; }
+
+    private final class Attachment extends Binder {
         @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
             if (Binder.getCallingUid() != 2000) throw new SecurityException("camera runtime sender denied");
             data.enforceInterface(CameraRuntimeHost.CALLBACK);
+            if (this != attachment()) return false;
             if (code == CameraRuntimeHost.EVENT) {
                 String line = data.readString();
-                handler.post(() -> { if (!detached) events.accept(line); });
+                handler.post(() -> { if (this == attachment()) events.accept(line); });
             } else if (code == CameraRuntimeHost.DISTANCE_FRAME) {
+                long ticket = distanceFrames.ticket();
                 Bundle frame = data.readBundle(getClass().getClassLoader());
-                if (!detached && frame != null) distanceFrames.offer(frame);
+                if (this == attachment() && frame != null) distanceFrames.offerIfCurrent(ticket, frame);
             } else if (code == CameraRuntimeHost.PREFERENCES) {
                 data.readBundle(getClass().getClassLoader());
-                handler.post(() -> settingsChanged("sync"));
+                handler.post(() -> { if (this == attachment()) settingsChanged("sync"); });
             } else if (code == CameraRuntimeHost.AVM_CONFIG) {
-                writeAvmConfig(reply);
+                writeAvmConfig(reply, this);
             } else return false;
             return true;
         }
-    };
+    }
 
-    private void writeAvmConfig(Parcel reply) {
+    private void writeAvmConfig(Parcel reply, Attachment owner) {
         FutureTask<StockAvmPreview.Config> task = new FutureTask<>(() -> {
-            if (detached) throw new IllegalStateException("camera runtime detached");
+            if (owner != attachment()) throw new IllegalStateException("camera runtime attachment expired");
             return StockAvmPreview.readConfig(context, (stage, detail) -> {
                 try { deliverEvent(new org.json.JSONObject().put("kind", "stock_avm_config_stage")
                         .put("stage", stage).put("detail", detail).toString()); }
@@ -180,7 +190,7 @@ final class CameraRuntimeClient {
         try {
             if (!mainHandler.post(task)) throw new IllegalStateException("app main handler unavailable");
             StockAvmPreview.Config config = task.get(10, TimeUnit.SECONDS);
-            if (detached) throw new IllegalStateException("camera runtime detached");
+            if (owner != attachment()) throw new IllegalStateException("camera runtime attachment expired");
             reply.writeNoException();
             reply.writeInt(1);
             config.writeToParcel(reply);
@@ -202,6 +212,7 @@ final class CameraRuntimeClient {
     CameraRuntimeClient(Context context, Handler handler, Consumer<String> events) {
         this.context = context.getApplicationContext();
         this.handler = handler;
+        apkMarker = TurnSignalController.currentApkMarker(this.context);
         sceneClient = this;
         this.events = events;
         settings = context.getSharedPreferences("settings", Context.MODE_PRIVATE);
@@ -245,8 +256,14 @@ final class CameraRuntimeClient {
             // A retained host may belong to the previous APK. The existing launcher replaces it.
             TurnSignalController.Ping ping = TurnSignalController.ping(candidate);
             if (!ping.healthy()) {
-                shell = null; camera = null;
+                disconnect();
                 return unavailable("camera helper unavailable: " + ping.error);
+            }
+            if (TurnSignalController.shouldReplaceInstalledHelper(ping, apkMarker, settings)) {
+                disconnect();
+                attemptedShell = null;
+                terminalInitialization = false;
+                return unavailable("camera helper APK mismatch: expected=" + apkMarker + " actual=" + ping.apkIdentity);
             }
             if (attemptedShell != candidate) {
                 attemptedShell = candidate;
@@ -286,6 +303,9 @@ final class CameraRuntimeClient {
                 return false;
             }
             if (shell == candidate && camera != null && camera.isBinderAlive()) return true;
+            disconnect();
+            Attachment owner = new Attachment();
+            callback = owner;
             Parcel data = Parcel.obtain(), reply = Parcel.obtain();
             try {
                 data.writeInterfaceToken(TurnSignalShellProtocol.DESCRIPTOR);
@@ -315,21 +335,36 @@ final class CameraRuntimeClient {
                 }
                 if (recordingWidgetEditing && visible) command(CameraRuntimeHost.RECORDING_WIDGET_EDITOR, true, "", null);
                 command(CameraRuntimeHost.SR_PACKAGE, false, "", null);
-                handler.post(this::platformAttached);
-                MotionDetectorClient.notifyCameraHostReady(context);
-                // A new host needs the viewing capability registered again, without a polling loop.
-                com.byd.extend.remote.CameraViewingController.get(context).workerReconfigured();
-                return camera != null && camera.isBinderAlive()
-                        || unavailable("camera endpoint died while completing attachment");
+                if (callback != owner || !endpoint.isBinderAlive()) {
+                    disconnect();
+                    return unavailable("camera endpoint lost while completing attachment");
+                }
+                UpdateHintRuntime.get(context).setDisplayReader(this);
+                handler.post(() -> platformAttached(owner));
+                return true;
             } finally { data.recycle(); reply.recycle(); }
         } catch (Exception error) {
-            shell = null; camera = null;
+            disconnect();
             terminalInitialization = error instanceof CameraRuntimeFailure
                     && ((CameraRuntimeFailure) error).errorCode == TurnSignalShellProtocol.CAMERA_INIT_TERMINAL;
             lastConnectFailure = com.byd.extend.remote.CameraViewingDiagnostics.describe(error);
             failure("camera_runtime_attach_failed", error);
             return false;
         }
+    }
+
+    private void disconnect() {
+        shell = null;
+        camera = null;
+        if (callback == null) return;
+        callback = null;
+        distanceFrames.control(DistanceWidgetUiFeed::disconnected);
+        UpdateHintRuntime.get(context).clearDisplayReader(this);
+        lastVehiclePowerState = null;
+        lastVehiclePowerKnown = lastVehiclePowerOff = false;
+        lastVehiclePowerSourceEpoch = lastVehiclePowerRevision = -1;
+        lastVehiclePowerFailureCount = 0;
+        if (vehiclePowerListener != null) vehiclePowerListener.accept(false, false);
     }
 
     private boolean unavailable(String reason) {
@@ -430,17 +465,17 @@ final class CameraRuntimeClient {
         if (pano != null) pano.reportStatus();
     }
 
-    Bundle readUpdateDisplayState() throws Exception {
+    Bundle readUpdateDisplayState(IBinder owner) throws Exception {
         IBinder target;
         synchronized (this) {
-            if (detached || shell == null) throw new IllegalStateException("Update display reader: helper not attached");
+            if (owner != attachment() || shell == null) throw new IllegalStateException("Update display attachment expired");
             target = shell;
         }
         Parcel data = Parcel.obtain(), reply = Parcel.obtain();
         try {
             data.writeInterfaceToken(TurnSignalShellProtocol.DESCRIPTOR);
             data.writeInt(CameraRuntimeHost.UPDATE_DISPLAY_STATE);
-            data.writeStrongBinder(callback);
+            data.writeStrongBinder(owner);
             if (!target.transact(TurnSignalShellProtocol.TX_CAMERA_RUNTIME, data, reply, 0))
                 throw new IllegalStateException("Update display read unsupported by attached helper");
             reply.readException();
@@ -450,8 +485,8 @@ final class CameraRuntimeClient {
         } finally { data.recycle(); reply.recycle(); }
     }
 
-    private synchronized void platformAttached() {
-        if (detached || shell == null) return;
+    private synchronized void platformAttached(Attachment owner) {
+        if (owner != attachment() || camera == null || !camera.isBinderAlive()) return;
         AdasInstaller.attached(context);
         if (cluster == null)
             cluster = new ClusterFullscreenController(context, settings, handler, this::platformEvent);
@@ -474,7 +509,11 @@ final class CameraRuntimeClient {
         }
         // Reconcile current state after a process gap; do not recreate live cameras or tracks.
         platformCommand(CameraRuntimeHost.POWER, 0, "");
+        if (owner != attachment()) return;
         platformCommand(CameraRuntimeHost.NAV_VOLUME, 0, "");
+        if (owner != attachment()) return;
+        MotionDetectorClient.notifyCameraHostReady(context);
+        com.byd.extend.remote.CameraViewingController.get(context).workerReconfigured();
         nativePanorama.visibility(false, false);
         if (pano == null) {
             pano = new OemCameraVisibilityRuntime(context, handler,
@@ -492,8 +531,8 @@ final class CameraRuntimeClient {
         if (runtime != null) runtime.reconcile();
     }
 
-    synchronized void acceptPlatformEvent(String line) {
-        if (detached || line == null) return;
+    synchronized void acceptPlatformEvent(String line, IBinder owner) {
+        if (owner == null || owner != attachment() || line == null) return;
         try {
             String kind = new JSONObject(line).optString("kind");
             if ("camera_vehicle_power_state".equals(kind)) {
@@ -573,7 +612,7 @@ final class CameraRuntimeClient {
         // The existing global helper shutdown resolves unattached hosts as well.
         // Never initialize camera sources merely to shut the application down.
         if (shell != null) command(CameraRuntimeHost.STOP, false, "", null);
-        shell = null; camera = null;
+        disconnect();
         attemptedShell = null;
         terminalInitialization = false;
         reconcilePackage = true;
@@ -582,9 +621,7 @@ final class CameraRuntimeClient {
     synchronized void detach() {
         detached = true;
         if (sceneClient == this) sceneClient = null;
-        distanceFrames.control(DistanceWidgetUiFeed::disconnected);
         nativePanorama.close();
-        UpdateHintRuntime.get(context).clearDisplayReader(this);
         vehiclePowerListener = null;
         settings.unregisterOnSharedPreferenceChangeListener(preferenceListener);
         handler.removeCallbacks(preferenceSync);
@@ -600,7 +637,7 @@ final class CameraRuntimeClient {
             packageRegistered = false;
         }
         if (shell != null) command(CameraRuntimeHost.DETACH, false, "", null);
-        shell = null; camera = null;
+        disconnect();
     }
 
     private Bundle command(int operation, boolean flag, String scope, Bundle bundle) {
@@ -660,7 +697,7 @@ final class CameraRuntimeClient {
             return operation == CameraRuntimeHost.SETTINGS
                     ? reply.readBundle(getClass().getClassLoader()) : Bundle.EMPTY;
         } catch (Exception error) {
-            if (operation != CameraRuntimeHost.NATIVE_DIRECTION_ACK && operation != CameraRuntimeHost.SR_PREVIEW) { shell = null; camera = null; }
+            if (operation != CameraRuntimeHost.NATIVE_DIRECTION_ACK && operation != CameraRuntimeHost.SR_PREVIEW) { disconnect(); }
             failure("camera_runtime_command_failed_" + operation, error);
             return null;
         } finally { data.recycle(); reply.recycle(); }

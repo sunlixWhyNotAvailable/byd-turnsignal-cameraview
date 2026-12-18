@@ -103,10 +103,6 @@ internal class AdasStore(private val root: File, private val bytes: Long = AdasP
     }
 
     fun open(key: String): Snapshot {
-        if (key == INCOMING) {
-            AdasPackage.verify(staged, bytes, digest)
-            return Snapshot(key, listOf(staged))
-        }
         require(key.matches(Regex("(stock|previous)-[a-f0-9]{64}")))
         val dir = File(root, key)
         val hashes = hashes(dir)
@@ -132,6 +128,11 @@ internal class AdasStore(private val root: File, private val bytes: Long = AdasP
                 setProperty("action", pending.action.name)
                 setProperty("before", pending.before)
                 setProperty("after", pending.after)
+                if (pending.after == INCOMING) {
+                    setProperty("revision", AdasPackage.REVISION.toString())
+                    setProperty("bytes", bytes.toString())
+                    setProperty("digest", digest)
+                }
             }.store(file, null)
         }
     }
@@ -140,6 +141,20 @@ internal class AdasStore(private val root: File, private val bytes: Long = AdasP
         val props = Properties().apply { journal.inputStream().use { load(it) } }
         return Pending(AdasAction.valueOf(props.getProperty("action")), props.getProperty("before"),
             props.getProperty("after"))
+    }
+
+    // Recovery only checks the installed APK. Never install a file based on journal metadata.
+    fun verifyCompletedInstall(actual: AdasIdentity, file: File?, hashes: List<String>) {
+        val props = Properties().apply { journal.inputStream().use { load(it) } }
+        // r1 was the only catalogue shipped before the journal recorded its target.
+        val legacy = listOf("revision", "bytes", "digest").none { props.containsKey(it) }
+        val revision = if (legacy) 1 else props.getProperty("revision")?.toIntOrNull()
+        val size = if (legacy) 849861537L else props.getProperty("bytes")?.toLongOrNull()
+        val expected = if (legacy) "0178dfadbc116c7a51dd37dd01c7fe9f6801f024742a48de35e45aca23db334d"
+            else props.getProperty("digest")
+        if (file == null || !actual.compatible || actual.revision != revision || file.length() != size ||
+            hashes.size != 1 || hashes.single() != expected)
+            throw AdasFailure(AdasProblem.Verification, "ADAS recovery readback mismatch for revision=$revision, actual=$actual")
     }
 
     fun finish() { Files.deleteIfExists(journal.toPath()) }

@@ -4706,13 +4706,17 @@ final class TurnSignalController {
     }
 
     private boolean shouldReplaceInstalledHelper(Ping ping) {
+        return shouldReplaceInstalledHelper(ping, apkMarker, settings);
+    }
+
+    static boolean shouldReplaceInstalledHelper(Ping ping, String apkMarker, SharedPreferences settings) {
         if (ping.healthy() && ping.apkIdentity != null && !ping.apkIdentity.isEmpty()
                 && !apkMarker.endsWith(":unknown")) return !apkMarker.equals(ping.apkIdentity);
         String previous = settings.getString("helper_apk_marker", "");
         return !previous.isEmpty() && !previous.equals(apkMarker);
     }
 
-    private static String currentApkMarker(Context context) {
+    static String currentApkMarker(Context context) {
         try {
             long updated = context.getPackageManager()
                     .getPackageInfo(context.getPackageName(), 0).lastUpdateTime;

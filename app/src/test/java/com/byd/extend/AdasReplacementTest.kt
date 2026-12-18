@@ -13,7 +13,7 @@ class AdasReplacementTest {
 
     private val stock = AdasIdentity(AdasKind.Original, 72, token = "stock")
     private val older = AdasIdentity(AdasKind.Legacy, 103, token = "older")
-    private val mod = AdasIdentity(AdasKind.Current, 103, 1, token = "current")
+    private val mod = AdasIdentity(AdasKind.Current, 103, AdasPackage.REVISION, token = "current")
     private val absent = AdasIdentity(AdasKind.Missing)
     private val assets by lazy { temp.newFolder("device") }
     private val incoming by lazy { temp.newFile("verified.apk").apply { writeText(mod.token) } }
@@ -68,13 +68,18 @@ class AdasReplacementTest {
 
     @Test fun classifyBySignerProvidersProtocolAndRevision() {
         fun kind(signature: String = "extend", providers: Boolean = true, version: Long = 103,
-                 revision: Int = 1, protocol: Int = SrWire.VERSION) =
+                 revision: Int = AdasPackage.REVISION, protocol: Int = SrWire.VERSION) =
             AdasPackage.classify(signature, "extend", providers, version, revision, protocol)
         assertEquals(AdasKind.Original, kind(AdasPackage.OEM, false, 72))
         assertEquals(AdasKind.Original, kind(AdasPackage.OEM, false))
         assertEquals(AdasKind.Legacy, kind(revision = 0, protocol = 0))
         assertEquals(AdasKind.Current, kind())
-        assertEquals(AdasKind.Newer, kind(revision = 2))
+        val r1 = AdasIdentity(kind(revision = 1), 103, 1)
+        assertTrue(AdasUi(installed = r1).ready)
+        assertTrue(r1.allows(AdasAction.Update, false))
+        assertFalse(AdasUi(installed = older).ready)
+        assertFalse(AdasUi(installed = AdasIdentity(kind(revision = 1, protocol = 1), 103, 1)).ready)
+        assertEquals(AdasKind.Newer, kind(revision = AdasPackage.REVISION + 1))
         assertEquals(AdasKind.Unknown, kind("third party"))
         assertEquals(AdasKind.Unknown, kind(providers = false))
         assertEquals(AdasKind.Unknown, kind(protocol = 1))
@@ -209,6 +214,17 @@ class AdasReplacementTest {
         assertFalse(store.interrupted)
         assertEquals(mod, current)
         assertFalse("remove" in events)
+    }
+
+    @Test fun lateSuccessIsCheckedAgainstTheTransactionEvenAfterTheCatalogueChanges() {
+        val dir = temp.newFolder("pending-install")
+        setup(mod)
+        val transaction = AdasStore(dir, incoming.length(), AdasPackage.hash(incoming))
+        transaction.begin(AdasStore.Pending(AdasAction.Update, "", AdasStore.INCOMING))
+        val updated = AdasStore(dir)
+        AdasReplacement(phone, updated) {}.run(AdasAction.Recover, absent) {}
+        assertFalse(updated.interrupted)
+        assertEquals(listOf("pause", "resume"), events)
     }
 
     @Test fun failedRestorationReturnsTheWorkingModification() {

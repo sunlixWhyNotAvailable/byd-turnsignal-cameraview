@@ -27,7 +27,8 @@
     <string name="distance_sr_dusk">"黄昏"</string>
     <string name="distance_sr_night">"夜间"</string>
     <string name="adas_installation">"安装 ADAS 场景"</string>
-    <string name="adas_required">"请安装适用于 BYD Extend 的 ADAS 软件包以查看场景。"</string>
+    <string name="adas_required">"点按打开 ADAS 场景安装窗口。"</string>
+    <string name="adas_download_size">"待下载"</string>
     <string name="adas_package">"已安装的软件包"</string>
     <string name="adas_install_info">"此场景需要适用于 BYD Extend 的 ADAS 软件包。替换前，应用会下载并验证软件包，然后备份原始安装包。"</string>
     <string name="adas_replace_warning">"替换后，原应用的数据和设置可能会丢失。"</string>

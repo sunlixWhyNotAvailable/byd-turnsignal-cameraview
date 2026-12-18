@@ -10,6 +10,20 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest = Config.NONE, sdk = 33)
 public class AvasRecoveryControlParcelTest {
+    @Test public void sameBuildNumberRequiresCurrentInstalledApk() {
+        android.content.SharedPreferences prefs = org.robolectric.RuntimeEnvironment.getApplication()
+                .getSharedPreferences("helper_identity", 0);
+        String current = "/base.apk:42";
+        TurnSignalController.Ping installed = new TurnSignalController.Ping(
+                new android.os.Binder(), 74, 143, 7, "", current);
+        assertTrue(TurnSignalController.shouldReplaceInstalledHelper(installed, "/base.apk:43", prefs));
+        assertTrue(TurnSignalController.shouldReplaceInstalledHelper(installed, "/other.apk:42", prefs));
+        prefs.edit().putString("helper_apk_marker", "/old.apk:41").commit();
+        assertFalse(TurnSignalController.shouldReplaceInstalledHelper(installed, current, prefs));
+        assertTrue(TurnSignalController.shouldReplaceInstalledHelper(
+                new TurnSignalController.Ping(installed.binder, 74, 143, 7, ""), current, prefs));
+    }
+
     @Test public void guardReadinessRequiresNewCompatibleProcessEvenAfterServiceMiss() throws Exception {
         LocalAdbClient.Result miss = LocalAdbClient.Result.failed("shell_exit_1",
                 "child_pid=8\nservice_list_exit=0\nservice_unconfirmed", 1, "");

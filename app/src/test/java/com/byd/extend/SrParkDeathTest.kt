@@ -62,7 +62,7 @@ class SrParkDeathTest {
         fun show(id: Long, scene: SrSceneSettings, display: DistanceTarget = DistanceTarget.Tablet) {
             val output = if (display == DistanceTarget.Cluster) clusterSurface else surface
             session.show(SrSession.Target(id, output, scene), DistanceFrame.unavailable(0, 0, "test"),
-                DistanceWidgetSettings(target = display, tabletSr = true, clusterSr = true, sr = scene))
+                DistanceWidgetSettings(target = display, tabletSr = true, clusterSr = true).withScene(scene))
             drain()
         }
         val receive = SrSession::class.java.getDeclaredMethod("receive", Long::class.javaPrimitiveType,

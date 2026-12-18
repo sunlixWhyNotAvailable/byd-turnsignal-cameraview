@@ -76,7 +76,7 @@ internal class SrSession(
             recovery.demand(next.id)
             start(next)
         } else target = next
-        if (stage != SrWire.ERROR) queue.offer(Sample(epoch, frame, settings.copy(sr = next.settings)))
+        if (stage != SrWire.ERROR) queue.offer(Sample(epoch, frame, settings.withScene(next.settings)))
     }
 
     private fun start(next: Target) {
@@ -312,6 +312,15 @@ internal class SrSession(
     }
 
     private var suspended = true
+    fun loggingChanged() {
+        if (target == null) return
+        val ticket = epoch
+        worker.post {
+            try { if (ticket == epoch) transport?.loggingChanged(ticket) }
+            catch (e: Exception) { handler.post { report("sr_logging epoch=$ticket", e) } }
+        }
+    }
+
     fun hide(release: Boolean, restarting: Boolean = false) {
         if (!restarting) recovery.hidden()
         if (target == null && (!release || suspended)) return

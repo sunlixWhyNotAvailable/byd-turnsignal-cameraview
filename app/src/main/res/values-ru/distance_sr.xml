@@ -27,7 +27,8 @@
     <string name="distance_sr_dusk">"Сумерки"</string>
     <string name="distance_sr_night">"Ночь"</string>
     <string name="adas_installation">"Установка ADAS-сцены"</string>
-    <string name="adas_required">"Чтобы увидеть сцену, установите пакет ADAS для BYD Extend."</string>
+    <string name="adas_required">"Нажмите, чтобы открыть окно установки сцены ADAS."</string>
+    <string name="adas_download_size">"Для загрузки"</string>
     <string name="adas_package">"Установленный пакет"</string>
     <string name="adas_install_info">"Для работы сцены нужен пакет ADAS для BYD Extend. Перед заменой приложение загрузит и проверит пакет и сохранит копию оригинала."</string>
     <string name="adas_replace_warning">"После замены данные и настройки оригинального приложения могут быть потеряны."</string>

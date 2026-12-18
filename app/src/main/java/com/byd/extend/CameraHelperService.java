@@ -979,7 +979,6 @@ public final class CameraHelperService extends Service {
         ensureHelperCreated();
         UpdateHintRuntime updates = UpdateHintRuntime.get(this);
         CameraRuntimeClient updateSource = cameraRuntime;
-        updates.setDisplayReader(updateSource);
         updateSource.setVehiclePowerListener((known, off) -> {
             weatherRuntime.vehiclePowerChanged(known, off);
             updates.vehiclePowerChanged(updateSource, known, off);
@@ -2373,8 +2372,10 @@ public final class CameraHelperService extends Service {
         if (line.contains("avas_microphone_status") || line.contains("avas_status")
                 || line.contains("helper_ping_failed"))
             WeatherRefreshAccessibilityService.microphoneEvent(line);
+        CameraRuntimeClient source = cameraRuntime;
+        IBinder attachment = source == null ? null : source.attachment();
         postRuntime(() -> {
-            if (cameraRuntime != null) cameraRuntime.acceptPlatformEvent(line);
+            if (cameraRuntime != null) cameraRuntime.acceptPlatformEvent(line, attachment);
             if (line.contains("\"distance_sr_hidden\"")) {
                 int reason = line.contains("\"install\"") ? R.string.distance_sr_install : R.string.distance_sr_ended;
                 mainHandler.post(() -> Toast.makeText(this, runtimeText(this, reason), Toast.LENGTH_LONG).show());

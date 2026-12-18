@@ -9,6 +9,9 @@ public final class SrWire {
     public static final String SR="com.byd.sr", APP="com.byd.extend", AUTH=SR+".extend.scene";
     public static final String TOKEN="com.byd.extend.distance.SR1";
     public static final int VERSION=2, ATTACH=1, FRAME=2, PARK=3, RELEASE=4, STATUS=5, PAINT=6, THEME=7;
+    // Optional. Only send LOGGING to owners advertising LOG_MODE in open().
+    public static final int LOGGING=8;
+    public static final String LOG_MODE="srExtendedLogsV1";
     public static final int MAX_STROKE_DP=24;
     public static final String THEME_MODE="theme";
     public static final int WIDTH=1920, HEIGHT=1080;
@@ -103,10 +106,7 @@ public final class SrWire {
     }
     public static Bundle attachment(long generation, String mode, boolean light, boolean supportsLight) {
         Bundle data=lighting(generation,mode);
-        if(light) {
-            if(!supportsLight) throw new UnsupportedOperationException("SR provider lacks "+LIGHT_BACKGROUND);
-            data.putBoolean(LIGHT_BACKGROUND,true);
-        }
+        if(light && supportsLight) data.putBoolean(LIGHT_BACKGROUND,true);
         return data;
     }
     public static void check(Bundle data) {

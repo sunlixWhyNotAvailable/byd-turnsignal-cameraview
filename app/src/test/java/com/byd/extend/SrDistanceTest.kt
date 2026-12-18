@@ -26,14 +26,14 @@ class SrDistanceTest {
         assertEquals(settings, DistanceWidgetSettings.decode(settings.encode()))
     }
 
-    @Test fun changingOneModeOrStyleKeepsTheOtherDisplayAndSharesTheScene() {
+    @Test fun changingOneModeOrStyleKeepsTheOtherDisplayAndScene() {
         val tablet = DistanceWidgetSettings().selectSr(true)
         val cluster = tablet.copy(target = DistanceTarget.Cluster)
         assertFalse(cluster.usesSr)
         val diagram = cluster.withProfile(cluster.profile.copy(x = 28f, backgroundPercent = 73))
         val scene = diagram.selectSr(true)
         val changed = scene.withProfile(scene.profile.copy(x = 15.125f, y = 32f, sizePercent = 42,
-            transparency = 13, borderDp = 8, borderColor = 0xff889900.toInt())).copy(sr = scene.sr.copy(zoom = 125))
+            transparency = 13, borderDp = 8, borderColor = 0xff889900.toInt())).withScene(scene.sr.copy(zoom = 125))
         assertEquals(diagram.profile, changed.diagramProfile)
         assertEquals(diagram.profile, changed.selectSr(false).profile)
         val back = changed.copy(target = DistanceTarget.Tablet)
@@ -44,8 +44,39 @@ class SrDistanceTest {
         assertTrue(loaded.usesSr)
         assertFalse(loaded.tabletSr)
         assertEquals(changed.profile, loaded.profile)
-        assertEquals(125, back.sr.zoom)
-        assertEquals(back.sr, loaded.sr)
+        assertEquals(tablet.sr, back.sr)
+        assertEquals(125, loaded.sr.zoom)
+        assertEquals(changed.sr, loaded.sr)
+    }
+
+    @Test fun oldSharedValuesInitializeEveryProfileAndSubsequentEditsStayLocal() {
+        val old = JSONObject(DistanceWidgetSettings().encode()).apply {
+            remove("clusterScene")
+            remove("clusterCarModel")
+            remove("clusterCarColor")
+            put("carModel", "sk24")
+            put("carColor", "black")
+            getJSONObject("sr").put("zoom", 125)
+            put("format", "Always")
+            for (key in listOf("tablet", "cluster", "srProfile", "clusterSrProfile")) getJSONObject(key).remove("format")
+        }
+        val original = DistanceWidgetSettings.decode(old.toString())
+        for (target in DistanceTarget.entries) for (sr in listOf(false, true)) {
+            val cfg = original.copy(target = target).selectSr(sr)
+            assertEquals(DistanceDisplayFormat.Always, cfg.format)
+            assertEquals("sk24", cfg.carModel)
+            assertEquals(125, cfg.sr.zoom)
+            val edited = cfg.withProfile(cfg.profile.copy(format = DistanceDisplayFormat.Obstacles))
+            val loaded = DistanceWidgetSettings.decode(edited.encode())
+            assertEquals(DistanceDisplayFormat.Obstacles, loaded.format)
+            assertEquals(DistanceDisplayFormat.Always, loaded.selectSr(!sr).format)
+            val other = DistanceTarget.entries.single { it != target }
+            assertEquals(DistanceDisplayFormat.Always, loaded.copy(target = other).selectSr(sr).format)
+        }
+        val cluster = original.copy(target = DistanceTarget.Cluster).withCar("uke", "white")
+        val roundTrip = DistanceWidgetSettings.decode(cluster.encode())
+        assertEquals("uke", roundTrip.carModel)
+        assertEquals("sk24", roundTrip.copy(target = DistanceTarget.Tablet).carModel)
     }
 
     @Test fun savedProfilesMatchingOldDefaultsAreNotMigrated() {
@@ -53,7 +84,7 @@ class SrDistanceTest {
             tablet = DistanceWidgetSettings().tablet.copy(y = 56f), cluster = DistanceWidgetProfile(),
             srProfile = DistanceWidgetProfile(sizePercent = 50, x = 0f, y = 56f, transparency = 30,
                 borderColor = 0xff54d898.toInt()),
-            sr = SrSceneSettings(width = 100, height = 100, zoom = 100, panY = 0, offset = 30, strokeDp = 3))
+            tabletScene = SrSceneSettings(width = 100, height = 100, zoom = 100, panY = 0, offset = 30, strokeDp = 3))
         val data = JSONObject(old.encode()).apply { remove("clusterSr"); remove("clusterSrProfile") }
         val loaded = DistanceWidgetSettings.decode(data.toString())
         assertEquals(old, loaded)
@@ -88,7 +119,7 @@ class SrDistanceTest {
             assertEquals(if (h == 100) 0f else 135f, crop.y, .001f)
             assertEquals(if (w == 100) 960f else 480f, crop.width, .001f)
             assertEquals(if (h == 100) 540f else 270f, crop.height, .001f)
-            val actual = defaults.copy(sr = sr).placement(defaults.profile, 1920f, 1080f)
+            val actual = defaults.withScene(sr).placement(defaults.profile, 1920f, 1080f)
             assertEquals(crop.width, actual.width, .001f)
             assertEquals(crop.height, actual.height, .001f)
             assertEquals(full, sr.viewport(full.width, full.height, true))
@@ -117,7 +148,7 @@ class SrDistanceTest {
 
     @Test fun preSrProfilesStillInheritTabletStyleAndKeepTheFullFrame() {
         val old = DistanceWidgetSettings(srProfile = null,
-            sr = SrSceneSettings(width = 100, height = 100, zoom = 100, panY = 0, offset = 30, strokeDp = 3),
+            tabletScene = SrSceneSettings(width = 100, height = 100, zoom = 100, panY = 0, offset = 30, strokeDp = 3),
             tablet = DistanceWidgetProfile(sizePercent = 22, transparency = 41,
             borderDp = 7, borderColor = 0xff776634.toInt(), x = 17.37f, y = 84f, backgroundPercent = 71))
         val legacy = JSONObject(old.encode()).apply {
@@ -125,6 +156,8 @@ class SrDistanceTest {
         }
         val loaded = DistanceWidgetSettings.decode(legacy.toString())
         assertEquals(old, loaded)
+        val edited = loaded.withProfile(loaded.profile.copy(format = DistanceDisplayFormat.Always, borderDp = 2))
+        assertEquals(loaded.selectSr(true).profile, DistanceWidgetSettings.decode(edited.encode()).selectSr(true).profile)
         val sr = loaded.selectSr(true)
         assertEquals(old.tablet.copy(sizePercent = 50, backgroundPercent = 100), sr.profile)
         assertEquals(DistanceWidgetFrame(0f, 0f, 1920f, 1080f), sr.sr.scene(1920f, 1080f))
@@ -145,11 +178,11 @@ class SrDistanceTest {
     @Test fun cropAffectsOnlyTheBoundsAndPanDoesNotChangePosition() {
         val sr = DistanceWidgetSettings().selectSr(true)
         val profile = sr.profile.copy(x = 100f, y = 100f)
-        val cropped = sr.copy(sr = sr.sr.copy(width = 40, height = 50))
+        val cropped = sr.withScene(sr.sr.copy(width = 40, height = 50))
         assertEquals(DistanceWidgetFrame(1536f, 810f, 384f, 270f), cropped.placement(profile, 1920f, 1080f))
         assertEquals(sr.sr.scene(1920f, 1080f), cropped.sr.scene(1920f, 1080f))
         assertEquals(cropped.placement(profile, 1920f, 1080f),
-            cropped.copy(sr = cropped.sr.copy(panX = 50, zoom = 170)).placement(profile, 1920f, 1080f))
+            cropped.withScene(cropped.sr.copy(panX = 50, zoom = 170)).placement(profile, 1920f, 1080f))
         for (car in SrCar.entries) for (paint in car.paints) {
             val selected = sr.sr.copy(model = car, paint = paint)
             assertEquals(selected, SrSceneSettings.decode(selected.encode()))

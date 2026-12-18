@@ -66,7 +66,7 @@ class DistanceHoldTest {
             assertEquals(0L, gate.deadline)
         }
         assertNull(reason(100))
-        assertNull(reason(110, widget.copy(format = DistanceDisplayFormat.Always)))
+        assertNull(reason(110, widget.withProfile(widget.profile.copy(format = DistanceDisplayFormat.Always))))
         assertEquals(0L, gate.deadline)
     }
 
@@ -114,7 +114,7 @@ class DistanceHoldTest {
         assertEquals(1, DistanceWidgetSettings.decode(old.toString()).holdSeconds)
         assertEquals(SrSceneSettings(strokeDp = 24), SrSceneSettings.decode(sr))
         for (mode in SrTheme.entries) for (background in SrBackground.entries) {
-            val preset = widget.selectSr(true).copy(sr = SrSceneSettings(theme = mode, background = background, strokeDp = 24),
+            val preset = widget.selectSr(true).copy(tabletScene = SrSceneSettings(theme = mode, background = background, strokeDp = 24),
                 holdSeconds = 5, cluster = defaults.cluster.copy(sizePercent = 36))
             val decoded = DistanceWidgetSettings.decode(preset.encode())
             assertEquals(preset, decoded)
