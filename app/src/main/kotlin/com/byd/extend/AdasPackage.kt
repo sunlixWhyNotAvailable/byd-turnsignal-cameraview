@@ -24,8 +24,30 @@ internal class AdasFailure(val problem: AdasProblem, message: String, cause: Thr
 
 internal data class AdasIdentity(
     val kind: AdasKind, val version: Long = 0, val revision: Int = 0,
-    val token: String = "", val protected: Boolean = false, val installedBytes: Long? = null
+    val token: String = "", val installedBytes: Long? = null, val versionName: String? = null,
+    val system: Boolean = false, val updatedSystem: Boolean = false,
+    val user: Int = 0, val sharedUid: Boolean = false, val unknownReason: String? = null
 ) {
+    private val protectionReason get() = when {
+        updatedSystem -> "updated_system_app"
+        system -> "system_app"
+        user != 0 -> "non_owner_user"
+        sharedUid -> "shared_uid"
+        else -> null
+    }
+    val protected get() = protectionReason != null
+    val blockReason get() = protectionReason ?: unknownReason ?: if (kind == AdasKind.Unknown) "unknown_package" else "none"
+
+    fun inspectionFields(): Array<Any> {
+        if (kind == AdasKind.Missing) return arrayOf("stage", "identity", "package_type", kind.name)
+        return arrayOf(
+            "stage", "identity", "package_type", kind.name, "version_code", version,
+            "version_name", versionName.orEmpty(), "revision", revision,
+            "system", system, "updated_system_app", updatedSystem, "user", user, "shared_uid", sharedUid,
+            "protected", protected, "block_reason", blockReason, "unknown_reason", unknownReason ?: "none"
+        )
+    }
+
     // A catalogue update alone never retires a signed renderer speaking our protocol.
     val compatible get() = kind == AdasKind.Current || kind == AdasKind.Newer ||
         (kind == AdasKind.Legacy && revision > 0)
@@ -51,14 +73,21 @@ internal object AdasPackage {
     fun supported() = Build.VERSION.SDK_INT >= 32 && "arm64-v8a" in Build.SUPPORTED_ABIS
 
     fun classify(signer: String, extend: String, providers: Boolean, version: Long, revision: Int,
-                 protocol: Int): AdasKind = when {
-        signer == OEM -> AdasKind.Original
-        signer != extend || !providers || version != 103L -> AdasKind.Unknown
-        revision == 0 -> AdasKind.Legacy
-        revision < 0 || protocol != SrWire.VERSION -> AdasKind.Unknown
-        revision == REVISION -> AdasKind.Current
-        revision > REVISION -> AdasKind.Newer
-        else -> AdasKind.Legacy
+                 protocol: Int): AdasIdentity {
+        fun unknown(reason: String) = AdasIdentity(AdasKind.Unknown, version, revision, unknownReason = reason)
+        val kind = when {
+            signer == OEM -> AdasKind.Original
+            signer != extend -> return unknown("unrecognized_signer")
+            !providers -> return unknown("required_providers_unavailable")
+            version != 103L -> return unknown("unsupported_version")
+            revision == 0 -> AdasKind.Legacy
+            revision < 0 -> return unknown("invalid_revision")
+            protocol != SrWire.VERSION -> return unknown("unsupported_protocol")
+            revision == REVISION -> AdasKind.Current
+            revision > REVISION -> AdasKind.Newer
+            else -> AdasKind.Legacy
+        }
+        return AdasIdentity(kind, version, revision)
     }
 
     private fun digest(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
@@ -99,11 +128,12 @@ internal object AdasPackage {
         val info = try { pm.getPackageInfo(SrWire.SR, FLAGS) }
         catch (_: PackageManager.NameNotFoundException) { return AdasIdentity(AdasKind.Missing) }
         val app = requireNotNull(info.applicationInfo)
-        val blocked = app.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0 ||
-            app.uid / 100000 != 0 || info.sharedUserId != null
         val identity = identify(pm, info, File(app.sourceDir))
         val sizes = (listOf(app.sourceDir) + app.splitSourceDirs.orEmpty()).map { File(it).length() }
-        return identity.copy(token = "${app.uid}:${info.lastUpdateTime}:${app.sourceDir}", protected = blocked,
+        return identity.copy(token = "${app.uid}:${info.lastUpdateTime}:${app.sourceDir}", versionName = info.versionName,
+            system = app.flags and ApplicationInfo.FLAG_SYSTEM != 0,
+            updatedSystem = app.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP != 0,
+            user = app.uid / 100000, sharedUid = info.sharedUserId != null,
             installedBytes = sizes.takeIf { parts -> parts.all { it > 0 } }?.sum())
     }
 
@@ -124,6 +154,6 @@ internal object AdasPackage {
         val revision = marker.getProperty("revision", "0").toInt()
         val protocol = marker.getProperty("protocol", "0").toInt()
         val version = info.longVersionCode
-        return AdasIdentity(classify(key, extend, providers, version, revision, protocol), version, revision)
+        return classify(key, extend, providers, version, revision, protocol)
     }
 }

@@ -77,28 +77,73 @@ class AdasReplacementTest {
     }
 
     @Test fun classifyBySignerProvidersProtocolAndRevision() {
-        fun kind(signature: String = "extend", providers: Boolean = true, version: Long = 103,
-                 revision: Int = AdasPackage.REVISION, protocol: Int = SrWire.VERSION) =
+        fun identify(signature: String = "extend", providers: Boolean = true, version: Long = 103,
+                     revision: Int = AdasPackage.REVISION, protocol: Int = SrWire.VERSION) =
             AdasPackage.classify(signature, "extend", providers, version, revision, protocol)
-        assertEquals(AdasKind.Original, kind(AdasPackage.OEM, false, 72))
-        assertEquals(AdasKind.Original, kind(AdasPackage.OEM, false))
-        assertEquals(AdasKind.Legacy, kind(revision = 0, protocol = 0))
-        assertEquals(AdasKind.Current, kind())
-        val r1 = AdasIdentity(kind(revision = 1), 103, 1)
+        assertEquals(AdasKind.Original, identify(AdasPackage.OEM, false, 72).kind)
+        assertEquals(AdasKind.Original, identify(AdasPackage.OEM, false).kind)
+        assertEquals(AdasKind.Legacy, identify(revision = 0, protocol = 0).kind)
+        assertEquals(AdasKind.Current, identify().kind)
+        val r1 = identify(revision = 1)
         assertTrue(AdasUi(installed = r1).ready)
         assertTrue(r1.allows(AdasAction.Update, false))
         assertFalse(AdasUi(installed = older).ready)
-        assertFalse(AdasUi(installed = AdasIdentity(kind(revision = 1, protocol = 1), 103, 1)).ready)
-        assertEquals(AdasKind.Newer, kind(revision = AdasPackage.REVISION + 1))
-        assertEquals(AdasKind.Unknown, kind("third party"))
-        assertEquals(AdasKind.Unknown, kind(providers = false))
-        assertEquals(AdasKind.Unknown, kind(protocol = 1))
-        assertFalse(AdasIdentity(AdasKind.Newer).allows(AdasAction.Update, true))
-        assertFalse(stock.copy(protected = true).allows(AdasAction.Install, true))
-        assertFalse(AdasIdentity(AdasKind.Unknown).allows(AdasAction.Restore, true))
+        val newer = identify(revision = AdasPackage.REVISION + 1)
+        assertEquals(AdasKind.Newer, newer.kind)
+        assertFalse(newer.allows(AdasAction.Update, true))
+        for ((identity, reason) in listOf(
+            identify("third party") to "unrecognized_signer",
+            identify(providers = false) to "required_providers_unavailable",
+            identify(version = 72) to "unsupported_version",
+            identify(revision = -1) to "invalid_revision",
+            identify(revision = 1, protocol = 1) to "unsupported_protocol"
+        )) {
+            assertEquals(AdasKind.Unknown, identity.kind)
+            assertEquals(reason, identity.blockReason)
+            assertFalse(AdasUi(installed = identity).ready)
+            assertFalse(identity.allows(AdasAction.Restore, true))
+        }
         assertTrue(AdasUi(mod).ready)
         assertFalse(AdasUi(mod, pending = true).ready)
         assertFalse(AdasUi(older).ready)
+    }
+
+    @Test fun ordinaryJournalExplainsProtectedPackagesWithoutLoggingTheInstallationToken() {
+        val file = temp.newFile("helper-service-adas.jsonl")
+        val previous = DiagnosticLogPolicy.extended()
+        DiagnosticLogPolicy.configure(false)
+        val log = AsyncServiceLog({ file }, 0)
+        try {
+            val cases = listOf(
+                stock to "none", stock.copy(system = true) to "system_app",
+                stock.copy(updatedSystem = true) to "updated_system_app",
+                stock.copy(user = 10) to "non_owner_user", stock.copy(sharedUid = true) to "shared_uid"
+            )
+            (cases.map { it.first } + listOf(mod, absent)).forEachIndexed { i, identity ->
+                log.appendLifecycle("adas_package", i.toLong(), *identity.inspectionFields())
+            }
+            val done = java.util.concurrent.CountDownLatch(1)
+            log.flush(done::countDown)
+            assertTrue(done.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            val rows = file.readLines().map { org.json.JSONObject(it) }
+            assertEquals(cases.size + 2, rows.size)
+            cases.forEachIndexed { i, (identity, reason) ->
+                val row = rows[i]
+                assertEquals("Original", row.getString("package_type"))
+                assertEquals(72L, row.getLong("version_code"))
+                assertEquals(reason, row.getString("block_reason"))
+                assertEquals(reason == "none", identity.allows(AdasAction.Install, false))
+                assertEquals(reason != "none", row.getBoolean("protected"))
+                assertEquals(identity.system, row.getBoolean("system"))
+                assertEquals(identity.updatedSystem, row.getBoolean("updated_system_app"))
+                assertEquals(identity.sharedUid, row.getBoolean("shared_uid"))
+                assertEquals(identity.user, row.getInt("user"))
+                assertFalse(row.has("token"))
+            }
+            assertEquals(AdasPackage.REVISION, rows[cases.size].getInt("revision"))
+            assertEquals("Missing", rows.last().getString("package_type"))
+            assertFalse(rows.last().has("version_code"))
+        } finally { log.close(); DiagnosticLogPolicy.configure(previous) }
     }
 
     @Test fun originalAndSplitsSurviveInstallAndOfflineRestore() {

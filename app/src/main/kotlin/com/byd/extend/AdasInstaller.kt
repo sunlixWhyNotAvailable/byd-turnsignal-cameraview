@@ -29,6 +29,17 @@ internal object AdasInstaller {
     private val ui = MutableStateFlow(AdasUi())
     val state = ui.asStateFlow()
 
+    // Serialized by submit. A protected package can stop at inspection without a helper action.
+    private var lastReported: AdasIdentity? = null
+    private fun readInstalled(context: Context): AdasIdentity {
+        val current = AdasPackage.installed(context.packageManager)
+        if (current != lastReported) {
+            CameraHelperService.logAdasFields(context, *current.inspectionFields())
+            lastReported = current
+        }
+        return current
+    }
+
     fun refresh(context: Context, retry: Boolean = false) = submit(context, null, retry)
     fun cancelDownload(context: Context) = AdasDownload(context.applicationContext, ui).cancel()
 
@@ -59,7 +70,7 @@ internal object AdasInstaller {
                     old.step == AdasStep.Verify -> AdasProblem.Verification
                     else -> AdasProblem.Install
                 }
-                val actual = try { if (AdasPackage.supported()) AdasPackage.installed(app.packageManager)
+                val actual = try { if (AdasPackage.supported()) readInstalled(app)
                     else AdasIdentity(AdasKind.Unknown) }
                     catch (secondary: Exception) { error.addSuppressed(secondary); AdasIdentity(AdasKind.Unknown) }
                 val stage = if (old.step == AdasStep.Error) "error_$problem" else "error_${old.step}_$problem"
@@ -77,7 +88,7 @@ internal object AdasInstaller {
         val transfer = AdasDownload(context, ui)
         val pm = context.packageManager
         if (!AdasPackage.supported()) throw AdasFailure(AdasProblem.Unsupported, "ADAS requires SDK 32+ ARM64")
-        val actual = AdasPackage.installed(pm)
+        val actual = readInstalled(context)
         val previous = state.value
         val saved = prefs.getString("action", null)?.let(AdasAction::valueOf)
         if (requested != null && actual != expected)
@@ -87,7 +98,7 @@ internal object AdasInstaller {
         val prior = transact(AdasRequest.Status)
         val active = if (prior.busy) waitFor(prior) else prior
         val result = call(AdasRequest.Inspect)
-        val inspected = AdasPackage.installed(pm)
+        val inspected = readInstalled(context)
         ui.value = state.value.copy(backup = result.backup, pending = result.pending, cached = transfer.cached,
             installed = inspected)
         if (result.pending && requested != AdasAction.Recover && saved == null) {
@@ -137,7 +148,7 @@ internal object AdasInstaller {
                 check(prefs.edit().putString("action", action.name).putString("apply", id).commit())
                 sent = true
                 val outcome = call(request, action, token, fd, id)
-                val installed = AdasPackage.installed(pm)
+                val installed = readInstalled(context)
                 transfer.finish(action, installed)
                 ui.value = AdasUi(installed, action, AdasStep.Done, backup = outcome.backup, cached = transfer.cached)
             }

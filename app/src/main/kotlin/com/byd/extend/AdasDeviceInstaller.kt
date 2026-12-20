@@ -50,7 +50,7 @@ internal class AdasDeviceInstaller(
         check(!stopping() && Process.myUid() == 2000) { "ADAS requires a running shell helper" }
         if (!AdasPackage.supported()) throw AdasFailure(AdasProblem.Unsupported, "ADAS requires SDK 32+ and arm64-v8a")
         if (current.protected || current.kind == AdasKind.Unknown)
-            throw AdasFailure(AdasProblem.Protected, "Protected or unrecognized ADAS: $current")
+            throw AdasFailure(AdasProblem.Protected, "Protected or unrecognized ADAS: block_reason=${current.blockReason} $current")
         // Removing a package for one user is not sufficient to change a signer.
         val users = command("list", "users")
         val ids = Regex("UserInfo\\{(\\d+):").findAll(users).map { it.groupValues[1].toInt() }.toList()
@@ -58,8 +58,10 @@ internal class AdasDeviceInstaller(
         for (id in ids) {
             val listed = command("list", "packages", "-u", "--user", id.toString(), SrWire.SR)
             if (listed.lineSequence().any { it.trim() == "package:" + SrWire.SR } &&
-                (id != 0 || current.kind == AdasKind.Missing))
-                throw AdasFailure(AdasProblem.Protected, "ADAS registered outside active owner: user=$id")
+                (id != 0 || current.kind == AdasKind.Missing)) {
+                val reason = if (id != 0) "registered_for_other_user" else "owner_registration_not_visible"
+                throw AdasFailure(AdasProblem.Protected, "ADAS listed by pm -u: user=$id block_reason=$reason")
+            }
         }
     }
 

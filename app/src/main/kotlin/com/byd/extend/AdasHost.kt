@@ -121,8 +121,18 @@ class AdasHost {
                             else -> {
                                 val current = device.current()
                                 if (disk.interrupted) throw AdasFailure(AdasProblem.Interrupted, "ADAS recovery pending")
-                                if (current.token != token || !current.allows(action, disk.hasBackup))
-                                    throw AdasFailure(AdasProblem.Changed, "ADAS target changed before $action")
+                                if (current.token != token)
+                                    throw AdasFailure(AdasProblem.Changed, "ADAS target changed before $action: block_reason=target_changed")
+                                val hasBackup = disk.hasBackup
+                                if (!current.allows(action, hasBackup)) {
+                                    val reason = when {
+                                        current.protected || current.kind == AdasKind.Unknown -> current.blockReason
+                                        action == AdasAction.Restore && !hasBackup -> "no_backup"
+                                        else -> "action_not_allowed"
+                                    }
+                                    throw AdasFailure(AdasProblem.Changed,
+                                        "ADAS refused $action for ${current.kind} v${current.version} r${current.revision}: block_reason=$reason")
+                                }
                                 if (request == AdasRequest.Prepare) device.preflight(current, action)
                                 val backup = if (action == AdasAction.Restore) {
                                     stage(AdasStep.VerifyBackup)
