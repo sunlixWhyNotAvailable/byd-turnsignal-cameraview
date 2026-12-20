@@ -9,9 +9,10 @@ import android.os.HandlerThread;
 import java.util.List;
 import java.util.function.BiConsumer;
 
-/** Observe playback, not logcat: foreign NAV can use stream 3 as well as OEM stream 15. */
+/** Foreign navigation can also play on the media stream. */
 final class AvasNavigationMonitor implements AutoCloseable {
     private final AudioManager manager;
+    private final AvasNavStream nav;
     private final BiConsumer<Boolean, String> changed;
     private final HandlerThread thread = new HandlerThread("avas-navigation-priority");
     private final Handler handler;
@@ -24,8 +25,9 @@ final class AvasNavigationMonitor implements AutoCloseable {
         }
     };
 
-    AvasNavigationMonitor(AudioManager manager, BiConsumer<Boolean, String> changed) {
+    AvasNavigationMonitor(AudioManager manager, AvasNavStream nav, BiConsumer<Boolean, String> changed) {
         this.manager = manager;
+        this.nav = nav;
         this.changed = changed;
         thread.start();
         handler = new Handler(thread.getLooper());
@@ -68,7 +70,7 @@ final class AvasNavigationMonitor implements AutoCloseable {
                 int flags = ((Number) AudioAttributes.class.getMethod("getAllFlags")
                         .invoke(attributes)).intValue();
                 int stream = attributes.getVolumeControlStream();
-                foreign |= isNavigation(attributes.getUsage(), attributes.getContentType(), flags, stream);
+                foreign |= isNavigation(nav, attributes.getUsage(), attributes.getContentType(), flags, stream);
             }
             changed.accept(foreign, foreign ? "foreign_navigation" : "navigation_finished");
         } catch (Exception failure) {
@@ -76,9 +78,9 @@ final class AvasNavigationMonitor implements AutoCloseable {
         }
     }
 
-    static boolean isNavigation(int usage, int content, int flags, int stream) {
-        return usage == 12 || content == 6 || stream == 15
-                || (flags & 0xc000) != 0 // OEM FLAG_NAVI_UE / FLAG_NAVI_GAODE_VEHICLE
+    static boolean isNavigation(AvasNavStream nav, int usage, int content, int flags, int stream) {
+        return usage == 12 || content == 6 || (nav.available() && stream == nav.require())
+                || (flags & nav.flags) != 0
                 || (flags & 0x20800) == 0x20800; // captured effective NAV attributes
     }
 

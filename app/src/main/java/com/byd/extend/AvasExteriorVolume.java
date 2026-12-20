@@ -11,7 +11,7 @@ import java.util.function.Consumer;
 
 /** Compensates only our track against the real NAV curve; never changes shared stream volume. */
 final class AvasExteriorVolume implements AutoCloseable {
-    private static final int NAV_STREAM = 15;
+    private final int navStream;
     private final AudioManager manager;
     private final AudioTrack track;
     private final Runnable changed;
@@ -24,9 +24,10 @@ final class AvasExteriorVolume implements AutoCloseable {
     private String lastError = "";
     private final AudioRouting.OnRoutingChangedListener routing = ignored -> refresh();
 
-    AvasExteriorVolume(AudioManager manager, AudioTrack track,
+    AvasExteriorVolume(AudioManager manager, int navStream, AudioTrack track,
             Runnable changed, Consumer<String> diagnostic) throws Exception {
         this.manager = manager;
+        this.navStream = navStream;
         this.track = track;
         this.changed = changed;
         this.diagnostic = diagnostic;
@@ -53,16 +54,16 @@ final class AvasExteriorVolume implements AutoCloseable {
     void refresh() {
         if (closed || !monitoring) return;
         try {
-            int index = manager.getStreamVolume(NAV_STREAM);
-            if (index == 0 || manager.isStreamMute(NAV_STREAM)) {
+            int index = manager.getStreamVolume(navStream);
+            if (index == 0 || manager.isStreamMute(navStream)) {
                 attenuation = 0;
             } else {
-                int device = ((Number) devices.invoke(null, NAV_STREAM)).intValue();
+                int device = ((Number) devices.invoke(null, navStream)).intValue();
                 if (device == 0 || Integer.bitCount(device) != 1) {
                     throw new IllegalStateException("Ambiguous NAV output device: " + device);
                 }
-                float referenceDb = ((Number) curve.invoke(null, NAV_STREAM, 1, device)).floatValue();
-                float actualDb = ((Number) curve.invoke(null, NAV_STREAM, index, device)).floatValue();
+                float referenceDb = ((Number) curve.invoke(null, navStream, 1, device)).floatValue();
+                float actualDb = ((Number) curve.invoke(null, navStream, index, device)).floatValue();
                 attenuation = compensation(referenceDb, actualDb);
                 if (!Float.isFinite(attenuation)) throw new IllegalStateException("NAV curve unavailable");
             }

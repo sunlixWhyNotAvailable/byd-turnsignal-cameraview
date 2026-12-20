@@ -10,8 +10,8 @@ final class AvasNavVolumePolicy {
 
     private AvasNavVolumePolicy() {}
 
-    static int captureAndCap(BoolRead mute, IntRead lastAudible, IntRead current,
-            IntWrite saveMute, IntWrite saveVolume, IntWrite volume) throws Exception {
+    static int capture(BoolRead mute, IntRead lastAudible, IntRead current,
+            IntWrite saveMute, IntWrite saveVolume) throws Exception {
         boolean muted = mute.get();
         int saved;
         try {
@@ -25,7 +25,6 @@ final class AvasNavVolumePolicy {
         // A volume write can unmute, so persist both original values before it.
         saveMute.set(muted ? 1 : 0);
         saveVolume.set(saved);
-        cap(volume, current);
         return saved;
     }
 

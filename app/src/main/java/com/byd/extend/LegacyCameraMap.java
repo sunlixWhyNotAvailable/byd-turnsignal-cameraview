@@ -45,7 +45,13 @@ final class LegacyCameraMap {
         if (values.isEmpty()) throw new IllegalArgumentException("empty camera map");
         Field[] fields = new Field[FIELDS.length];
         for (int i = 0; i < fields.length; i++) {
-            fields[i] = info.getDeclaredField(FIELDS[i]);
+            try {
+                fields[i] = info.getDeclaredField(FIELDS[i]);
+            } catch (NoSuchFieldException missing) {
+                // Dolphin AutoVideo has no cargo slot. Never drop an advertised camera.
+                if ("cargo".equals(TAGS[i]) && !values.containsKey("cargo")) continue;
+                throw missing;
+            }
             if (fields[i].getType() != int.class || !java.lang.reflect.Modifier.isStatic(fields[i].getModifiers()))
                 throw new IllegalStateException("unsupported OEM camera cache field: " + FIELDS[i]);
             fields[i].setAccessible(true);
@@ -54,7 +60,9 @@ final class LegacyCameraMap {
         valid.setAccessible(true);
         if (valid.getType() != ArrayList.class || !java.lang.reflect.Modifier.isStatic(valid.getModifiers()))
             throw new IllegalStateException("unsupported OEM camera tag cache");
-        for (int i = 0; i < fields.length; i++) fields[i].setInt(null, values.getOrDefault(TAGS[i], -1));
+        for (int i = 0; i < fields.length; i++) {
+            if (fields[i] != null) fields[i].setInt(null, values.getOrDefault(TAGS[i], -1));
+        }
         ArrayList<String> tags = new ArrayList<>();
         for (String tag : TAGS) if (values.containsKey(tag)) tags.add(tag);
         valid.set(null, tags);

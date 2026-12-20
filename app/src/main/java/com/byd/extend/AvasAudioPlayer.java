@@ -41,7 +41,7 @@ import java.util.function.IntConsumer;
 
 /** Blocking helper-owned PCM player. The caller serializes play requests on its worker. */
 final class AvasAudioPlayer implements AutoCloseable {
-    private static final int NAV_STREAM = 15;
+    private final AvasNavStream nav;
     private static final int REQUESTED_ROUTE_FLAGS = 0x20000;
     private static final long EXTERIOR_NAV_PREP_MS = 300;
     private static final long NAV_STATE_SAMPLE_MS = 250;
@@ -79,6 +79,7 @@ final class AvasAudioPlayer implements AutoCloseable {
         this.cueGate = cueGate;
         manager = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
         if (manager == null) throw new IllegalStateException("AudioManager unavailable");
+        nav = AvasNavStream.resolve(this::event);
         settings = new AvasShellSettings(context);
         route = new AvasExteriorRoute(context, log);
         navigationRoute = new AvasNavigationRoute(manager, log);
@@ -92,7 +93,7 @@ final class AvasAudioPlayer implements AutoCloseable {
             }
             throw failure;
         }
-        navigationMonitor = new AvasNavigationMonitor(manager, this::navigationChanged);
+        navigationMonitor = new AvasNavigationMonitor(manager, nav, this::navigationChanged);
     }
 
     void setNavigationPriority(boolean enabled) { navigationMonitor.configure(enabled); }
@@ -205,6 +206,7 @@ final class AvasAudioPlayer implements AutoCloseable {
             AvasAudioDiagnostics.Context diagnostics, AvasPlaybackQueue.Kind kind,
             AvasLockCycle.Reservation reservation, IntSupplier currentVolume,
             BooleanSupplier queued) throws Exception {
+        int navStream = nav.require();
         long startedMs = SystemClock.elapsedRealtime();
         boolean consecutive = heldEvent != null;
         AvasWav.Header header = AvasWav.read(wav);
@@ -235,7 +237,7 @@ final class AvasAudioPlayer implements AutoCloseable {
             event(diagnostics, "avas_audio_preparation", "preparation_t_ms",
                     SystemClock.elapsedRealtime(), "silence_planned_frames", silenceFrames);
             AudioAttributes attributes = MusicPlaybackSource.attributes(
-                    new AudioAttributes.Builder().setLegacyStreamType(NAV_STREAM)
+                    new AudioAttributes.Builder().setLegacyStreamType(navStream)
                             .setFlags(REQUESTED_ROUTE_FLAGS), MusicPlaybackSource.EVENT).build();
             IntConsumer focusCallback = AvasAudioDiagnostics.bind(diagnostics,
                     (captured, change) -> event(captured, "avas_focus_change", "value", change));
@@ -243,7 +245,7 @@ final class AvasAudioPlayer implements AutoCloseable {
                     .setAudioAttributes(new AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .setLegacyStreamType(NAV_STREAM).build())
+                            .setLegacyStreamType(navStream).build())
                     .setOnAudioFocusChangeListener(focusCallback::accept,
                             new Handler(Looper.getMainLooper())).build();
 
@@ -434,7 +436,7 @@ final class AvasAudioPlayer implements AutoCloseable {
                 new AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .setLegacyStreamType(NAV_STREAM).setFlags(REQUESTED_ROUTE_FLAGS),
+                        .setLegacyStreamType(nav.require()).setFlags(REQUESTED_ROUTE_FLAGS),
                 MusicPlaybackSource.MICROPHONE).build();
         IntConsumer focusCallback = AvasAudioDiagnostics.bind(null,
                 (captured, change) -> event(captured, "avas_focus_change", "value", change));
@@ -607,25 +609,35 @@ final class AvasAudioPlayer implements AutoCloseable {
         }
     }
 
+    private int captureNavVolume() throws Exception {
+        int navStream = nav.require();
+        return AvasNavVolumePolicy.capture(
+                () -> manager.isStreamMute(navStream),
+                () -> ((Number) AudioManager.class.getMethod("getLastAudibleStreamVolume", int.class)
+                        .invoke(manager, navStream)).intValue(),
+                () -> manager.getStreamVolume(navStream),
+                value -> settings.putInt(nav.savedKey(AvasShellSettings.SAVED_MUTE), value),
+                value -> settings.putInt(nav.savedKey(AvasShellSettings.SAVED_NAV), value));
+    }
+
+    private void capNavVolume() throws Exception {
+        int navStream = nav.require();
+        AvasNavVolumePolicy.cap(value -> manager.setStreamVolume(navStream, value, 0),
+                () -> manager.getStreamVolume(navStream));
+    }
+
     private void prepareExteriorRoute(AudioFocusRequest focus,
             AvasAudioDiagnostics.Context diagnostics) throws Exception {
         settings.putInt(AvasShellSettings.DIRTY, AvasShellSettings.EXTERIOR_UNACQUIRED);
-        exteriorSessionSavedVolume = AvasNavVolumePolicy.captureAndCap(
-                () -> manager.isStreamMute(NAV_STREAM),
-                () -> ((Number) AudioManager.class.getMethod("getLastAudibleStreamVolume", int.class)
-                        .invoke(manager, NAV_STREAM)).intValue(),
-                () -> manager.getStreamVolume(NAV_STREAM),
-                value -> settings.putInt(AvasShellSettings.SAVED_MUTE, value),
-                value -> settings.putInt(AvasShellSettings.SAVED_NAV, value),
-                value -> manager.setStreamVolume(NAV_STREAM, value, 0));
+        exteriorSessionSavedVolume = captureNavVolume();
+        capNavVolume();
         route.naviFocus(true, diagnostics);
         int granted = focus == null ? AudioManager.AUDIOFOCUS_REQUEST_GRANTED
                 : manager.requestAudioFocus(focus);
         event(diagnostics, "avas_focus_request", "result", granted, "requested", focus != null);
         Thread.sleep(EXTERIOR_NAV_PREP_MS);
         route.prepare(focus, diagnostics, dirty -> settings.putInt(AvasShellSettings.DIRTY, dirty));
-        AvasNavVolumePolicy.cap(value -> manager.setStreamVolume(NAV_STREAM, value, 0),
-                () -> manager.getStreamVolume(NAV_STREAM));
+        capNavVolume();
         event(diagnostics, "avas_mute_volume", "phase", "exterior_capped",
                 "saved_volume", exteriorSessionSavedVolume, "actual_volume", safeStreamVolume());
     }
@@ -693,6 +705,7 @@ final class AvasAudioPlayer implements AutoCloseable {
             this.cancelled = cancelled;
             try {
                 if (exterior) {
+                    nav.require();
                     // An audition cancelled by engine startup still owns NAV until its cleanup.
                     long deadline = SystemClock.elapsedRealtime() + 3000;
                     while (!cancelled.getAsBoolean()) {
@@ -711,7 +724,7 @@ final class AvasAudioPlayer implements AutoCloseable {
                 }
                 AudioAttributes.Builder attributesBuilder = new AudioAttributes.Builder();
                 if (exterior) {
-                    attributesBuilder.setLegacyStreamType(NAV_STREAM).setFlags(REQUESTED_ROUTE_FLAGS);
+                    attributesBuilder.setLegacyStreamType(nav.require()).setFlags(REQUESTED_ROUTE_FLAGS);
                 } else {
                     attributesBuilder.setUsage(AudioAttributes.USAGE_MEDIA)
                             .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC);
@@ -1066,6 +1079,7 @@ final class AvasAudioPlayer implements AutoCloseable {
     void playNavigation(File wav, int volume, BooleanSupplier cancelled,
             AvasAudioDiagnostics.Context diagnostics,
             IntSupplier currentVolume) throws Exception {
+        int navStream = nav.require();
         AvasWav.Header header = AvasWav.read(wav);
         int initialVolume = clamp(volume);
         long ticket = generation.incrementAndGet();
@@ -1094,7 +1108,7 @@ final class AvasAudioPlayer implements AutoCloseable {
                     SystemClock.elapsedRealtime(), "route", "navigation",
                     "silence_planned_frames", 0);
             AudioAttributes attributes = MusicPlaybackSource.attributes(new AudioAttributes.Builder()
-                    .setLegacyStreamType(NAV_STREAM).setFlags(REQUESTED_ROUTE_FLAGS),
+                    .setLegacyStreamType(navStream).setFlags(REQUESTED_ROUTE_FLAGS),
                     MusicPlaybackSource.EVENT).build();
             IntConsumer focusCallback = AvasAudioDiagnostics.bind(diagnostics,
                     (captured, change) -> event(captured, "avas_focus_change", "value", change));
@@ -1107,11 +1121,10 @@ final class AvasAudioPlayer implements AutoCloseable {
             if (granted != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
                 throw new IllegalStateException("Navigation audio focus denied");
             }
-            int previous = manager.getStreamVolume(NAV_STREAM);
-            int maximum = manager.getStreamMaxVolume(NAV_STREAM);
+            int maximum = manager.getStreamMaxVolume(navStream);
             if (maximum <= 0) throw new IllegalStateException("No NAV stream on this firmware");
-            settings.putInt(AvasShellSettings.SAVED_NAV, previous);
-            manager.setStreamVolume(NAV_STREAM, maximum, 0);
+            int previous = captureNavVolume();
+            manager.setStreamVolume(navStream, maximum, 0);
             event(diagnostics, "avas_mute_volume", "phase", "navigation", "saved_volume",
                     previous, "requested_volume", maximum,
                     "actual_volume", safeStreamVolume());
@@ -1486,22 +1499,7 @@ final class AvasAudioPlayer implements AutoCloseable {
         }
         interrupted |= Thread.interrupted();
         try {
-            int savedNav = settings.getInt(AvasShellSettings.SAVED_NAV, -1);
-            int savedMute = settings.getInt(AvasShellSettings.SAVED_MUTE, -1);
-            AvasNavVolumePolicy.restore(savedNav, savedMute,
-                    value -> manager.setStreamVolume(NAV_STREAM, value, 0),
-                    () -> settings.putInt(AvasShellSettings.SAVED_NAV, -1),
-                    () -> manager.isStreamMute(NAV_STREAM),
-                    muted -> route.mute(muted, diagnostics),
-                    () -> settings.putInt(AvasShellSettings.SAVED_MUTE, -1));
-            if (savedNav >= 0) {
-                event(diagnostics, "avas_nav_restored", "volume", savedNav,
-                        "actual", safeStreamVolume());
-            }
-            if (savedMute >= 0) {
-                event(diagnostics, "avas_mute_volume", "phase", "restored", "volume",
-                        safeStreamVolume(), "muted", safeStreamMute());
-            }
+            if (nav.available()) restoreNavVolume(diagnostics);
         } catch (Exception stateFailure) {
             failure = combine(failure, stateFailure);
         }
@@ -1514,6 +1512,28 @@ final class AvasAudioPlayer implements AutoCloseable {
         }
         if (interrupted) Thread.currentThread().interrupt();
         if (failure != null) throw failure;
+    }
+
+    private void restoreNavVolume(AvasAudioDiagnostics.Context diagnostics) throws Exception {
+        int navStream = nav.require();
+        String volumeKey = nav.savedKey(AvasShellSettings.SAVED_NAV);
+        String muteKey = nav.savedKey(AvasShellSettings.SAVED_MUTE);
+        int savedNav = settings.getInt(volumeKey, -1);
+        int savedMute = settings.getInt(muteKey, -1);
+        AvasNavVolumePolicy.restore(savedNav, savedMute,
+                value -> manager.setStreamVolume(navStream, value, 0),
+                () -> settings.putInt(volumeKey, -1),
+                () -> manager.isStreamMute(navStream),
+                muted -> route.mute(navStream, muted, diagnostics),
+                () -> settings.putInt(muteKey, -1));
+        if (savedNav >= 0) {
+            event(diagnostics, "avas_nav_restored", "volume", savedNav,
+                    "actual", safeStreamVolume());
+        }
+        if (savedMute >= 0) {
+            event(diagnostics, "avas_mute_volume", "phase", "restored", "volume",
+                    safeStreamVolume(), "muted", safeStreamMute());
+        }
     }
 
     private static Exception combine(Exception first, Exception next) {
@@ -1581,12 +1601,12 @@ final class AvasAudioPlayer implements AutoCloseable {
     }
 
     private Object safeStreamVolume() {
-        try { return manager.getStreamVolume(NAV_STREAM); }
+        try { return manager.getStreamVolume(nav.require()); }
         catch (Throwable failure) { return "unavailable:" + failure; }
     }
 
     private Object safeStreamMute() {
-        try { return manager.isStreamMute(NAV_STREAM); }
+        try { return manager.isStreamMute(nav.require()); }
         catch (Throwable failure) { return "unavailable:" + failure; }
     }
 
@@ -1744,7 +1764,7 @@ final class AvasAudioPlayer implements AutoCloseable {
             // Until the native NAV curve is available, stay silent. The app forwards volume edges.
             output.setVolume(0f);
             try {
-                navVolume = new AvasExteriorVolume(manager, output, () -> {
+                navVolume = new AvasExteriorVolume(manager, nav.require(), output, () -> {
                     try { update(); }
                     catch (RuntimeException failure) {
                         event(diagnostics, "avas_exterior_gain_error", "error", failure.toString());

@@ -6,6 +6,7 @@ import android.view.Surface;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -115,8 +116,7 @@ public final class LegacyStockAvm {
         invoke("setCameraType", new Class<?>[]{int.class, int.class},
                 cameraType(property("vehicle.config.pano_cam", "SONY_19")),
                 cameraParameterType(property("vehicle.config.pano_l_cam", "OV_480P_01")));
-        call(loader, STATUS, "initCountryCode", new Class<?>[0]);
-        invoke("setCountryCode", new Class<?>[]{String.class}, call(loader, STATUS, "getCountryCode", new Class<?>[0]));
+        applyCountryCode(Class.forName(STATUS, true, loader), api);
         invoke("setAutomaticCalibrationStr", new Class<?>[]{String.class}, optics);
         invoke("setCarResources", new Class<?>[]{String.class, String.class, String.class, String.class},
                 config.carType, config.subCarType, color, panorama);
@@ -130,6 +130,28 @@ public final class LegacyStockAvm {
         com.byd.extend.remote.CameraViewingDiagnostics.detail("stock_pi_initialized", "shared",
                 config.detail() + ";resource=" + resources + ";parameter=" + parameters + ";optics=" + optics
                         + ";uid=" + android.os.Process.myUid() + ";pid=" + android.os.Process.myPid());
+    }
+
+    static void applyCountryCode(Class<?> status, Object pano) throws Exception {
+        Method init = null, get = null, set = null;
+        NoSuchMethodException missing = null;
+        try { init = status.getMethod("initCountryCode"); }
+        catch (NoSuchMethodException absent) { missing = absent; }
+        try { get = status.getMethod("getCountryCode"); }
+        catch (NoSuchMethodException absent) {
+            if (missing == null) missing = absent;
+            else missing.addSuppressed(absent);
+        }
+        try { set = pano.getClass().getMethod("setCountryCode", String.class); }
+        catch (NoSuchMethodException absent) {
+            if (missing == null) missing = absent;
+            else missing.addSuppressed(absent);
+        }
+        // Older PI builds omit this entire step. A partial API is still an error.
+        if (init == null && get == null && set == null) return;
+        if (missing != null) throw missing;
+        MotionMediaProvider.invoke(init, null);
+        MotionMediaProvider.invoke(set, pano, MotionMediaProvider.invoke(get, null));
     }
 
     private static Path resourceCache(String identity) throws Exception {

@@ -60,10 +60,8 @@ final class AvasExteriorRoute {
         }
     }
 
-    void mute(boolean on) throws Exception { mute(on, null); }
-
-    void mute(boolean on, AvasAudioDiagnostics.Context diagnostics) throws Exception {
-        if (call(diagnostics, manager, "setStreamMute", 15, on) == null) {
+    void mute(int navStream, boolean on, AvasAudioDiagnostics.Context diagnostics) throws Exception {
+        if (call(diagnostics, manager, "setStreamMute", navStream, on) == null) {
             throw new IllegalStateException("NAV mute operation unavailable");
         }
         event(diagnostics, "avas_mute_command", "muted", on);

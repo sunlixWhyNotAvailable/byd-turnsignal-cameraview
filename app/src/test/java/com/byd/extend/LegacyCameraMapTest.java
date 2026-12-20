@@ -4,6 +4,8 @@ import android.content.Context;
 import android.os.Bundle;
 import android.os.Parcel;
 import android.provider.Settings;
+import java.util.ArrayList;
+import java.util.Arrays;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -15,6 +17,99 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 29, manifest = Config.NONE)
 public final class LegacyCameraMapTest {
+    public static final class DolphinInfo {
+        static int mRearCameraId, mFrontCameraId, mDmsCameraId, mFaceCameraId, mRFCameraId,
+                mRVSCameraId, mPanoCameraHId, mPanoCameraLId, mPanoCameraAPAId, mBYDAPACameraId,
+                mD954HMainCameraId, mD954HSubCameraId, mD954LMainCameraId, mD954LSubCameraId;
+        static ArrayList<String> mValidCamera;
+        public static int getCameraNumbers() { return 1; }
+        public static int getCameraId(String tag) { return "pano_h".equals(tag) ? mPanoCameraHId : -1; }
+        public static boolean isValidCamera(int id) { return id == 2; }
+    }
+
+    public static final class CargoInfo {
+        static int mRearCameraId, mFrontCameraId, mDmsCameraId, mFaceCameraId, mRFCameraId,
+                mRVSCameraId, mPanoCameraHId, mPanoCameraLId, mPanoCameraAPAId, mBYDAPACameraId,
+                mD954HMainCameraId, mD954HSubCameraId, mD954LMainCameraId, mD954LSubCameraId,
+                mCargoCameraId;
+        static ArrayList<String> mValidCamera;
+        public static int getCameraId(String tag) {
+            return "cargo".equals(tag) ? mCargoCameraId : mPanoCameraHId;
+        }
+        public static boolean isValidCamera(int id) { return id == 2 || id == 3; }
+    }
+
+    public static final class InvalidInfo {
+        static String mRearCameraId;
+    }
+
+    @Test public void installsDolphinMapAndStillValidatesActiveCamera() throws Exception {
+        DolphinInfo.mPanoCameraHId = 2;
+        Bundle ids = LegacyCameraMap.read(DolphinInfo.class);
+        assertFalse(ids.containsKey("cargo"));
+        DolphinInfo.mPanoCameraHId = -1;
+        DolphinInfo.mRearCameraId = 42;
+        LegacyCameraMap.install(DolphinInfo.class, ids);
+        assertEquals(2, DolphinInfo.mPanoCameraHId);
+        assertEquals(-1, DolphinInfo.mRearCameraId);
+        assertEquals(Arrays.asList("pano_h"), DolphinInfo.mValidCamera);
+        ids.putInt("pano_h", 8);
+        assertThrows(IllegalStateException.class, () -> LegacyCameraMap.install(DolphinInfo.class, ids));
+    }
+
+    @Test public void cargoIsClearedOnOlderBuildsAndRequiredWhenAdvertised() throws Exception {
+        Bundle ids = new Bundle();
+        ids.putInt("pano_h", 2);
+        ids.putInt("cargo", 3);
+        LegacyCameraMap.install(CargoInfo.class, ids);
+        assertEquals(3, CargoInfo.mCargoCameraId);
+        assertEquals(Arrays.asList("pano_h", "cargo"), CargoInfo.mValidCamera);
+        DolphinInfo.mRearCameraId = 42;
+        NoSuchFieldException error = assertThrows(NoSuchFieldException.class,
+                () -> LegacyCameraMap.install(DolphinInfo.class, ids));
+        assertTrue(error.getMessage().contains("mCargoCameraId"));
+        assertEquals(42, DolphinInfo.mRearCameraId);
+        ids.remove("cargo");
+        LegacyCameraMap.install(CargoInfo.class, ids);
+        assertEquals(-1, CargoInfo.mCargoCameraId);
+        assertEquals(Arrays.asList("pano_h"), CargoInfo.mValidCamera);
+        assertThrows(IllegalStateException.class, () -> LegacyCameraMap.install(InvalidInfo.class, ids));
+        assertThrows(NoSuchFieldException.class, () -> LegacyCameraMap.install(Object.class, ids));
+    }
+
+    public static final class CountryStatus {
+        static boolean initialized;
+        public static void initCountryCode() { initialized = true; }
+        public static String getCountryCode() {
+            assertTrue(initialized);
+            return "UA";
+        }
+    }
+
+    public static final class CountryPano {
+        String code;
+        final NoSuchMethodException failure = new NoSuchMethodException("inside OEM method");
+        public void setCountryCode(String value) throws NoSuchMethodException {
+            if (code != null) throw failure;
+            code = value;
+        }
+    }
+
+    @Test public void piSkipsOnlyTheEntirelyAbsentApiAndPreservesInvocationFailures() throws Exception {
+        LegacyStockAvm.applyCountryCode(Object.class, new Object());
+        CountryStatus.initialized = false;
+        assertThrows(NoSuchMethodException.class,
+                () -> LegacyStockAvm.applyCountryCode(CountryStatus.class, new Object()));
+        assertFalse(CountryStatus.initialized);
+        CountryPano pano = new CountryPano();
+        assertThrows(NoSuchMethodException.class,
+                () -> LegacyStockAvm.applyCountryCode(Object.class, pano));
+        LegacyStockAvm.applyCountryCode(CountryStatus.class, pano);
+        assertEquals("UA", pano.code);
+        assertSame(pano.failure, assertThrows(NoSuchMethodException.class,
+                () -> LegacyStockAvm.applyCountryCode(CountryStatus.class, pano)));
+    }
+
     @Test public void piSnapshotSurvivesBothIpcHopsWithoutModelOrHandednessLoss() {
         StockAvmPreview.Config original = new StockAvmPreview.Config(1, 141, 1280, 960,
                 "legacy_pi", "ha2hj", "ha2hj");
