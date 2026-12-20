@@ -65,10 +65,9 @@ internal class AdasDeviceInstaller(
         }
     }
 
-    fun checkSpace(current: AdasIdentity, action: AdasAction, backup: Long, beforeDownload: Boolean) {
+    fun checkSpace(current: AdasIdentity, incoming: Long, backup: Long, beforeDownload: Boolean) {
         val previous = if (current.kind == AdasKind.Missing) 0L else files().sumOf { it.length() }
         // DownloadManager, shell staging, rollback image and Android install may coexist.
-        val incoming = if (action == AdasAction.Restore) 0L else AdasPackage.SIZE
         val needed = previous + incoming * (if (beforeDownload) 2 else 1) +
             maxOf(previous, incoming, backup) + 64L * 1024 * 1024
         if (root.usableSpace < needed) throw AdasFailure(AdasProblem.Space, "ADAS needs $needed bytes, available=${root.usableSpace}")

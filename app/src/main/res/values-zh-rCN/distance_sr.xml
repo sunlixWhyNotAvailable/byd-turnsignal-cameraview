@@ -34,6 +34,7 @@
     <string name="adas_replace_warning">"替换后，原应用的数据和设置可能会丢失。"</string>
     <string name="adas_available">"可更新至 ADAS %1$s。"</string>
     <string name="adas_latest">"ADAS 已是最新版本。"</string>
+    <string name="adas_manifest_error">无法检查可用的 ADAS 版本，请重试。</string>
     <string name="adas_backup_saved">"原始安装包已备份，可离线恢复。"</string>
     <string name="adas_restore_warning">"要从备份恢复原始安装包吗？BYD Extend 将无法显示 ADAS 场景，但会保留场景设置。"</string>
     <string name="adas_install">"安装"</string>

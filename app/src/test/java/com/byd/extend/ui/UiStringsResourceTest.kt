@@ -19,7 +19,7 @@ import org.robolectric.annotation.Config
 class UiStringsResourceTest {
     @Test fun protectedAdasSuggestsTheLocalizedDiagramOnlyWhenTheSceneIsIncompatible() {
         val original = AdasIdentity(AdasKind.Original, system = true)
-        val compatible = AdasIdentity(AdasKind.Legacy, 103, revision = 1, updatedSystem = true)
+        val compatible = AdasIdentity(AdasKind.Compatible, 103, revision = 1, updatedSystem = true)
         val messages = mutableSetOf<String>()
         for (language in UiLanguage.entries) {
             val strings = UiStrings(language, RuntimeEnvironment.getApplication())

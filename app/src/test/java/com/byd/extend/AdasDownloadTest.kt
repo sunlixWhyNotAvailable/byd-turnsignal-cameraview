@@ -25,8 +25,9 @@ class AdasDownloadTest {
     private val ui = MutableStateFlow(AdasUi())
     private val digest = java.security.MessageDigest.getInstance("SHA-256").digest("apk".toByteArray())
         .joinToString("") { "%02x".format(it) }
-    private val transfer get() = AdasDownload(context, ui, 3, digest)
-    private fun restarted() = AdasDownload(context, MutableStateFlow(AdasUi()), 3, digest)
+    private val target = AdasManifest(2, 3, digest, "")
+    private val transfer get() = AdasDownload(context, ui)
+    private fun restarted() = AdasDownload(context, MutableStateFlow(AdasUi()))
     private val id get() = prefs.getLong("job", -1)
     private val apk get() = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
         checkNotNull(prefs.getString("file", null)))
@@ -42,7 +43,7 @@ class AdasDownloadTest {
 
     @Test fun backgroundCompletionRetainsVerifiedFileButNotConsentAfterFailedApply() = runBlocking {
         val result = async(start = CoroutineStart.UNDISPATCHED) {
-            transfer.acquire(AdasAction.Update, "old")
+            transfer.acquire(AdasAction.Update, "old", target)
         }
         assertEquals(AdasStep.Download, ui.value.step)
         val original = id
@@ -58,19 +59,19 @@ class AdasDownloadTest {
         assertFalse(prefs.contains("apply"))
         assertFalse(prefs.contains("action"))
         val retry = restarted()
-        val reused = retry.acquire(AdasAction.Update, "old")
+        val reused = retry.acquire(AdasAction.Update, "old", target)
         assertEquals(original, id)
         assertEquals(1, downloads.requestCount)
         assertEquals(apk, reused)
         assertEquals("apk", reused!!.readText())
-        retry.finish(AdasAction.Update, AdasIdentity(AdasKind.Current))
+        retry.finish(AdasAction.Update, AdasIdentity(AdasKind.Compatible))
         assertFalse(reused.exists())
         assertEquals(0, downloads.requestCount)
     }
 
     @Test fun cancelWinsAgainstCompletedDownloadBeforeHandoff() = runBlocking {
         val result = async(start = CoroutineStart.UNDISPATCHED) {
-            transfer.acquire(AdasAction.Install, "")
+            transfer.acquire(AdasAction.Install, "", target)
         }
         complete()
         val file = apk
@@ -84,7 +85,7 @@ class AdasDownloadTest {
         assertFalse(prefs.contains("action"))
         assertEquals(0, downloads.requestCount)
         val next = async(start = CoroutineStart.UNDISPATCHED) {
-            transfer.acquire(AdasAction.Install, "")
+            transfer.acquire(AdasAction.Install, "", target)
         }
         assertFalse(transfer.ownsCompletion(cancelledJob))
         complete()
@@ -97,7 +98,7 @@ class AdasDownloadTest {
 
     @Test fun validJobSurvivesRestartAndCorruptBytesCannotBeReused() = runBlocking {
         val pending = async(start = CoroutineStart.UNDISPATCHED) {
-            transfer.acquire(AdasAction.Install, "")
+            transfer.acquire(AdasAction.Install, "", target)
         }
         val original = id
         pending.cancel()
@@ -105,14 +106,17 @@ class AdasDownloadTest {
         complete()
         val restored = restarted()
         assertTrue(restored.ownsCompletion(original))
-        val accepted = restored.acquire(AdasAction.Install, "")
+        val accepted = checkNotNull(restored.acquire(AdasAction.Install, "", target))
         assertEquals(original, id)
         restored.finish(AdasAction.Recover, AdasIdentity(AdasKind.Original))
         assertTrue(restored.cached)
         assertFalse(prefs.contains("action"))
-        accepted!!.writeText("bad")
+        accepted.writeText("")
+        assertFalse(restored.active(target))
+        accepted.writeText("bad")
+        assertTrue(restored.active(target)) // Same length still requires a fresh digest check.
         try {
-            restored.acquire(AdasAction.Install, "")
+            restored.acquire(AdasAction.Install, "", target)
             fail("Modified file passed verification")
         } catch (error: AdasFailure) {
             assertEquals(AdasProblem.Verification, error.problem)
@@ -124,7 +128,7 @@ class AdasDownloadTest {
 
     @Test fun cancelledJobCannotResumeAfterProcessLoss() = runBlocking {
         val pending = async(start = CoroutineStart.UNDISPATCHED) {
-            transfer.acquire(AdasAction.Update, "old")
+            transfer.acquire(AdasAction.Update, "old", target)
         }
         transfer.cancel()
         pending.cancel()

@@ -15,7 +15,10 @@ import java.util.function.BiConsumer
 import java.util.function.BooleanSupplier
 import java.util.function.Consumer
 
-internal enum class AdasRequest { Status, Inspect, Prepare, Apply, Recover }
+internal enum class AdasRequest {
+    Status, Inspect, Prepare, Apply, Recover;
+    fun needsManifest(action: AdasAction) = (this == Prepare || this == Apply) && action.needsRelease
+}
 
 internal data class AdasReport(
     val id: String = "", val step: AdasStep = AdasStep.Idle, val problem: AdasProblem = AdasProblem.None,
@@ -74,6 +77,9 @@ class AdasHost {
         val fd = if (request == AdasRequest.Apply && action != AdasAction.Restore)
             ParcelFileDescriptor.CREATOR.createFromParcel(data) else null
         try {
+            val document = if (request.needsManifest(action)) requireNotNull(data.readString()).also {
+                require(it.length in 1..AdasManifest.MAX_BYTES)
+            } else null
             check(data.dataAvail() == 0 && !stopping.asBoolean)
             if (report.busy || report.id == id) {
                 fd?.close()
@@ -108,7 +114,8 @@ class AdasHost {
                         val stat = Os.lstat(root.path)
                         check(stat.st_uid == 2000 && OsConstants.S_ISDIR(stat.st_mode) &&
                             stat.st_mode and 63 == 0) { "Unsafe ADAS recovery directory" }
-                        val disk = AdasStore(root)
+                        val target = document?.let { AdasManifest.verify(it, AdasPackage.manifestKey(pm)) }
+                        val disk = AdasStore(root, target)
                         store = disk
                         val device = AdasDeviceInstaller(pm, root, { paused ->
                             replacing = paused
@@ -124,7 +131,7 @@ class AdasHost {
                                 if (current.token != token)
                                     throw AdasFailure(AdasProblem.Changed, "ADAS target changed before $action: block_reason=target_changed")
                                 val hasBackup = disk.hasBackup
-                                if (!current.allows(action, hasBackup)) {
+                                if (!current.allows(action, hasBackup, target)) {
                                     val reason = when {
                                         current.protected || current.kind == AdasKind.Unknown -> current.blockReason
                                         action == AdasAction.Restore && !hasBackup -> "no_backup"
@@ -138,11 +145,11 @@ class AdasHost {
                                     stage(AdasStep.VerifyBackup)
                                     disk.stockSize()
                                 } else 0L
-                                device.checkSpace(current, action, backup, request == AdasRequest.Prepare)
+                                device.checkSpace(current, target?.bytes ?: 0L, backup, request == AdasRequest.Prepare)
                                 if (request == AdasRequest.Apply) {
                                     AdasReplacement(device, disk, ::stage).run(action, current) {
                                         val source = requireNotNull(fd)
-                                        check(source.statSize == AdasPackage.SIZE &&
+                                        check(source.statSize == requireNotNull(target).bytes &&
                                             OsConstants.S_ISREG(Os.fstat(source.fileDescriptor).st_mode))
                                         ParcelFileDescriptor.AutoCloseInputStream(source).use(disk::stage)
                                     }

@@ -100,7 +100,22 @@ internal fun AdasInstallDialog(
     val restore = installed?.allows(AdasAction.Restore, state.backup) == true
     val shape = RoundedCornerShape(10.dp)
     fun fileSize(bytes: Long) = android.text.format.Formatter.formatFileSize(context, bytes)
-    val download = "103 r" + AdasPackage.REVISION + " · " + fileSize(AdasPackage.SIZE)
+    // Looking up a release must never hold the installer lock or gate offline restoration.
+    val lookup = installed != null && !installed.protected && installed.kind != AdasKind.Unknown &&
+        !state.pending && state.problem !in listOf(AdasProblem.Unsupported, AdasProblem.Protected)
+    var attempt by remember { mutableIntStateOf(0) }
+    var offer by remember(lookup, attempt) { mutableStateOf<AdasManifest?>(null) }
+    var failed by remember(lookup, attempt) { mutableStateOf(false) }
+    LaunchedEffect(lookup, attempt) {
+        if (lookup) {
+            offer = AdasInstaller.checkRelease(context.applicationContext)
+            failed = offer == null
+        }
+    }
+    val target = if (state.busy) state.target else offer
+    val update = installed?.allows(AdasAction.Update, state.backup, target) == true
+    val download = target?.let { "103 r${it.revision} · " + fileSize(it.bytes) }
+    val cached = target != null && state.cachedDigest == target.digest
     val label = when (installed?.kind) {
         null -> strings.distanceText(R.string.adas_check)
         AdasKind.Missing -> strings.distanceText(R.string.adas_absent)
@@ -125,7 +140,11 @@ internal fun AdasInstallDialog(
                         .padding(horizontal = 12.dp, vertical = 6.dp), fontSize = 14.sp,
                         color = if (installed?.compatible == true) palette.green else palette.text)
                 }
-                if (installed != null && installed.allows(AdasAction.Install, state.backup)) {
+                if (lookup && !busy && !confirm && target == null) {
+                    if (failed) Text(strings.distanceText(R.string.adas_manifest_error), color = palette.yellow)
+                    else LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = palette.accent)
+                }
+                if (download != null && installed != null && installed.allows(AdasAction.Install, state.backup)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(strings.distanceText(R.string.adas_download_size), Modifier.weight(1f), color = palette.muted, fontSize = 14.sp)
                         Text("ADAS $download", color = palette.text, fontSize = 14.sp)
@@ -137,7 +156,7 @@ internal fun AdasInstallDialog(
                     AdasStep.Error -> palette.red
                     else -> palette.text
                 }, fontWeight = FontWeight.SemiBold)
-                if (state.cached && !busy && installed?.kind !in listOf(AdasKind.Current, AdasKind.Newer) && !confirm)
+                if (cached && !busy && (update || installed?.allows(AdasAction.Install, state.backup) == true) && !confirm)
                     Text(strings.distanceText(R.string.adas_cached), color = palette.muted, fontSize = 14.sp)
                 when {
                     state.step == AdasStep.Download -> {
@@ -153,12 +172,12 @@ internal fun AdasInstallDialog(
                     installed.protected -> Text(strings.distanceText(installed.protectionMessage()), color = palette.yellow)
                     confirm && restore -> Text(strings.distanceText(R.string.adas_restore_warning), color = palette.text)
                     installed.kind == AdasKind.Original -> {
-                        if (!state.cached) Text(strings.distanceText(R.string.adas_install_info), color = palette.text)
+                        if (!cached) Text(strings.distanceText(R.string.adas_install_info), color = palette.text)
                         Text(strings.distanceText(R.string.adas_replace_warning), fontSize = 14.sp, color = palette.yellow)
                     }
                     installed.kind != AdasKind.Unknown -> {
-                        if (installed.kind != AdasKind.Missing) {
-                            Text(if (installed.kind == AdasKind.Legacy)
+                        if (download != null && installed.kind != AdasKind.Missing) {
+                            Text(if (update)
                                 strings.distanceText(R.string.adas_available, download)
                                 else strings.distanceText(R.string.adas_latest), color = palette.text)
                         }
@@ -199,11 +218,13 @@ internal fun AdasInstallDialog(
                             if (restore || installed.compatible || installed.kind == AdasKind.Legacy)
                                 DistanceActionButton(strings.distanceText(R.string.adas_restore), palette = palette,
                                     modifier = Modifier.weight(1.55f), enabled = restore, maxLines = 2) { confirm = true }
-                            val update = installed.allows(AdasAction.Update, state.backup)
-                            if (update || installed.allows(AdasAction.Install, state.backup)) {
+                            if (failed) {
+                                DistanceActionButton(strings.distanceText(R.string.distance_sr_retry), palette = palette,
+                                    modifier = Modifier.weight(1f), primary = true) { attempt++ }
+                            } else if (target != null && (update || installed.allows(AdasAction.Install, state.backup))) {
                                 DistanceActionButton(strings.distanceText(if (update) R.string.adas_update else R.string.adas_install),
                                     palette = palette, modifier = Modifier.weight(1f), primary = true) {
-                                    AdasInstaller.start(context, if (update) AdasAction.Update else AdasAction.Install)
+                                    AdasInstaller.start(context, if (update) AdasAction.Update else AdasAction.Install, target)
                                 }
                             }
                         }

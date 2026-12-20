@@ -9,8 +9,7 @@ import java.nio.file.StandardCopyOption
 import java.util.Properties
 
 /** Under the helper's private shell directory, separate from Extend settings and export cleanup. */
-internal class AdasStore(private val root: File, private val bytes: Long = AdasPackage.SIZE,
-                         private val digest: String = AdasPackage.HASH) {
+internal class AdasStore(private val root: File, val target: AdasManifest? = null) {
     data class Snapshot(val key: String, val files: List<File>)
     data class Pending(val action: AdasAction, val before: String, val after: String)
     private val original = File(root, "original")
@@ -32,6 +31,7 @@ internal class AdasStore(private val root: File, private val bytes: Long = AdasP
     }
 
     fun stage(input: InputStream) {
+        val release = checkNotNull(target)
         atomic(staged) { out ->
             val buf = ByteArray(256 * 1024)
             var copied = 0L
@@ -39,11 +39,11 @@ internal class AdasStore(private val root: File, private val bytes: Long = AdasP
                 val count = input.read(buf)
                 if (count == -1) break
                 copied += count
-                if (copied > bytes) throw IOException("Oversized ADAS input")
+                if (copied > release.bytes) throw IOException("Oversized ADAS input")
                 out.write(buf, 0, count)
             }
         }
-        AdasPackage.verify(staged, bytes, digest)
+        AdasPackage.verify(staged, release.bytes, release.digest)
     }
 
     fun save(sources: List<File>, stock: Boolean): Snapshot {
@@ -124,7 +124,7 @@ internal class AdasStore(private val root: File, private val bytes: Long = AdasP
     }
 
     fun matches(snapshot: Snapshot, hashes: List<String>): Boolean {
-        val expected = if (snapshot.key == INCOMING) listOf(digest)
+        val expected = if (snapshot.key == INCOMING) listOf(checkNotNull(target).digest)
             else hashes(File(root, snapshot.key))
         return hashes.isNotEmpty() && hashes.size == expected.size && hashes.first() == expected.first() &&
             hashes.drop(1).sorted() == expected.drop(1).sorted()
@@ -138,9 +138,10 @@ internal class AdasStore(private val root: File, private val bytes: Long = AdasP
                 setProperty("before", pending.before)
                 setProperty("after", pending.after)
                 if (pending.after == INCOMING) {
-                    setProperty("revision", AdasPackage.REVISION.toString())
-                    setProperty("bytes", bytes.toString())
-                    setProperty("digest", digest)
+                    val release = checkNotNull(target)
+                    setProperty("revision", release.revision.toString())
+                    setProperty("bytes", release.bytes.toString())
+                    setProperty("digest", release.digest)
                 }
             }.store(file, null)
         }

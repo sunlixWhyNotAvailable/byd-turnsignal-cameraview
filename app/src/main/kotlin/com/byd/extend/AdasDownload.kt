@@ -12,23 +12,35 @@ import java.util.UUID
 
 /** The downloaded bytes outlive a failed Apply. Only a pending action authorizes automatic handoff. */
 internal class AdasDownload(
-    private val context: Context, private val ui: MutableStateFlow<AdasUi>,
-    private val bytes: Long = AdasPackage.SIZE, private val digest: String = AdasPackage.HASH
+    private val context: Context, private val ui: MutableStateFlow<AdasUi>
 ) {
     private val prefs = context.getSharedPreferences(PREFS, 0)
     private val manager get() = context.getSystemService(DownloadManager::class.java)
     private val job get() = prefs.getLong("job", -1)
     private val directory get() = checkNotNull(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS))
     private val cancelled get() = prefs.getBoolean("cancelled", false)
-    private val sameCatalogue get() = prefs.getString("catalogue", null) == digest
+    private val digest get() = prefs.getString("catalogue", null)
     private val file: File? get() = prefs.getString("file", null)?.let {
         require(Regex("adas-[a-f0-9-]{36}\\.apk").matches(it))
         File(directory, it)
     }
 
-    val cached get() = sameCatalogue && prefs.getBoolean("verified", false) && file?.length() == bytes
-    val active get() = job >= 0 && sameCatalogue && !cancelled
+    val cached get() = prefs.getBoolean("verified", false) && file?.length() == prefs.getLong("bytes", -1)
+    val cachedDigest get() = if (cached) digest else null
+    fun active(target: AdasManifest) = job >= 0 && digest == target.digest && !cancelled &&
+        (!prefs.getBoolean("verified", false) || file?.length() == target.bytes)
     fun ownsCompletion(id: Long) = id >= 0 && id == job && prefs.contains("action") && !prefs.contains("apply") && !cancelled
+
+    fun resumeTarget(): AdasManifest {
+        val pm = context.packageManager
+        val saved = prefs.getString("manifest", null)
+        // Pre-manifest jobs only retained the SHA-256. Never migrate consent to a different file.
+        val target = if (saved != null) AdasManifest.verify(saved, AdasPackage.manifestKey(pm))
+            else AdasManifest.fetch(pm)
+        if (target.digest != digest)
+            throw AdasFailure(AdasProblem.Changed, "Different signed ADAS release for job=$job")
+        return target
+    }
 
     // Only the brief handoff from Download to Verify races the UI. No disk I/O or Binder call under this lock.
     fun cancel() = synchronized(ui) {
@@ -42,7 +54,7 @@ internal class AdasDownload(
         if (!cancelled) return false
         discard("cancelled")
         ui.value = ui.value.copy(step = AdasStep.Cancelled, action = null, problem = AdasProblem.None,
-            progress = 0f, cancelling = false, cached = false)
+            progress = 0f, cancelling = false, cachedDigest = null)
         return true
     }
 
@@ -66,29 +78,30 @@ internal class AdasDownload(
             log("download_cleanup_failed", "job=$id reason=$reason ${error.stackTraceToString()}")
         }
         if (!prefs.edit().clear().commit()) log("receipt_cleanup_failed", "Cannot clear ADAS transfer state")
-        ui.value = ui.value.copy(cached = false)
+        ui.value = ui.value.copy(cachedDigest = null)
     }
 
-    suspend fun acquire(action: AdasAction, token: String): File? {
+    suspend fun acquire(action: AdasAction, token: String, target: AdasManifest): File? {
         if (consumeCancellation()) return null
-        if (job >= 0 && (!sameCatalogue || prefs.getBoolean("verified", false) && !cached))
-            discard("obsolete_or_missing")
+        val bytes = target.bytes
+        if (job >= 0 && !active(target)) discard("obsolete_or_missing")
+        val receipt = prefs.edit().putString("action", action.name).putString("token", token)
+            .putString("catalogue", target.digest).putString("manifest", target.document).putLong("bytes", bytes)
         if (job < 0) {
             if (directory.usableSpace < bytes)
                 throw AdasFailure(AdasProblem.Space, "Insufficient space in $directory")
             val name = "adas-${UUID.randomUUID()}.apk"
-            val id = manager.enqueue(DownloadManager.Request(Uri.parse(AdasPackage.URL))
+            val id = manager.enqueue(DownloadManager.Request(Uri.parse(target.url))
                 .setTitle("BYD Extend — ADAS").setMimeType("application/vnd.android.package-archive")
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
                 .setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, name))
-            if (!prefs.edit().putLong("job", id).putString("file", name).putString("action", action.name)
-                    .putString("token", token).putString("catalogue", digest).commit()) {
+            if (!receipt.putLong("job", id).putString("file", name).commit()) {
                 discard("untracked")
                 throw IOException("Cannot persist ADAS download $id")
             }
-            log("download_started", "job=$id action=$action")
+            log("download_started", "job=$id action=$action revision=${target.revision} bytes=$bytes")
         } else {
-            check(prefs.edit().putString("action", action.name).putString("token", token).commit())
+            check(receipt.commit())
         }
         val apk = checkNotNull(file)
         if (!cached) {
@@ -123,13 +136,13 @@ internal class AdasDownload(
         }
         if (consumeCancellation()) return null
         try {
-            AdasPackage.verify(apk, bytes, digest)
+            AdasPackage.verify(apk, bytes, target.digest)
         } catch (error: AdasFailure) {
             if (error.problem == AdasProblem.Verification) discard("invalid")
             throw error
         }
         check(prefs.edit().putBoolean("verified", true).commit())
-        ui.value = ui.value.copy(cached = true)
+        ui.value = ui.value.copy(cachedDigest = target.digest)
         log("download_verified", "job=$job bytes=${apk.length()}")
         return apk
     }

@@ -16,7 +16,8 @@ internal data class AdasUi(
     val step: AdasStep = AdasStep.Idle,
     val problem: AdasProblem = AdasProblem.None,
     val backup: Boolean = false, val pending: Boolean = false, val progress: Float = 0f,
-    val checking: Boolean = false, val cached: Boolean = false, val cancelling: Boolean = false
+    val checking: Boolean = false, val cachedDigest: String? = null, val cancelling: Boolean = false,
+    val target: AdasManifest? = null
 ) {
     val busy get() = step !in listOf(AdasStep.Idle, AdasStep.Done, AdasStep.Error, AdasStep.Cancelled)
     val ready get() = installed?.compatible == true && !busy && !pending
@@ -52,16 +53,28 @@ internal object AdasInstaller {
             refresh(context)
     }
 
-    fun start(context: Context, action: AdasAction) = submit(context, action)
+    suspend fun checkRelease(context: Context): AdasManifest? = withContext(Dispatchers.IO) {
+        try {
+            AdasManifest.fetch(context.packageManager).also {
+                CameraHelperService.logAdas(context, "manifest_verified", "revision=${it.revision} bytes=${it.bytes}")
+            }
+        } catch (error: Exception) {
+            CameraHelperService.logAdas(context, "manifest_failed", error.stackTraceToString())
+            null
+        }
+    }
 
-    private fun submit(context: Context, requested: AdasAction?, retry: Boolean = false) {
+    fun start(context: Context, action: AdasAction, target: AdasManifest? = null) =
+        submit(context, action, target = target)
+
+    private fun submit(context: Context, requested: AdasAction?, retry: Boolean = false, target: AdasManifest? = null) {
         if (!lock.tryLock()) return
         val app = context.applicationContext
         val expected = state.value.installed
         ui.value = state.value.copy(checking = true)
         scope.launch {
             try {
-                run(app, requested, expected, retry)
+                run(app, requested, expected, retry, target)
             } catch (error: Exception) {
                 val old = state.value
                 val problem = when {
@@ -83,7 +96,8 @@ internal object AdasInstaller {
         }
     }
 
-    private suspend fun run(context: Context, requested: AdasAction?, expected: AdasIdentity?, retry: Boolean) {
+    private suspend fun run(context: Context, requested: AdasAction?, expected: AdasIdentity?, retry: Boolean,
+                            confirmed: AdasManifest?) {
         val prefs = context.getSharedPreferences(AdasDownload.PREFS, 0)
         val transfer = AdasDownload(context, ui)
         val pm = context.packageManager
@@ -99,7 +113,7 @@ internal object AdasInstaller {
         val active = if (prior.busy) waitFor(prior) else prior
         val result = call(AdasRequest.Inspect)
         val inspected = readInstalled(context)
-        ui.value = state.value.copy(backup = result.backup, pending = result.pending, cached = transfer.cached,
+        ui.value = state.value.copy(backup = result.backup, pending = result.pending, cachedDigest = transfer.cachedDigest,
             installed = inspected)
         if (result.pending && requested != AdasAction.Recover && saved == null) {
             throw AdasFailure(AdasProblem.Interrupted, "Pending ADAS transaction requires recovery")
@@ -113,7 +127,7 @@ internal object AdasInstaller {
                 throw AdasFailure(AdasProblem.Interrupted, "Guard lost ADAS receipt $handedOff")
             }
             transfer.finish(saved, inspected)
-            ui.value = state.value.copy(step = AdasStep.Done, action = saved, problem = AdasProblem.None, cached = transfer.cached)
+            ui.value = state.value.copy(step = AdasStep.Done, action = saved, problem = AdasProblem.None, cachedDigest = transfer.cachedDigest)
             return
         }
         val action = if (result.pending) AdasAction.Recover else saved ?: requested
@@ -124,20 +138,27 @@ internal object AdasInstaller {
             return
         }
         ui.value = state.value.copy(action = action, step = AdasStep.Preflight, problem = AdasProblem.None,
-            progress = 0f, checking = false)
+            progress = 0f, checking = false, target = null)
         val token = actual.token
         var sent = false
         try {
-            if (action != AdasAction.Recover && saved != null &&
-                (prefs.getString("token", null) != token || prefs.getString("catalogue", null) != AdasPackage.HASH))
-                throw AdasFailure(AdasProblem.Changed, "Interrupted download has a different target or catalogue")
+            if (action != AdasAction.Recover && saved != null && prefs.getString("token", null) != token)
+                throw AdasFailure(AdasProblem.Changed, "Interrupted download has a different installed target")
+            val target = when {
+                !action.needsRelease -> null
+                saved != null -> transfer.resumeTarget()
+                else -> requireNotNull(confirmed) { "No confirmed ADAS release" }
+            }
+            if (target != null && !actual.allows(action, result.backup, target))
+                throw AdasFailure(AdasProblem.Changed, "Refused $action to r${target.revision} for $actual")
+            ui.value = state.value.copy(target = target)
             authorize(context)
             // Apply performs the same package/space checks without reserving another download.
-            if (action == AdasAction.Restore || (action != AdasAction.Recover && !transfer.active))
-                call(AdasRequest.Prepare, action, token)
-            val file = if (action == AdasAction.Install || action == AdasAction.Update) {
-                val apk = transfer.acquire(action, token) ?: return
-                if (AdasPackage.archive(pm, apk).kind != AdasKind.Current)
+            if (action == AdasAction.Restore || (target != null && !transfer.active(target)))
+                call(AdasRequest.Prepare, action, token, target = target)
+            val file = if (target != null) {
+                val apk = transfer.acquire(action, token, target) ?: return
+                if (!target.matches(AdasPackage.archive(pm, apk)))
                     throw AdasFailure(AdasProblem.Verification, "Unexpected ADAS archive identity")
                 authorize(context)
                 apk
@@ -147,10 +168,10 @@ internal object AdasInstaller {
             file?.let { ParcelFileDescriptor.open(it, ParcelFileDescriptor.MODE_READ_ONLY) }.use { fd ->
                 check(prefs.edit().putString("action", action.name).putString("apply", id).commit())
                 sent = true
-                val outcome = call(request, action, token, fd, id)
+                val outcome = call(request, action, token, fd, id, target)
                 val installed = readInstalled(context)
                 transfer.finish(action, installed)
-                ui.value = AdasUi(installed, action, AdasStep.Done, backup = outcome.backup, cached = transfer.cached)
+                ui.value = AdasUi(installed, action, AdasStep.Done, backup = outcome.backup, cachedDigest = transfer.cachedDigest)
             }
         } catch (error: Exception) {
             // Keep the receipt if Apply may still be running. A known refusal consumes
@@ -173,8 +194,9 @@ internal object AdasInstaller {
         throw AdasFailure(result.problem, "ADAS helper failed, reference=${result.id}")
 
     private suspend fun call(request: AdasRequest, action: AdasAction = AdasAction.Install, token: String = "",
-                             fd: ParcelFileDescriptor? = null, id: String = UUID.randomUUID().toString()): AdasReport {
-        val response = transact(request, id, action, token, fd)
+                             fd: ParcelFileDescriptor? = null, id: String = UUID.randomUUID().toString(),
+                             target: AdasManifest? = null): AdasReport {
+        val response = transact(request, id, action, token, fd, target)
         if (response.id != id) throw AdasFailure(AdasProblem.Changed, "ADAS guard busy: ${response.id}")
         val result = waitFor(response, request != AdasRequest.Inspect)
         if (result.problem != AdasProblem.None) failed(result)
@@ -195,7 +217,7 @@ internal object AdasInstaller {
     }
 
     private fun transact(request: AdasRequest, id: String = "", action: AdasAction = AdasAction.Install,
-                         token: String = "", fd: ParcelFileDescriptor? = null): AdasReport {
+                         token: String = "", fd: ParcelFileDescriptor? = null, target: AdasManifest? = null): AdasReport {
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
         try {
@@ -208,6 +230,7 @@ internal object AdasInstaller {
                 data.writeString(action.name)
                 data.writeString(token)
                 fd?.writeToParcel(data, 0)
+                if (request.needsManifest(action)) data.writeString(requireNotNull(target).document)
             }
             if (!guard.binder.transact(TurnSignalShellProtocol.TX_ADAS_PACKAGE, data, reply, 0))
                 throw IOException("ADAS transaction rejected")

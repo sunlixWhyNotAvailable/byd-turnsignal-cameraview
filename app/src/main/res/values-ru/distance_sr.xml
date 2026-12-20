@@ -33,7 +33,8 @@
     <string name="adas_install_info">"Для работы сцены нужен пакет ADAS для BYD Extend. Перед заменой приложение загрузит и проверит пакет и сохранит копию оригинала."</string>
     <string name="adas_replace_warning">"После замены данные и настройки оригинального приложения могут быть потеряны."</string>
     <string name="adas_available">"Доступно обновление ADAS до версии %1$s."</string>
-    <string name="adas_latest">"Установлена последняя версия ADAS."</string>
+    <string name="adas_latest">"Более новых версий ADAS нет."</string>
+    <string name="adas_manifest_error">Не удалось проверить доступную версию ADAS. Попробуйте ещё раз.</string>
     <string name="adas_backup_saved">"Оригинальный пакет сохранён. Его можно восстановить без интернета."</string>
     <string name="adas_restore_warning">"Восстановить оригинальный пакет из резервной копии? ADAS-сцена станет недоступна в BYD Extend. Настройки сцены сохранятся."</string>
     <string name="adas_install">"Установить"</string>

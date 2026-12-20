@@ -32,7 +32,8 @@ internal class AdasReplacement(
         check(!store.interrupted) { "Previous ADAS transaction not reconciled" }
         stage(AdasStep.Preflight)
         checkIdentity(expected)
-        if (!expected.allows(action, store.hasBackup)) throw AdasFailure(AdasProblem.Changed, "Invalid $action for $expected")
+        if (!expected.allows(action, store.hasBackup, store.target))
+            throw AdasFailure(AdasProblem.Changed, "Invalid $action for $expected")
         device.preflight(expected, action)
         val destination = if (action == AdasAction.Restore) {
             stage(AdasStep.VerifyBackup)
@@ -101,7 +102,7 @@ internal class AdasReplacement(
     private fun requireSnapshot(snapshot: AdasStore.Snapshot): AdasIdentity {
         val actual = device.inspect(snapshot.files.first())
         val valid = when {
-            snapshot.key == AdasStore.INCOMING -> actual.kind == AdasKind.Current
+            snapshot.key == AdasStore.INCOMING -> store.target?.matches(actual) == true
             snapshot.key.startsWith("stock-") -> actual.kind == AdasKind.Original
             else -> actual.compatible || actual.kind == AdasKind.Legacy
         }

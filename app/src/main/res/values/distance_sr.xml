@@ -34,6 +34,7 @@
     <string name="adas_replace_warning">"Replacing the original app may erase its data and settings."</string>
     <string name="adas_available">"ADAS %1$s is available."</string>
     <string name="adas_latest">"ADAS is up to date."</string>
+    <string name="adas_manifest_error">Could not check the available ADAS version. Please try again.</string>
     <string name="adas_backup_saved">"The original package is backed up and can be restored offline."</string>
     <string name="adas_restore_warning">"Restore the original package from backup? The ADAS scene will be unavailable in BYD Extend. Your scene settings will be kept."</string>
     <string name="adas_install">"Install"</string>

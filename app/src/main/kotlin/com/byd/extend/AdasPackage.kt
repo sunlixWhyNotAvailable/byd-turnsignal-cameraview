@@ -8,11 +8,16 @@ import com.byd.extend.sr.SrWire
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
+import java.security.PublicKey
+import java.security.cert.CertificateFactory
 import java.util.Properties
 import java.util.zip.ZipFile
 
-internal enum class AdasKind { Missing, Original, Legacy, Current, Newer, Unknown }
-internal enum class AdasAction { Install, Update, Restore, Recover }
+internal enum class AdasKind { Missing, Original, Legacy, Compatible, Unknown }
+internal enum class AdasAction {
+    Install, Update, Restore, Recover;
+    val needsRelease get() = this == Install || this == Update
+}
 internal enum class AdasProblem(val installDetail: Boolean = false) {
     None, Unsupported, Protected, Unknown, Adb, Space, Download, Verification,
     Backup, Changed, Install, Interrupted, NoBackup,
@@ -49,23 +54,17 @@ internal data class AdasIdentity(
     }
 
     // A catalogue update alone never retires a signed renderer speaking our protocol.
-    val compatible get() = kind == AdasKind.Current || kind == AdasKind.Newer ||
-        (kind == AdasKind.Legacy && revision > 0)
-    fun allows(action: AdasAction, backup: Boolean) = !protected && when (action) {
+    val compatible get() = kind == AdasKind.Compatible
+    fun allows(action: AdasAction, backup: Boolean, target: AdasManifest? = null) = !protected && when (action) {
         AdasAction.Install -> kind == AdasKind.Original || kind == AdasKind.Missing
-        AdasAction.Update -> kind == AdasKind.Legacy
+        AdasAction.Update -> (compatible || kind == AdasKind.Legacy) && target != null && revision < target.revision
         AdasAction.Restore -> backup && (compatible || kind == AdasKind.Legacy || kind == AdasKind.Missing)
         AdasAction.Recover -> false // journal only
     }
 }
 
-/** Only the catalogue entry may be downloaded. Never select a release by APK versionCode alone. */
+/** Installed compatibility is local. The signed catalogue only decides which revision can be installed. */
 internal object AdasPackage {
-    const val NAME = "byd-adas-103-r2.apk"
-    const val URL = "https://github.com/sunlixWhyNotAvailable/byd-turnsignal-cameraview/releases/download/supplementary-v1/" + NAME
-    const val REVISION = 2
-    const val SIZE = 849886113L
-    const val HASH = "bcdc1d28e4ccf5dcf8de5ad3d43e4faa093c2da64915762d37f92f461024952c"
     const val OEM = "efe3ca8ada0d10c655c3df9910ad2ebc121a47d9a6358434eb24074309933efc"
     private const val FLAGS = PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_PROVIDERS
     private const val MARKER = "assets/byd-extend-adas.properties"
@@ -83,9 +82,7 @@ internal object AdasPackage {
             revision == 0 -> AdasKind.Legacy
             revision < 0 -> return unknown("invalid_revision")
             protocol != SrWire.VERSION -> return unknown("unsupported_protocol")
-            revision == REVISION -> AdasKind.Current
-            revision > REVISION -> AdasKind.Newer
-            else -> AdasKind.Legacy
+            else -> AdasKind.Compatible
         }
         return AdasIdentity(kind, version, revision)
     }
@@ -107,15 +104,19 @@ internal object AdasPackage {
         return digest(sha.digest())
     }
 
-    fun verify(file: File, bytes: Long = SIZE, expected: String = HASH) {
+    fun verify(file: File, bytes: Long, expected: String) {
         if (!file.isFile || file.length() != bytes || hash(file) != expected)
             throw AdasFailure(AdasProblem.Verification, "ADAS length/digest mismatch: ${file.name}, bytes=${file.length()}")
     }
 
-    private fun signer(info: PackageInfo): String {
-        val certificate = info.signingInfo?.apkContentsSigners?.singleOrNull()
+    private fun certificate(info: PackageInfo) = info.signingInfo?.apkContentsSigners?.singleOrNull()?.toByteArray()
             ?: throw AdasFailure(AdasProblem.Unknown, "Missing or multiple signers for ${info.packageName}")
-        return digest(MessageDigest.getInstance("SHA-256").digest(certificate.toByteArray()))
+
+    private fun signer(info: PackageInfo) = digest(MessageDigest.getInstance("SHA-256").digest(certificate(info)))
+
+    fun manifestKey(pm: PackageManager): PublicKey {
+        val app = pm.getPackageInfo(SrWire.APP, PackageManager.GET_SIGNING_CERTIFICATES)
+        return CertificateFactory.getInstance("X.509").generateCertificate(certificate(app).inputStream()).publicKey
     }
 
     fun archive(pm: PackageManager, file: File): AdasIdentity {
