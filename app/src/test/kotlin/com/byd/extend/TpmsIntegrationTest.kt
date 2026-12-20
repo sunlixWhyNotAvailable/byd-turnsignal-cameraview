@@ -7,6 +7,9 @@ import com.byd.extend.ui.TpmsCheck
 import com.byd.extend.ui.TpmsLocal
 import com.byd.extend.ui.TpmsStore
 import com.byd.extend.ui.WheelSet
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -32,6 +35,59 @@ class TpmsIntegrationTest {
         assertEquals(3, off.getInt("oem_result"))
         assertThrows(IllegalStateException::class.java) {
             TpmsData.frame("223308", TpmsData.bytes("0A072903010101623308"))
+        }
+    }
+
+    @Test fun ordinaryJournalKeepsKnownAndUnknownModuleRevisions() {
+        val file = RuntimeEnvironment.getApplication().cacheDir.resolve("tpms.jsonl")
+        val previous = DiagnosticLogPolicy.extended()
+        val log = AsyncServiceLog({ file }, 0L)
+        try {
+            DiagnosticLogPolicy.configure(false)
+            val sink = TpmsHost.LogEvent { kind, fields ->
+                log.appendRaw(DiagnosticEvent("shell_helper", kind, *fields).line())
+            }
+            val profiles = mapOf(he to "HE", "62F1944B31001482F00046EA" to "K1_SONG_PLUS_EV_2025",
+                "62F194484900124DF00045E0" to "HI_SEA_LION_06_EV", "62F1944B31001482F00046EB" to "UNKNOWN")
+            profiles.keys.forEach { TpmsHost.reportIdentity(sink, "session", "read", it) }
+            val flushed = CountDownLatch(1)
+            log.flush { flushed.countDown() }
+            assertTrue(flushed.await(5, TimeUnit.SECONDS))
+            val events = file.readLines().map { JSONObject(it) }
+            assertEquals(profiles.keys.toList(), events.map { it.getString("f194") })
+            for (event in events) {
+                val expected = profiles.getValue(event.getString("f194"))
+                assertEquals("tpms_identity", event.getString("kind"))
+                assertEquals(expected, event.getString("profile"))
+                assertEquals(expected != "UNKNOWN", event.getBoolean("compatible"))
+            }
+        } finally {
+            log.close()
+            DiagnosticLogPolicy.configure(previous)
+        }
+    }
+
+    @Test fun acceptsOnlyExactK1AndHiRevisionsForRegistrationAndRecovery() {
+        val target = SensorIds(wheels).swap(0, 1).draft
+        val partial = target.take(1) + wheels.drop(1)
+        for (ecu in listOf(
+            k1, "62F1944B3100131BF00051E0", "62F1944B31001482F00046EA",
+            "62F1944B31011393019A0423", "62F1944B310011E7F0001104",
+            "62F194484900139FF00046E0", "62F194484900124DF00045E0"
+        )) {
+            val local = TpmsLocal().reconcile(ecu, wheels)
+            val pending = local.prepare(wheels, Sheet.Write(Operation.Install, SensorIds(target)))
+            val saved = TpmsLocal.decode(pending.encode())
+            TpmsClient.Plan(saved.block, wheels, target, null)
+            TpmsClient.Plan(saved.block, partial, wheels, target)
+            assertEquals(target, saved.reconcile(ecu, target).baseline)
+            val other = ecu.dropLast(2) + "FF"
+            assertThrows(IllegalArgumentException::class.java) {
+                TpmsClient.Plan(other, wheels, target, null)
+            }
+            assertThrows(IllegalStateException::class.java) {
+                TpmsData.validatePlan(other, partial, other, partial, wheels, target)
+            }
         }
     }
 

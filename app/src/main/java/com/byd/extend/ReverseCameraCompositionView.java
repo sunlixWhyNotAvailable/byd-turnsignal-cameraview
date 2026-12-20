@@ -140,6 +140,7 @@ final class ReverseCameraCompositionView extends FrameLayout {
     }
 
     interface Callback {
+        default void onReverseStage(String stage, int sourceIndex, int generation) {}
         void onReverseSurfacesReady(int[] generations);
         void onReverseFramesReady(int requestId, int[] generations);
         void onReverseSurfaceLost(int cameraIndex, int generation);
@@ -475,6 +476,9 @@ final class ReverseCameraCompositionView extends FrameLayout {
             if (handover != null) handover.abandon(false);
             sideMode = spec.initialMode;
             sideSelector.setMode(sideMode);
+            // Alpha alone leaves SurfaceView and the legacy host's producer queue alive.
+            for (PaneView pane : panes) pane.attachOutput(isOutputSource(pane.sourceIndex));
+            if (centralFrontPane != null) centralFrontPane.attachOutput(isOutputSource(4));
         } finally {
             applyingOverlayConfiguration = false;
         }
@@ -1029,6 +1033,10 @@ final class ReverseCameraCompositionView extends FrameLayout {
                 && previewBaseGeometryMatches();
     }
 
+    void legacyWindowShown() {
+        if (callback != null) callback.onReverseStage("shown", 0, 0);
+    }
+
     boolean legacyPresentationReady() {
         for (PaneView pane : panes)
             if (pane.targetActive && !pane.texture.legacyPresentationReady()) return false;
@@ -1203,6 +1211,10 @@ final class ReverseCameraCompositionView extends FrameLayout {
             if (callback != null) callback.onReverseDewarpEvent(sourceIndex, event);
         });
         pane.texture.setCallback(new BlindSpotCameraView.Callback() {
+            @Override public void onCameraOutputStage(String stage, int generation) {
+                if (callback != null) callback.onReverseStage(stage, sourceIndex, generation);
+            }
+
             @Override
             public void onCameraSurfaceAvailable(
                     BlindSpotCameraView view, Surface surface, int width, int height) {
@@ -1218,6 +1230,7 @@ final class ReverseCameraCompositionView extends FrameLayout {
                         && centralFrontSurfaceRecoveryPending;
                 pane.surface = surface;
                 pane.generation = inputGeneration;
+                if (callback != null) callback.onReverseStage("output_ready", sourceIndex, inputGeneration);
                 pane.targetActive = false;
                 pane.frameFresh = false;
                 pane.discardNextFrame = true;
@@ -1279,6 +1292,8 @@ final class ReverseCameraCompositionView extends FrameLayout {
                 if (!pane.targetActive) return;
                 boolean generationMatches = inputGeneration == pane.generation;
                 boolean fresh = generationMatches && !pane.discardNextFrame;
+                if (fresh && !pane.frameFresh && callback != null && frameBarrier.requestId() > 0)
+                    callback.onReverseStage("first_frame", sourceIndex, inputGeneration);
                 if (generationMatches) pane.discardNextFrame = false;
                 if (sourceIndex == 4) {
                     if (generationMatches) {
@@ -2212,6 +2227,12 @@ final class ReverseCameraCompositionView extends FrameLayout {
             addOnLayoutChangeListener((view, left, top, right, bottom,
                     oldLeft, oldTop, oldRight, oldBottom) ->
                     applyTransform(crop, rotationDegrees, displayMode, mirrorHorizontally));
+        }
+
+        void attachOutput(boolean needed) {
+            if (needed == (texture.getParent() == this)) return;
+            if (needed) addView(texture, 0);
+            else removeView(texture);
         }
 
         void applyDewarpConfig(CameraDewarpConfig value) {

@@ -7,6 +7,8 @@ import java.util.function.IntSupplier;
 final class AvasEngineCueGate {
     private Object cue;
 
+    synchronized boolean active() { return cue != null; }
+
     synchronized Object begin() {
         cue = new Object();
         return cue;

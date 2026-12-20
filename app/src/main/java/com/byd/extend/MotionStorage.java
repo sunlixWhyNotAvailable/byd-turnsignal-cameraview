@@ -766,7 +766,7 @@ public final class MotionStorage {
         return null;
     }
 
-    private static Volume findVolume(List<Volume> volumes, String id) {
+    static Volume findVolume(List<Volume> volumes, String id) {
         if (id == null) return null;
         for (Volume volume : volumes) if (volume.id.equals(id)) return volume;
         return null;

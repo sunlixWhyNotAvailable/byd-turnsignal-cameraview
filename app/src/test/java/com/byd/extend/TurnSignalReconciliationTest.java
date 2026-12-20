@@ -4,6 +4,25 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class TurnSignalReconciliationTest {
+    @Test public void callbackReadsStayOnScheduleAndSkipMissedSlots() {
+        long due = TurnSignalTelemetryController.nextCallbackRead(1000, 1057);
+        assertEquals(1750, due);
+        assertEquals(2500, TurnSignalTelemetryController.nextCallbackRead(due, 1975));
+        assertEquals(4750, TurnSignalTelemetryController.nextCallbackRead(2500, 4000));
+    }
+
+    @Test public void expiredEdgeIsDiagnosticOnlyAndCannotConfirmANewerTurn() {
+        TurnSignalReconciliation pending = new TurnSignalReconciliation();
+        TurnSignalReconciliation expired = new TurnSignalReconciliation();
+        pending.expect(4, 1, 1, 1000, 2250);
+        expired.rememberExpiry(pending);
+        pending.clear();
+        assertEquals(0, expired.takeLateMatch(2, 1, 2500));
+        assertEquals(2250, expired.takeLateMatch(4, 1, 3206));
+        assertFalse(pending.pending());
+        assertEquals(0, expired.takeLateMatch(4, 1, 3207));
+    }
+
     @Test public void onlyMatchingControlCallbacksSettlePendingEdges() {
         TurnSignalReconciliation pending = new TurnSignalReconciliation();
         pending.expect(5, 2, 2, 1000, 2250);

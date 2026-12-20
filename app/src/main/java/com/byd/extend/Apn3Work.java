@@ -11,7 +11,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
 
-/** In-flight work belongs to one APN3 session. All operations run on their original caller threads. */
+/** In-flight work belongs to one network session and runs on the original caller thread. */
 final class Apn3Work<T> {
     interface Job<T> { T run(BooleanSupplier needed) throws Exception; }
     private static final class Flight<T> {
@@ -25,10 +25,15 @@ final class Apn3Work<T> {
     private final Map<String, Flight<T>> flights = new HashMap<>();
 
     static void check(BooleanSupplier needed) throws IOException {
-        if (!needed.getAsBoolean()) throw new IOException("APN3 request cancelled or session retired");
+        if (!needed.getAsBoolean()) throw new IOException("Network request cancelled or session retired");
     }
 
     T join(String key, BooleanSupplier caller, Job<T> job) throws Exception {
+        return join(key, caller, caller, job);
+    }
+
+    // A blocking system lookup can outlive its first caller. Followers still cancel independently.
+    T join(String key, BooleanSupplier caller, BooleanSupplier lifetime, Job<T> job) throws Exception {
         check(caller);
         Flight<T> flight;
         boolean leader;
@@ -36,7 +41,7 @@ final class Apn3Work<T> {
             Flight<T> existing = flights.get(key);
             leader = existing == null || !existing.needed();
             flight = leader ? new Flight<>() : existing;
-            flight.callers.add(caller);
+            flight.callers.add(lifetime);
             if (leader) flights.put(key, flight);
         }
         long joinedAt = System.nanoTime();
@@ -66,7 +71,7 @@ final class Apn3Work<T> {
                 }
             }
         } finally {
-            flight.callers.remove(caller);
+            flight.callers.remove(lifetime);
             Apn3Timing timing = Apn3Timing.current();
             if (!leader && timing != null) timing.sharedWait += System.nanoTime() - joinedAt;
         }

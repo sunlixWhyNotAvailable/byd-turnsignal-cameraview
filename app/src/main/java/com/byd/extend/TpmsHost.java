@@ -119,6 +119,12 @@ final class TpmsHost {
         }
     }
 
+    static void reportIdentity(LogEvent log, String ref, String operation, String f194) {
+        String profile = TpmsData.profile(f194);
+        log.emit("tpms_identity", "reference", ref, "operation", operation, "f194", f194,
+                "profile", profile == null ? "UNKNOWN" : profile, "compatible", profile != null);
+    }
+
     static void report(LogEvent log, String ref, String operation, Throwable failure) {
         java.io.StringWriter text = new java.io.StringWriter();
         failure.printStackTrace(new java.io.PrintWriter(text));

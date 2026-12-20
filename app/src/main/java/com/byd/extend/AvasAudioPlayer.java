@@ -189,9 +189,24 @@ final class AvasAudioPlayer implements AutoCloseable {
         }
     }
 
+    // Owned exclusively by the serial event worker. Each WAV still has its own track and gain.
+    private AvasAudioDiagnostics.Context heldEvent;
+
+    boolean holdingEventRoute(AvasAudioDiagnostics.Context owner) { return heldEvent == owner; }
+
+    void finishEventRoute() throws Exception {
+        AvasAudioDiagnostics.Context owner = heldEvent;
+        if (owner == null) return;
+        heldEvent = null;
+        releaseExteriorSession(owner);
+    }
+
     void play(File wav, int volume, BooleanSupplier cancelled,
             AvasAudioDiagnostics.Context diagnostics, AvasPlaybackQueue.Kind kind,
-            AvasLockCycle.Reservation reservation, IntSupplier currentVolume) throws Exception {
+            AvasLockCycle.Reservation reservation, IntSupplier currentVolume,
+            BooleanSupplier queued) throws Exception {
+        long startedMs = SystemClock.elapsedRealtime();
+        boolean consecutive = heldEvent != null;
         AvasWav.Header header = AvasWav.read(wav);
         int initialVolume = clamp(volume);
         long ticket = generation.incrementAndGet();
@@ -232,8 +247,15 @@ final class AvasAudioPlayer implements AutoCloseable {
                     .setOnAudioFocusChangeListener(focusCallback::accept,
                             new Handler(Looper.getMainLooper())).build();
 
-            acquireExteriorSession(focus, diagnostics);
+            long routeStartMs = SystemClock.elapsedRealtime();
+            if (consecutive) {
+                event(diagnostics, "avas_route_shared", "reason", "consecutive_event");
+                heldEvent = null;
+            } else {
+                acquireExteriorSession(focus, diagnostics);
+            }
             exteriorLease = true;
+            long routeMs = SystemClock.elapsedRealtime() - routeStartMs;
             savedVolume = exteriorSessionSavedVolume;
             awaitExterior(() -> cancelled(ticket, cancelled));
             if (cancelled(ticket, cancelled)) return;
@@ -303,7 +325,8 @@ final class AvasAudioPlayer implements AutoCloseable {
             if (gateResult.cancelled) return;
             // Emit after playback; diagnostic I/O must not delay these critical calls.
             event(diagnostics, "avas_play_call_timing", "play_called_ms", timing[1],
-                    "play_returned_ms", timing[2]);
+                    "play_returned_ms", timing[2], "consecutive_event", consecutive,
+                    "route_acquire_ms", routeMs, "prepare_to_play_ms", timing[1] - startedMs);
             navState.phase("playback");
             event(diagnostics, "avas_track_state", "phase", "played", "state",
                     safeTrackState(output), "play_state", safePlayState(output));
@@ -356,6 +379,11 @@ final class AvasAudioPlayer implements AutoCloseable {
                     "fileFrames", fileFrames, "tailFrames", tailFrames,
                     "nav_source_observed", navGate.value(),
                     "playbackHead", safePlaybackHead(output));
+            if (kind == AvasPlaybackQueue.Kind.AUTOMATIC_EXTERIOR && !cancelled(ticket, cancelled)
+                    && !exteriorPaused() && queued.getAsBoolean()) {
+                heldEvent = diagnostics;
+                exteriorLease = false;
+            }
         } catch (Exception failure) {
             if (navGate != null) logNavSourceDiagnostics(diagnostics, navGate, gateTrace);
             playbackFailure = failure;

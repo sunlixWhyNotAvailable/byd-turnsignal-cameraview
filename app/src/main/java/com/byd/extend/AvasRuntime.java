@@ -152,6 +152,7 @@ final class AvasRuntime implements AutoCloseable {
                     @Override public void onRawLock(int lock, boolean baseline) {
                         publishMotionTelemetry("lock", lock, baseline);
                     }
+                    @Override public void onParkedLock() { lockCycle.parkedLock(); }
                     @Override public void onLockReplacedByPowerOff() {
                         consumePowerPriority("lock", "deferred_power_off");
                     }
@@ -656,25 +657,36 @@ final class AvasRuntime implements AutoCloseable {
     }
 
     private void playbackLoop() {
+        AvasPlaybackQueue.Request request = null;
         while (true) {
-            AvasPlaybackQueue.Request request;
             try {
-                request = queue.take();
+                if (request == null) request = queue.take();
             } catch (InterruptedException ignored) {
                 if (closed) return;
                 continue;
             }
             if (request == null) return;
-            event(request, "avas_queue_dequeued", "pending", queue.pendingCount(),
-                    "dequeued_t_ms", SystemClock.elapsedRealtime());
+            AvasPlaybackQueue.Request next = null;
             try {
+                event(request, "avas_queue_dequeued", "pending", queue.pendingCount(),
+                        "dequeued_t_ms", SystemClock.elapsedRealtime());
                 play(request);
             } finally {
                 queue.finish(request);
+                if (player != null && player.holdingEventRoute(request.diagnostics)
+                        && !cueGate.active() && !request.cancelled.get()) next = queue.takeNextExterior(config);
+                if (next == null && player != null) {
+                    try { player.finishEventRoute(); }
+                    catch (Exception failure) {
+                        event(request, "avas_play_error", "stage", "release_event_route",
+                                "error", com.byd.extend.remote.CameraViewingDiagnostics.describe(failure));
+                    }
+                }
                 event(request, "avas_request_cleanup", "cancelled", request.cancelled.get(),
                         "cleanup_t_ms", SystemClock.elapsedRealtime());
                 reportStatus();
             }
+            request = next;
         }
     }
 
@@ -701,6 +713,7 @@ final class AvasRuntime implements AutoCloseable {
             return;
         }
         try {
+            if (player != null && (profile.internalSpeaker || cueGate.active())) player.finishEventRoute();
             cueGate.awaitEventStart(() -> closed || request.cancelled.get());
             if (closed || request.cancelled.get()) return;
             AvasAudioPlayer output = audioPlayer();
@@ -719,7 +732,8 @@ final class AvasRuntime implements AutoCloseable {
             } else {
                 output.play(file, profile.volume, request.cancelled::get,
                         request.diagnostics, request.kind, request.reservation,
-                        () -> config.profile(request.profile).volume);
+                        () -> config.profile(request.profile).volume,
+                        () -> !cueGate.active() && queue.nextUsesExterior(config));
             }
             if (request.cancelled.get()) {
                 event(request, "avas_play_cancel", "asset", assetId(file), "cancelled", true,

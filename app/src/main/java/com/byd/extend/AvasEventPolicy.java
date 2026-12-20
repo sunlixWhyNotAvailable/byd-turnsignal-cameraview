@@ -16,6 +16,7 @@ final class AvasEventPolicy {
     private final AvasPowerOffLatch latch;
     private boolean pendingPowerOff;
     private boolean lockReplacedByPowerOff;
+    private boolean parkedLock;
 
     AvasEventPolicy() { this(null); }
 
@@ -60,6 +61,7 @@ final class AvasEventPolicy {
         }
         if (nextLock >= 0 && lock >= 0 && nextLock != lock) {
             String profile = nextLock == 2 ? "lock" : "unlock";
+            parkedLock = nextLock == 2 && nextPower == 0;
             if (nextLock == 2 && nextPower == 0 && pendingPowerOff) {
                 // Persist consumption before handing anything to the playback queue.
                 setPendingPowerOff(false);
@@ -93,6 +95,7 @@ final class AvasEventPolicy {
 
     boolean wasEventSuppressed() { return !suppressedProfile.isEmpty(); }
     boolean lockReplacedByPowerOff() { return lockReplacedByPowerOff; }
+    boolean parkedLock() { return parkedLock; }
     String suppressedProfile() { return suppressedProfile; }
     String suppressionPowerProfile() { return suppressionPowerProfile; }
     long suppressionDeltaMs() { return suppressionDeltaMs; }
@@ -133,6 +136,7 @@ final class AvasEventPolicy {
 
     private void clearSuppressionResult() {
         lockReplacedByPowerOff = false;
+        parkedLock = false;
         suppressedProfile = "";
         suppressionPowerProfile = "";
         suppressionDeltaMs = -1;

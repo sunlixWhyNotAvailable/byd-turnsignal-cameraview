@@ -36,6 +36,7 @@ public final class AvasLockCycleTest {
     }
 
     private static void use(AvasLockCycle cycle, String id) {
+        if ("lock".equals(id)) cycle.parkedLock();
         AvasLockCycle.Reservation reservation = cycle.reserve(id);
         assertNotNull(id, reservation);
         assertEquals(4, reservation.writeFirstWav(() -> 4, 2));
@@ -55,8 +56,9 @@ public final class AvasLockCycleTest {
         }
         assertEquals(1, events.stream().filter(e -> e.startsWith("avas_cycle_started")).count());
         cycle.observe(0, true);
-        use(cycle, "unlock");
+        assertNull(cycle.reserve("unlock"));
         use(cycle, "lock");
+        use(cycle, "unlock");
     }
 
     @Test public void unlockCanWaitUntilPowerOnButDrivingCannotUseLock() {
@@ -64,6 +66,7 @@ public final class AvasLockCycleTest {
         cycle.observe(2, true);
         assertNull(cycle.reserve("unlock"));
         cycle.observe(0, true);
+        cycle.parkedLock();
         cycle.observe(1, true);
         assertNull(cycle.reserve("lock"));
         use(cycle, "unlock");
@@ -127,6 +130,7 @@ public final class AvasLockCycleTest {
     @Test public void staleRequestsCannotCommitOrReleaseAReplacement() throws Exception {
         AvasLockCycle cycle = load();
         cycle.observe(0, true);
+        cycle.parkedLock();
         AvasPlaybackQueue.Request old = queue.enqueueAutomatic(limited("unlock"), cycle);
         assertSame(old, queue.take());
         AvasLockCycle.Reservation lock = cycle.reserve("lock");
@@ -135,6 +139,7 @@ public final class AvasLockCycleTest {
         assertFalse(old.cancelled.get());
         cycle.observe(0, true);
         assertTrue(old.cancelled.get());
+        cycle.parkedLock();
         AvasLockCycle.Reservation current = cycle.reserve("unlock");
         assertNotNull(current);
         assertEquals(0, old.reservation.writeFirstWav(() -> { throw new AssertionError(); }, 2));
@@ -196,7 +201,7 @@ public final class AvasLockCycleTest {
             assertNull(cycle.reserve("unlock"));
             signals.power(0, 7100);
             assertNotNull(cycle.reserve("lock"));
-            assertNotNull(cycle.reserve("unlock"));
+            assertNull(cycle.reserve("unlock"));
         }
     }
 
@@ -208,6 +213,7 @@ public final class AvasLockCycleTest {
         cycle.powerPriority(limited("unlock").withSettings(false, false, 15, ""), true, "power_on");
         AvasLockCycle.Reservation lock = cycle.reserve("lock");
         assertNotNull(lock);
+        cycle.parkedLock();
         cycle.powerPriority(limited("lock"), true, "power_off");
         assertTrue(lock.cancelled.get());
         lock.release("cancelled");
@@ -219,6 +225,7 @@ public final class AvasLockCycleTest {
         AvasLockCycle cycle = load();
         cycle.observe(0, true);
         AvasConfig limited = AvasConfig.empty().withProfile(limited("lock")).withProfile(limited("unlock"));
+        cycle.parkedLock();
         AvasPlaybackQueue.Request waiting = queue.enqueueAutomatic(limited.profile("lock"), cycle);
         AvasPlaybackQueue.Request opening = queue.enqueueAutomatic(limited.profile("unlock"), cycle);
         assertSame(waiting, queue.take());
@@ -264,6 +271,7 @@ public final class AvasLockCycleTest {
     @Test public void invalidPowerCancelsPendingLockWithoutRenewingEitherAllowance() {
         AvasLockCycle cycle = load();
         cycle.observe(0, true);
+        cycle.parkedLock();
         use(cycle, "unlock");
         AvasLockCycle.Reservation pending = cycle.reserve("lock");
         cycle.observe(-1, true);
@@ -301,6 +309,25 @@ public final class AvasLockCycleTest {
                 && e.contains("operation, save") && e.contains("Exception") && e.contains("at ")));
     }
 
+    @Test public void exitUnlockDoesNotSpendReturnEvenAcrossReplacementAndDeferredOff() {
+        AvasLockCycle cycle = load();
+        Harness signals = new Harness(cycle, true);
+        signals.lock(2, 100);
+        signals.power(0, 200);
+        signals.lock(1, 300);
+        assertNull(queue.enqueueAutomatic(limited("unlock"), cycle));
+        cycle.powerPriority(limited("unlock"), true, "power_on");
+        assertNull(reloadOff().reserve("unlock"));
+        signals.lock(2, 10000);
+        assertTrue(signals.replaced);
+        AvasLockCycle restored = reloadOff();
+        AvasLockCycle.Reservation first = restored.reserve("unlock");
+        assertNotNull(first);
+        first.release("cancelled");
+        use(restored, "unlock");
+        assertNull(reloadOff().reserve("unlock"));
+    }
+
     private static final class Harness implements AvasTelemetryController.Transport,
             AvasTelemetryController.Sink, AvasTelemetryController.Executor {
         final AvasLockCycle cycle;
@@ -333,6 +360,7 @@ public final class AvasLockCycleTest {
         public boolean lockTriggeredPowerOff() { return defer; }
         public boolean powerOffPlaybackReady() { return true; }
         public void onRawPower(int power, boolean baseline) { cycle.observe(power, true); }
+        public void onParkedLock() { cycle.parkedLock(); }
         public void onProfile(String id) { output.add(id); }
         public void onLockReplacedByPowerOff() {
             replaced = true;

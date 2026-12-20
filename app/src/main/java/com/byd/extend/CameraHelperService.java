@@ -253,7 +253,8 @@ public final class CameraHelperService extends Service {
             CameraHelperMain.HelperBinder activeHelper = helper;
             if (activeHelper != null) activeHelper.configureAvas();
             if (motionRuntime != null) motionRuntime.refresh();
-            reconcileAvasRecovery(false, "service_heartbeat");
+            reconcileAvasRecovery(false, healthyForPeriodicWake(true)
+                    ? "service_heartbeat" : "service_not_ready");
             runtimeHandler.postDelayed(this, 30_000);
         }
     };

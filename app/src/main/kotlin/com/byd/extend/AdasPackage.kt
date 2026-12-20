@@ -62,7 +62,9 @@ internal object AdasPackage {
     }
 
     private fun digest(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
-    fun hash(file: File): String {
+    fun hash(file: File): String = hashWhileCopying(file, null)
+
+    fun hashWhileCopying(file: File, copy: java.io.OutputStream?): String {
         val sha = MessageDigest.getInstance("SHA-256")
         file.inputStream().buffered(256 * 1024).use { input ->
             val buffer = ByteArray(256 * 1024)
@@ -70,6 +72,7 @@ internal object AdasPackage {
                 val count = input.read(buffer)
                 if (count < 0) break
                 sha.update(buffer, 0, count)
+                copy?.write(buffer, 0, count)
             }
         }
         return digest(sha.digest())

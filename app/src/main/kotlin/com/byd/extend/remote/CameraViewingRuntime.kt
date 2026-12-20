@@ -79,6 +79,10 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
     private var networkRegistered = false
     private var activeNetwork: Network? = null
     private var networkEpoch = 0L
+        set(value) {
+            field = value
+            apn3.invalidateSystemDns()
+        }
     private var networkValidated = false
     private var networkProperties: android.net.LinkProperties? = null
     @Volatile private var chargeSnapshot = ViewerBatteryStatus(null, 0L)

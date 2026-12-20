@@ -83,9 +83,10 @@ final class MotionOemRetention {
         if (!current.active()) return;
         long started = SystemClock.elapsedRealtime();
         try {
-            String volumeId = library.selectedVolumeId(current.primarySd);
             MotionStorage storage = library.storage();
-            MotionStorage.Volume volume = volumeId == null ? null : storage.findVolume(volumeId);
+            java.util.List<MotionStorage.Volume> volumes = storage.volumes();
+            String volumeId = MotionMediaLibrary.selectedVolumeId(volumes, current.primarySd);
+            MotionStorage.Volume volume = MotionStorage.findVolume(volumes, volumeId);
             MotionStorage.CleanupResult result;
             if (volume == null || !volume.mounted || volume.readOnly || volume.totalBytes <= 0)
                 result = MotionStorage.CleanupResult.unavailable("selected_volume_unavailable");
@@ -93,9 +94,14 @@ final class MotionOemRetention {
                     () -> state != current || !current.active(), file -> {
                         synchronized (lock) { return state == current && current.active() && file.delete(); }
                     });
-            String outcome = volumeId + ":" + result.available + ":" + result.complete + ":" + result.reason;
+            String mount = volume == null ? (current.primarySd && volumes.stream().anyMatch(v -> v.removable)
+                    ? "unmounted" : "not_listed") : !volume.mounted ? "unmounted"
+                    : volume.readOnly ? "read_only" : volume.totalBytes <= 0 ? "size_unavailable" : "mounted";
+            String target = current.primarySd ? "sd" : "tablet";
+            String outcome = target + ":" + mount + ":" + volumeId + ":" + result.available + ":" + result.complete + ":" + result.reason;
             if (!outcome.equals(lastOutcome) || result.deletedBytes > 0 || "settings_applied".equals(reason)) {
                 System.out.println("oem_retention_result source=" + reason + " volume=" + volumeId
+                        + " wall_time_ms=" + System.currentTimeMillis() + " target=" + target + " mount=" + mount
                         + " available=" + result.available + " complete=" + result.complete
                         + " before=" + result.bytesBefore + " deleted=" + result.deletedBytes
                         + " remaining=" + result.remainingBytes + " reason=" + result.reason

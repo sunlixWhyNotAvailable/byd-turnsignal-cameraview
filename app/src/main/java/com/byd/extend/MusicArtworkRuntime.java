@@ -168,13 +168,19 @@ final class MusicArtworkRuntime {
                 try {
                     if (currentUser() == user) {
                         Selection restore = currentArtworkSelection(shell);
-                        String restoreTrack = selectionTrack(restore);
-                        Bitmap clean = restore == null ? null : images.loader.artwork(restore.controller.getPackageName(),
-                                restore.metadata, sessionUid(restore.controller));
-                        restored = clean == null ? null : images.save(clean);
-                        Selection checked = currentArtworkSelection(shell);
-                        if (currentUser() != user || !Objects.equals(restoreTrack, selectionTrack(checked)))
-                            throw new IOException("Current player/track/user changed during direct artwork restoration");
+                        for (int attempt = 0; ; attempt++) {
+                            String restoreTrack = selectionTrack(restore);
+                            Bitmap clean = restore == null ? null : images.loader.artwork(restore.controller.getPackageName(),
+                                    restore.metadata, sessionUid(restore.controller));
+                            restored = clean == null ? null : images.save(clean);
+                            Selection checked = currentArtworkSelection(shell);
+                            if (currentUser() != user)
+                                throw new IOException("User changed during direct artwork restoration");
+                            if (Objects.equals(restoreTrack, selectionTrack(checked))) break;
+                            if (attempt > 0)
+                                throw new IOException("Player or track changed twice during direct artwork restoration");
+                            restore = checked;
+                        }
                         attempted = restored;
                         transport.send(restored);
                         restoration = "command_accepted_visual_unverified";

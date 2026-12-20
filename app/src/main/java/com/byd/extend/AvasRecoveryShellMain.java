@@ -173,7 +173,7 @@ public final class AvasRecoveryShellMain {
                     if (command != null && stopCommand(command)) command = null;
                     if (command != null) {
                         journal("recovery_request_skipped", "reason", "previous_command_alive");
-                    } else if (binder.recoveryEnabled) {
+                    } else if (binder.recoveryEnabled && !binder.serviceAlive()) {
                         // --async avoids holding a system_server Binder thread until receiver completion.
                         command = new ProcessBuilder(
                                 "/system/bin/cmd", "activity", "broadcast", "--async",
@@ -432,6 +432,14 @@ public final class AvasRecoveryShellMain {
         volatile boolean keepWifiCarOff;
         volatile boolean recordingRequested;
         volatile AvasRecoveryDaemonProtocol.Control lastControl = AvasRecoveryDaemonProtocol.Control.unknown();
+        private int servicePid;
+        private volatile long servicePulse;
+
+        boolean serviceAlive() {
+            long pulse = servicePulse;
+            return !GuardRecovery.stale(SystemClock.elapsedRealtime(), pulse)
+                    && new File("/proc/" + servicePid).isDirectory();
+        }
 
         RecoveryBinder(Context context, AvasShellSettings settings,
                 int appUid, String apkIdentity, ContinuousLogcatRecorder logcat) {
@@ -552,6 +560,13 @@ public final class AvasRecoveryShellMain {
                         else logcat.close(request.reason, request.id);
                         settings.putInt(AvasRecoveryDaemonProtocol.ENABLED_SETTING, running ? 1 : 0);
                         recordingRequested = recording;
+                        // Only an authenticated foreground service heartbeat proves liveness.
+                        if (enabled && "service_heartbeat".equals(request.reason)) {
+                            servicePid = callerPid;
+                            servicePulse = SystemClock.elapsedRealtime();
+                        } else if (!enabled || callerPid != servicePid || "service_not_ready".equals(request.reason)) {
+                            servicePulse = 0;
+                        }
                         if (changed) controlEvent("applied", request, callerUid, callerPid, recordingBefore, recording);
                     }
                     reply.writeNoException();

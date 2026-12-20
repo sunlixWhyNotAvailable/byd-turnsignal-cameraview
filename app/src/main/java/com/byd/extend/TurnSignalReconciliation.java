@@ -25,5 +25,24 @@ final class TurnSignalReconciliation {
     int stalk() { return stalk; }
     int blink() { return blink; }
     long deadline() { return deadline; }
+
+    void rememberExpiry(TurnSignalReconciliation pending) {
+        mask = pending.mask;
+        stalk = pending.stalk;
+        blink = pending.blink;
+        deadline = pending.deadline;
+    }
+
+    /** Diagnostic only. A different control edge supersedes the old observation. */
+    long takeLateMatch(int signalMask, int value, long received) {
+        if (mask == 0 || (signalMask & 5) == 0) return 0;
+        if (received > deadline + TurnSignalTelemetryController.CALLBACK_GET_DEADLINE_MS
+                || (mask & signalMask) == 0 || value != (signalMask == 1 ? stalk : blink)) {
+            clear();
+            return 0;
+        }
+        mask &= ~signalMask;
+        return deadline;
+    }
     void clear() { mask = 0; deadline = 0; }
 }

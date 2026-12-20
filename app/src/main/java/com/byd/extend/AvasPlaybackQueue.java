@@ -113,6 +113,20 @@ final class AvasPlaybackQueue {
         }
     }
 
+    synchronized boolean nextUsesExterior(AvasConfig config) {
+        Request next = requests.peekFirst();
+        if (closed || next == null || !next.automatic() || next.cancelled.get()) return false;
+        AvasConfig.Profile profile = config.profile(next.profile);
+        return profile.enabled && !profile.internalSpeaker;
+    }
+
+    /** Never wait, skip a request or reorder events while the previous route is held. */
+    synchronized Request takeNextExterior(AvasConfig config) {
+        if (active != null || !nextUsesExterior(config)) return null;
+        active = requests.removeFirst();
+        return active;
+    }
+
     synchronized void stopManual(String profile) {
         requests.removeIf(request -> request.kind == Kind.MANUAL_EXTERIOR
                 && request.profile.equals(profile));

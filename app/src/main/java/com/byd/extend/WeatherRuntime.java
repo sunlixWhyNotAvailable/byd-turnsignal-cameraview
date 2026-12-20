@@ -326,10 +326,12 @@ public final class WeatherRuntime {
                     city.englishName, System.currentTimeMillis());
             if (!WeatherMapping.isComplete(payload)) throw new IllegalStateException("incomplete BYD payload");
             if (!isCurrent(requestGeneration)) throw new InterruptedException("weather disabled");
+            error = "provider_write_failed";
             if (!writeProvider(payload, requestGeneration)) {
-                error = "provider_write_failed";
-                throw new IllegalStateException("provider readback failed");
+                error = "cancelled";
+                return;
             }
+            error = "";
             emit("weather_provider_written");
             synchronized (stateLock) {
                 if (!isCurrent(requestGeneration)) throw new InterruptedException("weather cancelled");
@@ -452,7 +454,7 @@ public final class WeatherRuntime {
             emit("weather_provider_write_failed", "error", summary(failure),
                     "stack", android.util.Log.getStackTraceString(failure));
             restoreProvider(resolver, uri, old, written, inserted, payload);
-            return false;
+            throw failure;
         }
     }
 

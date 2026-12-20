@@ -51,6 +51,8 @@ final class DistanceAdasSource {
     private volatile long epoch;
     private volatile long generation;
     private long count, startedAt, expired;
+    private volatile long lastArrival;
+    private long processedReceipt, queueMs, decodeUs, modelUs, publishUs, publishedAt;
     private final java.util.concurrent.atomic.AtomicBoolean firstPacketPending =
             new java.util.concurrent.atomic.AtomicBoolean(true);
     private long unavailableAt;
@@ -162,7 +164,9 @@ final class DistanceAdasSource {
                                 timestamp=((Number)call(getTimestamp,args[0])).longValue();
                             } catch(Throwable failure) { if(!timestampFailureReported) { timestampFailureReported=true; logError("optional_oem_timestamp",failure); } }
                             Packet packet=new Packet(connection,received,receivedWall,timestamp,((byte[])call(getPayload,args[0])).clone());
-                            if(packets.offerIfCurrent(ticket,packet) && firstPacketPending.compareAndSet(true,false))
+                            if (!packets.offerIfCurrent(ticket,packet)) return null;
+                            lastArrival = received;
+                            if(firstPacketPending.compareAndSet(true,false))
                                 emit("distance_source_first_packet", "connection", connection,
                                         "generation",generation,"received_ms", received);
                         }
@@ -225,10 +229,13 @@ final class DistanceAdasSource {
     private void processPacket(Packet packet, long token) {
         if(demand!=Demand.LIVE || !active(packet.connection) || !packets.current(token) || !started || !subscribed.contains(DATA)) return;
         long received=packet.received, now=SystemClock.elapsedRealtime();
+        processedReceipt = received;
+        queueMs = now - received;
+        decodeUs = modelUs = publishUs = -1;
         if(now<received || now-received>=DistanceFrame.STALE_MS) { expired++; invalidate("stale_delivery"); return; }
         boolean measure=timing.enabled();
         long policyRevision=DiagnosticLogPolicy.revision();
-        long start=measure?SystemClock.elapsedRealtimeNanos():0;
+        long start=SystemClock.elapsedRealtimeNanos();
         long cpuStart=measure?android.os.Debug.threadCpuTimeNanos():0;
         String operation="decode_model";
         try {
@@ -236,11 +243,13 @@ final class DistanceAdasSource {
             List<AdasDistanceModel.Obstacle> objects=decoder.decode(packet.payload);
             Exception identityError=decoder.takeIdentityError();
             if(identityError!=null) logError("optional_obstacle_identity",identityError);
-            long decoded=measure?SystemClock.elapsedRealtimeNanos():0;
+            long decoded=SystemClock.elapsedRealtimeNanos();
+            decodeUs = (decoded - start) / 1000;
             long decodedCpu=measure?android.os.Debug.threadCpuTimeNanos():0;
             CriticalOperationTrace.phase("distance_model");
             DistanceFrame next=measurements.accept(objects,generation,received);
-            long modeled=measure?SystemClock.elapsedRealtimeNanos():0;
+            long modeled=SystemClock.elapsedRealtimeNanos();
+            modelUs = (modeled - decoded) / 1000;
             long modeledCpu=measure?android.os.Debug.threadCpuTimeNanos():0;
             if(!active(packet.connection) || !packets.current(token)) return;
             if(!next.fresh(SystemClock.elapsedRealtime())) { expired++; invalidate("stale_delivery"); return; }
@@ -251,8 +260,11 @@ final class DistanceAdasSource {
                     "unavailable_ms",Math.max(0,SystemClock.elapsedRealtime()-unavailableAt));
             operation="publish_frame";
             CriticalOperationTrace.phase("distance_publish");
+            long publishStart = SystemClock.elapsedRealtimeNanos();
             frames.accept(current);
-            long published=measure?SystemClock.elapsedRealtimeNanos():0;
+            long published=SystemClock.elapsedRealtimeNanos();
+            publishedAt = published / 1_000_000;
+            publishUs = (published - publishStart) / 1000;
             long publishedCpu=measure?android.os.Debug.threadCpuTimeNanos():0;
             handler.removeCallbacks(stale);
             handler.postDelayed(stale,Math.max(0,received+DistanceFrame.STALE_MS-SystemClock.elapsedRealtime()));
@@ -276,6 +288,8 @@ final class DistanceAdasSource {
     }
     private void generationState(String reason) {
         ++generation;
+        lastArrival = processedReceipt = publishedAt = 0;
+        queueMs = decodeUs = modelUs = publishUs = -1;
         invalidate(reason);
     }
     private void invalidate(String reason) {
@@ -289,7 +303,12 @@ final class DistanceAdasSource {
         current=DistanceFrame.unavailable(generation,SystemClock.elapsedRealtime(),reason);
         handler.removeCallbacks(stale);
         if(changed) frames.accept(current);
-        if(changed) emit("distance_source_unavailable","reason",reason,"generation",generation);
+        if (changed && ("stale".equals(reason) || "stale_delivery".equals(reason))) {
+            emit("distance_source_unavailable", "reason", reason, "generation", generation,
+                    "last_received_ms", Math.max(lastArrival, processedReceipt), "processed_receipt_ms", processedReceipt,
+                    "queue_ms", queueMs, "decode_us", decodeUs, "model_us", modelUs,
+                    "publish_us", publishUs, "last_published_ms", publishedAt);
+        } else if(changed) emit("distance_source_unavailable","reason",reason,"generation",generation);
     }
     private void command(String method,long value) throws Throwable {
         long begin=SystemClock.elapsedRealtime();

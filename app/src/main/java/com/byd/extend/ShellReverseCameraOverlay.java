@@ -36,6 +36,7 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
     private int requestId;
     private int activeDisplayId = -1;
     private int[] surfaceGenerations = new int[0];
+    private int[] legacyAttachedSources;
     private boolean centralFrontSourceEnabled;
     private int completedFrameRequestId;
     private boolean visible;
@@ -52,6 +53,10 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
     private boolean frontSteeringShift = true;
     private final Runnable steeringExpired = this::applySteering;
     private long[] armedTiming;
+    private long submittedNs;
+    private long traceRevision;
+    private String lastStage;
+    private int lastSource;
 
     ShellReverseCameraOverlay(
             Context context, int displayTarget, ReverseVisibilityFence visibilityFence,
@@ -65,7 +70,7 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
         this.eventSink = eventSink;
     }
 
-    void prepare(CameraShellProtocol.ReverseOverlaySpec spec) throws Exception {
+    void prepare(CameraShellProtocol.ReverseOverlaySpec spec, long submitted) throws Exception {
         long[] timing = phaseStart();
         // Retain the failed host and its cause; permanent API/access failures must not restart it.
         if (root == null && (frontControl != null || rearControl != null)) {
@@ -89,6 +94,14 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
                 || spec.frontRightIntegrated || spec.centralFrontIntegrated;
 
         if (root != null) {
+            // Android 10 collects the producer queues once, when attaching the WMS host.
+            if (legacyAttachedSources != null && !Arrays.equals(
+                    legacyAttachedSources, ReverseCameraCompositionView.outputSourceIndexesForDisplay(
+                            spec.layout, displayTarget, spec.visibilityMask,
+                            centralFrontSourceEnabled, spec.centralFrontIntegrated))) {
+                quiesce("legacy_outputs_changed");
+                throw new CameraShellProtocol.PrepareRestartRequired("legacy_outputs_changed");
+            }
             if (!root.dewarpPipelineCompatible(
                     spec.rearDewarp, spec.leftDewarp, spec.rightDewarp,
                     spec.frontLeftDewarp, spec.frontRightDewarp,
@@ -128,7 +141,12 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
                 }
             }
         }
+        if (requestId != spec.requestId) cancelTrace("superseded");
         requestId = spec.requestId;
+        armedTiming = null;
+        submittedNs = submitted;
+        traceRevision = DiagnosticLogPolicy.revision();
+        onReverseStage("prepare_start", 0, 0);
         phase("reuse_checks", requestId, timing);
         rearSteeringShift = spec.rearSteeringShift;
         frontSteeringShift = spec.frontSteeringShift;
@@ -153,6 +171,7 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
                             ReverseCameraLayout.WIDGET_PANE_ID) == displayTarget);
             phase("configure_controls", requestId, reuseTiming);
             windowless.setVisible(false, imageAlpha);
+            onReverseStage("window_reused", 0, 0);
             phase("hide_retained_host", requestId, reuseTiming);
         }
         long[] readyTiming = phaseStart();
@@ -255,6 +274,8 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
             throw new IllegalStateException("reverse visibility update failed", error);
         }
         visible = nextVisible;
+        if (nextVisible && !(windowless instanceof LegacyCameraOverlayHost))
+            onReverseStage("shown", 0, 0);
         emit("reverse_overlay_visibility", "visible", nextVisible,
                 "request_id", requestId,
                 "display_target", displayTarget,
@@ -266,6 +287,7 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
         if (!Arrays.equals(expectedGenerations, surfaceGenerations))
             throw new IllegalStateException("stale reverse hide Surface generations");
         setVisible(expectedRequestId, expectedGenerations, false);
+        cancelTrace("hide_request");
     }
 
     void updateVisuals(int cornerRadiusDp, int transparencyPercent) {
@@ -309,6 +331,7 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
     }
 
     void close(String reason) {
+        cancelTrace(reason);
         ReverseCameraCompositionView activeRoot = root;
         if (activeRoot == null || !active) return;
         quiesce(reason);
@@ -372,6 +395,7 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
     }
 
     private void quiesce(String reason) {
+        cancelTrace(reason);
         mainHandler.removeCallbacks(steeringExpired);
         steeringSample = ReverseSteeringSample.UNKNOWN;
         ReverseCameraCompositionView activeRoot = root;
@@ -439,6 +463,7 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
     @Override
     public void onReverseSurfacesReady(int[] generations) {
         if (root == null) return;
+        onReverseStage("surfaces_ready", 0, 0);
         surfaceGenerations = generations.clone();
         if (windowless != null) {
             windowless.setDiagnosticState(requestId, Arrays.toString(surfaceGenerations));
@@ -461,6 +486,7 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
         }
         armedTiming = null;
         completedFrameRequestId = frameRequestId;
+        onReverseStage("frames_ready", 0, 0);
         emit("reverse_overlay_first_frames", "request_id", requestId,
                 "display_target", displayTarget,
                 "surface_generations", Arrays.toString(generations));
@@ -592,6 +618,9 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
         nextHost.setDiagnosticState(requestId, Arrays.toString(surfaceGenerations));
         try {
             nextHost.attach(nextRoot, size.x, size.y, 0, 0, WINDOW_TITLE);
+            legacyAttachedSources = nextHost instanceof LegacyCameraOverlayHost
+                    ? nextRoot.previewSourceIndexes() : null;
+            onReverseStage("window_attached", 0, 0);
             phase("windowless_attach_layout", requestId, timing);
             configureControls(display, size,
                     spec.widgetVisible && spec.layout.targetFor(
@@ -604,6 +633,7 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
             try {
                 nextHost.quiesce();
             } catch (Throwable cleanup) { error.addSuppressed(cleanup); }
+            cancelTrace("reverse_attach_failed");
             throw nextHost.attachFailure("reverse_attach_failed", error);
         }
         emit("reverse_overlay_window", "state", "added",
@@ -612,6 +642,28 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
                 "layer", nextHost.layer(), "alpha", 0.0f,
                 "trusted_api", nextHost.trustedApi(),
                 "transparency_percent", spec.transparencyPercent);
+    }
+
+    @Override public void onReverseStage(String stage, int sourceIndex, int generation) {
+        if (submittedNs == 0 || !DiagnosticLogPolicy.extended()
+                || traceRevision != DiagnosticLogPolicy.revision()) return;
+        if ("first_frame".equals(stage) && armedTiming == null) return;
+        emit("reverse_phase_detail", "request_id", requestId, "stage", stage,
+                "source_index", sourceIndex, "generation", generation,
+                "elapsed_us", (SystemClock.elapsedRealtimeNanos() - submittedNs) / 1000);
+        lastStage = stage;
+        lastSource = sourceIndex;
+        if ("shown".equals(stage)) submittedNs = 0;
+    }
+
+    private void cancelTrace(String reason) {
+        if (submittedNs != 0 && DiagnosticLogPolicy.extended()
+                && traceRevision == DiagnosticLogPolicy.revision()) {
+            emit("reverse_phase_detail", "request_id", requestId, "stage", "cancelled",
+                    "last_stage", lastStage, "source_index", lastSource, "reason", safe(reason),
+                    "elapsed_us", (SystemClock.elapsedRealtimeNanos() - submittedNs) / 1000);
+        }
+        submittedNs = 0;
     }
 
     private static long[] phaseStart() {

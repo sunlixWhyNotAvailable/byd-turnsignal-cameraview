@@ -48,35 +48,44 @@ internal class AdasStore(private val root: File, private val bytes: Long = AdasP
 
     fun save(sources: List<File>, stock: Boolean): Snapshot {
         require(sources.isNotEmpty())
-        val checks = sources.map { AdasPackage.hash(it) }
-        val key = (if (stock) "stock-" else "previous-") + checks.first()
-        val dir = File(root, key)
-        if (dir.isDirectory) {
-            val existing = open(key)
-            check(matches(existing, checks)) { "Existing ADAS backup differs from source" }
-            return existing
+        val prefix = if (stock) "stock-" else "previous-"
+        // A reusable backup must fit even when there is no space for another full copy.
+        if (root.listFiles()?.any { it.name.startsWith(prefix) && File(it, "0.apk").length() == sources.first().length() } == true) {
+            val base = AdasPackage.hash(sources.first())
+            if (File(root, prefix + base).isDirectory) {
+                val existing = open(prefix + base)
+                val checks = listOf(base) + sources.drop(1).map(AdasPackage::hash)
+                check(matches(existing, checks)) { "Existing ADAS backup differs from source" }
+                return existing
+            }
         }
         val temp = Files.createTempDirectory(root.toPath(), "copy-").toFile()
         try {
-            sources.forEachIndexed { i, source ->
-                FileOutputStream(File(temp, "$i.apk")).use { out ->
-                    source.inputStream().use { it.copyTo(out, 256 * 1024) }
+            val checks = sources.mapIndexed { i, source ->
+                val target = File(temp, "$i.apk")
+                val bytes = source.length()
+                val hash = FileOutputStream(target).use { out ->
+                    val result = AdasPackage.hashWhileCopying(source, out)
                     out.fd.sync()
+                    result
                 }
-                AdasPackage.verify(File(temp, "$i.apk"), source.length(), checks[i])
+                AdasPackage.verify(target, bytes, hash)
+                hash
             }
+            val key = prefix + checks.first()
+            val dir = File(root, key)
             FileOutputStream(File(temp, "hashes")).use { out ->
                 out.write(checks.joinToString("\n").toByteArray())
                 out.fd.sync()
             }
             Files.move(temp.toPath(), dir.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            return Snapshot(key, sources.indices.map { File(dir, "$it.apk") })
         } catch (error: Throwable) {
             try {
                 if (temp.exists() && !temp.deleteRecursively()) throw IOException("Incomplete ADAS snapshot cleanup failed")
             } catch (cleanup: Throwable) { error.addSuppressed(cleanup) }
             throw error
         }
-        return Snapshot(key, sources.indices.map { File(dir, "$it.apk") })
     }
 
     fun rememberOriginal(snapshot: Snapshot) {

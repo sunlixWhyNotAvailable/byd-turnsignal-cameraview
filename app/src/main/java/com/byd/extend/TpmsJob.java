@@ -86,7 +86,7 @@ final class TpmsJob {
                 problem = Problem.DIAGNOSTICS;
                 throw new IOException("Other diagnostic traffic");
             }
-            readSnapshot();
+            readSnapshot(plan == null ? "read" : "pre_write");
             if (!TpmsData.supportedIdentity(block)) problem = Problem.UNSUPPORTED;
             else if (plan != null) write();
         } catch (Throwable failure) {
@@ -104,7 +104,7 @@ final class TpmsJob {
                 if (!foreign && sessionExited) {
                     try {
                         host.progress(Phase.VERIFYING, -1);
-                        readSnapshot();
+                        readSnapshot("verify");
                         if (!plan.block.equals(block) || !actual.equals(plan.target)) {
                             throw new IOException("Readback differs from requested TPMS state");
                         }
@@ -129,9 +129,10 @@ final class TpmsJob {
         TpmsHost.report(log, ref, operation, failure);
     }
 
-    private void readSnapshot() throws Exception {
+    private void readSnapshot(String operation) throws Exception {
         step = "read_identity";
         String identity = positive(TpmsData.READS[0]);
+        TpmsHost.reportIdentity(log, ref, operation, identity);
         List<String> ids = new ArrayList<>(4);
         IOException incomplete = null;
         for (int i = 0; i < 4; i++) {

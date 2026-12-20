@@ -601,7 +601,9 @@ After an interruption, use **Refresh** to check what the module accepted. Extend
 
 Sets and recovery data stay on this tablet. Extend excludes them from export and import. Clearing app data or uninstalling the app removes them.
 
-Writing is enabled for the HE family and the specific K1 revision tested on the Denza N7. A separate probe verified registration on one SL07 and one Denza N7. Other HE revisions still need testing. Other modules are read-only when they respond. Registration changes the IDs stored in the vehicle module. It does not program the physical sensors or verify radio reception.
+Extend enables registration for the HE family and seven [specific K1 and HI module revisions from BYDMate](https://github.com/AndyShaman/BYDMate/blob/80539ffbe34aa833a92c0c86f3545d2e52b70d40/app/src/main/kotlin/com/bydmate/app/helper/dtc/TpmsWire.kt#L52-L68). These revisions were identified on the Denza N7, Song L EV 2025, Song Plus EV 2025, Sea Lion 05 EV 2025, Yuan Up 2025, Yuan Plus 2025 and Sea Lion 06 EV. The same model can have a different module. Extend checks the module itself and keeps unrecognized revisions read-only.
+
+A separate probe verified registration on one SL07 and one Denza N7. Other HE revisions and the six additional K1 and HI revisions still need vehicle verification in Extend. Registration changes the IDs stored in the vehicle module. It does not program the physical sensors or verify radio reception.
 
 **Technical reference.** Sensor ID registration and seasonal sets follow the approach used by [BYDMate by AndyShaman](https://github.com/AndyShaman/BYDMate).
 

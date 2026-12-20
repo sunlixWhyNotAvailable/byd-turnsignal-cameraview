@@ -13,7 +13,7 @@ import java.nio.file.StandardCopyOption;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.IntSupplier;
 
-/** One parking cycle per confirmed power-off. Only consumed slots survive helper replacement. */
+/** Persist the parking lock edge separately from playback and its per-cycle limits. */
 final class AvasLockCycle {
     interface Log { void event(String kind, Object... fields); }
     private static final int LOCK = 1;
@@ -27,6 +27,7 @@ final class AvasLockCycle {
     private int power = -1;
     private long cycle;
     private int consumed;
+    private boolean lockedAfterOff;
     private Reservation lock;
     private Reservation unlock;
     private boolean tracking;
@@ -37,16 +38,19 @@ final class AvasLockCycle {
         this.ownerUid = ownerUid;
         this.log = log;
         try (DataInputStream in = new DataInputStream(Files.newInputStream(file.toPath()))) {
-            if (in.readInt() != 1) throw new IOException("Unknown AVAS cycle format");
+            int version = in.readInt();
+            if (version != 1 && version != 2) throw new IOException("Unknown AVAS cycle format");
             if (in.readInt() != ownerUid) return;
             int last = in.readInt();
             long id = in.readLong();
             int used = in.readInt();
+            int parkedLock = version == 1 ? used & LOCK : in.readUnsignedByte();
             if ((last != 0 && last != 1) || id < 0 || (used & ~(LOCK | UNLOCK)) != 0
-                    || in.read() != -1) throw new IOException("Invalid AVAS cycle state");
+                    || parkedLock > 1 || in.read() != -1) throw new IOException("Invalid AVAS cycle state");
             power = last;
             cycle = id;
             consumed = used;
+            lockedAfterOff = parkedLock == 1;
             tracking = true;
         } catch (NoSuchFileException firstRun) {
             // No state yet. An initial OFF snapshot seeds a cycle without generating sound.
@@ -76,6 +80,7 @@ final class AvasLockCycle {
         if (begin) {
             cycle++;
             consumed = 0;
+            lockedAfterOff = false;
             invalidate(unlock, "power_changed");
         }
         if (begin || next == 1) invalidate(lock, "power_changed");
@@ -83,6 +88,12 @@ final class AvasLockCycle {
             save();
             if (begin) log.event("avas_cycle_started", "cycle", cycle);
         }
+    }
+
+    synchronized void parkedLock() {
+        if (!powerKnown || power != 0 || lockedAfterOff) return;
+        lockedAfterOff = true;
+        if (tracking) save();
     }
 
     synchronized void configure(AvasConfig config) {
@@ -119,6 +130,7 @@ final class AvasLockCycle {
     synchronized void powerPriority(AvasConfig.Profile profile, boolean ready, String reason) {
         if (!profile.enabled || !profile.oncePerPowerCycle || !ready) return;
         int bit = bit(profile.id);
+        if (bit == UNLOCK && !lockedAfterOff) return;
         if (cycle == 0 || (bit == LOCK && (!powerKnown || power != 0)) || (consumed & bit) != 0) return;
         Reservation pending = pending(bit);
         if (pending != null) {
@@ -136,6 +148,7 @@ final class AvasLockCycle {
 
     private String blocked(int bit) {
         if (cycle == 0) return "awaiting_power_off";
+        if (bit == UNLOCK && !lockedAfterOff) return "awaiting_parked_lock";
         if (bit == LOCK && !powerKnown) return "power_unknown";
         if (bit == LOCK && power != 0) return "vehicle_on";
         if ((consumed & bit) != 0) return "already_used";
@@ -199,11 +212,12 @@ final class AvasLockCycle {
             Files.createDirectories(file.getParentFile().toPath());
             try (FileOutputStream bytes = new FileOutputStream(temp);
                     DataOutputStream out = new DataOutputStream(bytes)) {
-                out.writeInt(1);
+                out.writeInt(2);
                 out.writeInt(ownerUid);
                 out.writeInt(power);
                 out.writeLong(cycle);
                 out.writeInt(consumed);
+                out.writeBoolean(lockedAfterOff);
                 out.flush();
                 bytes.getFD().sync();
             }

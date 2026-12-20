@@ -51,6 +51,11 @@ public final class Apn3Network implements AutoCloseable {
         final Apn3Work.Queue queue = new Apn3Work.Queue();
     }
     private volatile Requests requests = new Requests();
+    private volatile Apn3Work<List<InetAddress>> systemNames = new Apn3Work<>();
+
+    public void invalidateSystemDns() {
+        systemNames = new Apn3Work<>();
+    }
     private final Object socketLock = new Object();
     private Apn3Link link;
     private volatile Set<String> pinned = Collections.emptySet();
@@ -800,6 +805,7 @@ public final class Apn3Network implements AutoCloseable {
             throws UnknownHostException {
         Apn3Network n = current;
         Requests group = n == null ? null : n.requests;
+        Apn3Work<List<InetAddress>> names = n == null ? null : n.systemNames;
         long started = SystemClock.elapsedRealtime();
         boolean apn3;
         String state;
@@ -816,7 +822,9 @@ public final class Apn3Network implements AutoCloseable {
         CameraViewingDiagnostics.detail("apn3_dns_start", "vdo", context);
         try {
             if (n != null && n.switching) throw new UnknownHostException("APN3 handover in progress");
-            List<InetAddress> result = apn3 ? n.resolveApn3(host, group, needed) : Arrays.asList(InetAddress.getAllByName(host));
+            List<InetAddress> result = apn3 ? n.resolveApn3(host, group, needed)
+                    : n == null ? Arrays.asList(InetAddress.getAllByName(host))
+                    : n.resolveSystem(host, names, needed);
             if (!apn3 && n != null && !n.pinned.isEmpty()) {
                 result = new ArrayList<>(result);
                 result.removeIf(ip -> n.pinned.contains(ip.getHostAddress()));
@@ -834,6 +842,23 @@ public final class Apn3Network implements AutoCloseable {
             throw error;
         }
     }
+    private List<InetAddress> resolveSystem(String host, Apn3Work<List<InetAddress>> names,
+            BooleanSupplier needed) throws UnknownHostException {
+        // Android's blocking lookup outlives a cancelled WebSocket. A retry on the same
+        // network can still join it. Never deliver an answer to a retired caller.
+        BooleanSupplier live = () -> this == current && names == systemNames
+                && !closed && !switching && !active;
+        try {
+            return names.join(host.toLowerCase(Locale.ROOT), () -> live.getAsBoolean() && needed.getAsBoolean(), live,
+                    ignored -> Collections.unmodifiableList(Arrays.asList(InetAddress.getAllByName(host))));
+        } catch (UnknownHostException error) {
+            throw error;
+        } catch (Exception error) {
+            if (error instanceof InterruptedException) Thread.currentThread().interrupt();
+            throw (UnknownHostException) new UnknownHostException("System DNS: " + host).initCause(error);
+        }
+    }
+
     private List<InetAddress> resolveApn3(String host, Requests group, BooleanSupplier needed)
             throws UnknownHostException {
         try {

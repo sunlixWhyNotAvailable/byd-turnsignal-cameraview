@@ -436,6 +436,7 @@ public final class CameraShellMain {
                     CameraShellProtocol.ReverseOverlaySpec spec =
                             CameraShellProtocol.ReverseOverlaySpec.readFromParcel(data);
                     reverseVisibility.prepare(spec.requestId);
+                    long submitted = DiagnosticLogPolicy.extended() ? SystemClock.elapsedRealtimeNanos() : 0;
                     int prepareResult;
                     try {
                         runOnMain("prepare", spec.requestId, -1, () -> {
@@ -446,12 +447,12 @@ public final class CameraShellMain {
                                     spec.layout.containsTarget(CameraDisplayTarget.CLUSTER);
                             try {
                                 closeOverlays("reverse_priority", CameraOverlayProfile.BLIND_COUNT);
-                                reverseOverlay(CameraDisplayTarget.TABLET).prepare(spec);
+                                reverseOverlay(CameraDisplayTarget.TABLET).prepare(spec, submitted);
                                 ShellReverseCameraOverlay cluster =
                                         reverseOverlay(CameraDisplayTarget.CLUSTER);
                                 if (spec.layout.containsTarget(CameraDisplayTarget.CLUSTER)) {
                                     try {
-                                        cluster.prepare(spec);
+                                        cluster.prepare(spec, submitted);
                                     } catch (Throwable clusterError) {
                                         cluster.close("cluster_prepare_unavailable");
                                         if (clusterError instanceof CameraShellProtocol.PrepareRestartRequired) {

@@ -966,7 +966,10 @@ public final class MotionMediaLibrary {
     }
 
     String selectedVolumeId(boolean sd) {
-        List<MotionStorage.Volume> volumes = storage.volumes();
+        return selectedVolumeId(storage.volumes(), sd);
+    }
+
+    static String selectedVolumeId(List<MotionStorage.Volume> volumes, boolean sd) {
         if (!sd) {
             for (MotionStorage.Volume volume : volumes) if (volume.primary) return volume.id;
         } else {

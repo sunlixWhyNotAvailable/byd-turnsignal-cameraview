@@ -7,6 +7,27 @@ import static com.byd.extend.AvasEngineSessionPolicy.Action.*;
 
 /** Exercises the real event policy and queue together, without Android or audio. */
 public final class AvasAutomaticPlaybackIntegrationTest {
+    @Test public void consecutiveExteriorPlaybackDoesNotSkipAnInteriorOrManualRequest() throws Exception {
+        AvasPlaybackQueue queue = new AvasPlaybackQueue();
+        AvasConfig config = AvasConfig.empty();
+        config = config.withProfile(config.profile("power_on").withSettings(true, false, 15, ""));
+        config = config.withProfile(config.profile("unlock").withSettings(true, false, 15, "")
+                .withInternalSpeaker(true));
+        AvasPlaybackQueue.Request opening = queue.enqueue("unlock", false);
+        AvasPlaybackQueue.Request start = queue.enqueue("power_on", false);
+        AvasPlaybackQueue.Request manual = queue.enqueue("power_on", true);
+        assertNull(queue.takeNextExterior(config));
+        assertSame(opening, queue.take());
+        assertNull(queue.takeNextExterior(config));
+        queue.finish(opening);
+        assertSame(start, queue.takeNextExterior(config));
+        queue.finish(start);
+        assertNull(queue.takeNextExterior(config));
+        assertSame(manual, queue.take());
+        queue.finish(manual);
+        assertNull(queue.takeNextExterior(config));
+    }
+
 
     @org.junit.Rule public final org.junit.rules.TemporaryFolder files = new org.junit.rules.TemporaryFolder();
 

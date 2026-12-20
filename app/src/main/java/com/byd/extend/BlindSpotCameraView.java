@@ -20,6 +20,8 @@ final class BlindSpotCameraView extends FrameLayout
     static final int BUFFER_HEIGHT = 1300;
 
     interface Callback {
+        default void onCameraOutputStage(String stage, int generation) {}
+
         void onCameraSurfaceAvailable(
                 BlindSpotCameraView view, Surface surface, int width, int height);
 
@@ -115,7 +117,10 @@ final class BlindSpotCameraView extends FrameLayout
         super(context);
         if (android.os.Build.VERSION.SDK_INT >= 29) {
             directView = new DirectCameraSurface(context, new DirectCameraSurface.Listener() {
-                @Override public void available() { startDirectInput(); }
+                @Override public void available() {
+                    if (callback != null) callback.onCameraOutputStage("surface_created", 0);
+                    startDirectInput();
+                }
                 @Override public void resized() {
                     applyCurrentCrop();
                     if (callback != null && cameraSurface != null)
@@ -641,6 +646,7 @@ final class BlindSpotCameraView extends FrameLayout
 
     @Override
     public void onSurfaceTextureAvailable(SurfaceTexture texture, int width, int height) {
+        if (callback != null) callback.onCameraOutputStage("surface_created", 0);
         requestCameraInput(texture, width, height);
     }
 
@@ -671,6 +677,7 @@ final class BlindSpotCameraView extends FrameLayout
         bufferWidth = size[0];
         bufferHeight = size[1];
         int cameraGeneration = inputGeneration.next();
+        if (callback != null) callback.onCameraOutputStage("output_create_start", cameraGeneration);
         configureBuffer();
         if (usesDewarpPipeline()) {
             int rendererGeneration = ++dewarpGeneration;
@@ -849,6 +856,7 @@ final class BlindSpotCameraView extends FrameLayout
         int[] size = desiredOutputSize();
         bufferWidth = size[0]; bufferHeight = size[1];
         int generation = inputGeneration.next();
+        if (callback != null) callback.onCameraOutputStage("output_create_start", generation);
         DirectCameraSurface.Output layer = directView.createOutput(bufferWidth, bufferHeight, legacyWindow);
         directOutput = new CameraGpuOutput(bufferWidth, bufferHeight, captureWidth, captureHeight, dewarpConfig,
                 dewarpRequestToken, event -> mainHandler.post(() -> {

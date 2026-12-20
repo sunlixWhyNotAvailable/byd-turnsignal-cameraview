@@ -152,6 +152,8 @@ final class LegacyCameraOverlayHost extends CameraOverlayHost {
         else layout.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
         manager.updateViewLayout(view, layout);
         if (show) applyLayer();
+        if (ready && view instanceof ReverseCameraCompositionView)
+            ((ReverseCameraCompositionView) view).legacyWindowShown();
     }
 
     private void collectPreviews(View root) {

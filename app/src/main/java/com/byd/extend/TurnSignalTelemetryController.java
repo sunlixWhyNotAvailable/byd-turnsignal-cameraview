@@ -11,7 +11,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /** Serialized callback-first state machine for the guard's four fixed telemetry signals. */
 final class TurnSignalTelemetryController implements AutoCloseable {
-    static final long CALLBACK_GET_MS = 1_000;
+    static final long CALLBACK_GET_MS = 750;
     static final long CALLBACK_GET_DEADLINE_MS = 1_250;
     static final long FALLBACK_GET_MS = 50;
     static final long FALLBACK_GET_DEADLINE_MS = 250;
@@ -90,6 +90,8 @@ final class TurnSignalTelemetryController implements AutoCloseable {
     private final Map<String, String> lastDiagnostics = new HashMap<>();
     private final TurnSignalTelemetryHistory history = new TurnSignalTelemetryHistory();
     private final TurnSignalReconciliation reconciliation = new TurnSignalReconciliation();
+    private final TurnSignalReconciliation expiredEdge = new TurnSignalReconciliation();
+    private long nextCallbackReadAt;
     private long manualSampleAt;
     private volatile ArrivalState arrivals = new ArrivalState();
     private volatile long generation;
@@ -137,11 +139,15 @@ final class TurnSignalTelemetryController implements AutoCloseable {
             trySubscribe("retry");
             if (subscribed) readAndApply(Source.RECOVERY_SEED);
         }
-        long interval = subscribed ? CALLBACK_GET_MS
-                : fallbackReadsWorking ? FALLBACK_GET_MS : SUBSCRIBE_RETRY_MS;
-        if (elapsed(now, lastReadAttemptAt) >= interval) {
+        if (subscribed ? now >= nextCallbackReadAt : elapsed(now, lastReadAttemptAt)
+                >= (fallbackReadsWorking ? FALLBACK_GET_MS : SUBSCRIBE_RETRY_MS)) {
             readAndApply(subscribed ? Source.RECONCILE : Source.FALLBACK);
         }
+    }
+
+    static long nextCallbackRead(long due, long finished) {
+        // Skip missed slots. Never run catch-up reads in a loop.
+        return due + (Math.max(0, finished - due) / CALLBACK_GET_MS + 1) * CALLBACK_GET_MS;
     }
 
     void reseed() {
@@ -204,6 +210,7 @@ final class TurnSignalTelemetryController implements AutoCloseable {
         if ((reconciliation.mask() & LIVE_BLINK) != 0) blink = reconciliation.blink();
         reportDiagnostic("turn_telemetry_reconcile_expired", "pending_mask", reconciliation.mask(),
                 "deadline_ms", reconciliation.deadline(), "diagnostic_snapshot", history.snapshot(now, metrics(now).getAgeMs));
+        expiredEdge.rememberExpiry(reconciliation);
         reconciliation.clear();
         publishSnapshot(snapshot(), Source.RECONCILE, 0, true, now);
     }
@@ -292,10 +299,17 @@ final class TurnSignalTelemetryController implements AutoCloseable {
             return;
         }
         expireReconciliation(appliedAt);
+        int mask = liveMask(device, fid);
+        long deadline = expiredEdge.takeLateMatch(mask, value, receivedMs);
+        if (deadline != 0) {
+            reportDiagnostic("turn_telemetry_late_confirmation", "device", device, "fid", fid,
+                    "value", value, "deadline_ms", deadline, "received_t_ms", receivedMs,
+                    "arrival_delta_ms", receivedMs - deadline, "callback_dispatch_age_ms", dispatchAge);
+        }
         history.processed(device, fid, listenerGeneration, sequence, appliedAt, "applied");
         set(device, fid, value);
         boolean wasPending = reconciliation.pending();
-        reconciliation.callback(liveMask(device, fid), value);
+        reconciliation.callback(mask, value);
         if (device == BLINK_DEVICE && fid == BLINK_FID && value != 1 && value != 2 && value != 4)
             reconciliation.clear(); // Hazard/fault handling must not wait for an ordinary edge.
         if (wasPending && !reconciliation.pending())
@@ -340,10 +354,10 @@ final class TurnSignalTelemetryController implements AutoCloseable {
         long[] sequence = before.snapshot();
         Snapshot old = snapshot();
         long readStartedAt = clock.now();
-        long interval = subscribed ? CALLBACK_GET_MS
-                : fallbackReadsWorking ? FALLBACK_GET_MS : SUBSCRIBE_RETRY_MS;
-        long due = lastReadAttemptAt == Long.MIN_VALUE || source == Source.INITIAL
-                || source == Source.RECOVERY_SEED ? readStartedAt : lastReadAttemptAt + interval;
+        long due = source == Source.RECONCILE ? nextCallbackReadAt
+                : source == Source.FALLBACK && lastReadAttemptAt != Long.MIN_VALUE
+                    ? lastReadAttemptAt + (fallbackReadsWorking ? FALLBACK_GET_MS : SUBSCRIBE_RETRY_MS)
+                    : readStartedAt;
         history.getStarted(due, readStartedAt);
         reportFreshnessFailure(readStartedAt);
         Snapshot read;
@@ -353,6 +367,7 @@ final class TurnSignalTelemetryController implements AutoCloseable {
         } catch (RuntimeException failure) {
             long failedAt = clock.now();
             lastReadAttemptAt = failedAt;
+            if (subscribed) nextCallbackReadAt = nextCallbackRead(due, failedAt);
             lastReadDurationMs = elapsed(failedAt, readStartedAt);
             history.getFinished(failedAt, "exception:" + failure.getClass().getName());
             reportFailure("turn_telemetry_get_error", "GET", -1, -1,
@@ -373,6 +388,7 @@ final class TurnSignalTelemetryController implements AutoCloseable {
                 + ",blink=" + read.blink + ",speed_raw=" + read.speed);
         if (!active || before != arrivals) return;
         lastReadAttemptAt = now;
+        if (subscribed) nextCallbackReadAt = nextCallbackRead(due, now);
         long readDeadline = subscribed ? CALLBACK_GET_DEADLINE_MS : FALLBACK_GET_DEADLINE_MS;
         if (readDuration > readDeadline) {
             reportDiagnostic("turn_telemetry_get_error",
@@ -456,6 +472,7 @@ final class TurnSignalTelemetryController implements AutoCloseable {
                 && ((apply[0] && read.stalk != old.stalk)
                         || (apply[2] && read.blink != old.blink));
         if (controlMismatch) {
+            expiredEdge.clear();
             reportReconciliationConflict(old, read, apply, previousGetAge, readDuration);
         }
         if (!unsafeBlink && (controlMismatch || reconciliation.pending())) {
@@ -498,6 +515,7 @@ final class TurnSignalTelemetryController implements AutoCloseable {
 
     private void resetBaseline() {
         reconciliation.clear();
+        expiredEdge.clear();
         seeded = false;
         manualSampleAt = 0;
         lastGetAt = Long.MIN_VALUE;

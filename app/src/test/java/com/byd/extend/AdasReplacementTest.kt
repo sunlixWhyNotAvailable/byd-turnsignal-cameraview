@@ -23,6 +23,16 @@ class AdasReplacementTest {
     private var failures = 0
     private var current = stock
 
+    @Test fun snapshotCanBeReusedButACorruptCopyIsNeverAccepted() {
+        val input = temp.newFile("archive.apk").apply { writeBytes(ByteArray(300000) { it.toByte() }) }
+        val saved = store.save(listOf(input), false)
+        org.junit.Assert.assertEquals("previous-" + AdasPackage.hash(input), saved.key)
+        org.junit.Assert.assertArrayEquals(input.readBytes(), saved.files.single().readBytes())
+        org.junit.Assert.assertEquals(saved, store.save(listOf(input), false))
+        saved.files.single().writeBytes(ByteArray(300000))
+        org.junit.Assert.assertThrows(AdasFailure::class.java) { store.save(listOf(input), false) }
+    }
+
     private fun setup(packageId: AdasIdentity = stock) {
         current = packageId
         if (current == absent) return

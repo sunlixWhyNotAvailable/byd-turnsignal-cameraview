@@ -10,7 +10,6 @@ import org.json.JSONObject;
 /** TPMS registration and wheel sets inspired by BYDMate (https://github.com/AndyShaman/BYDMate). */
 public final class TpmsData {
     private TpmsData() { }
-    static final String N7 = "62F1944B31001196F0000105";
     static final String[] READS = {"22F194", "223305", "223306", "223307", "223308"};
 
     static byte[] bytes(String hex) {
@@ -31,8 +30,21 @@ public final class TpmsData {
         return value;
     }
     public static boolean supportedIdentity(String f194) {
-        if (N7.equals(f194)) return true;
-        return f194 != null && f194.matches("62F1944845[0-9A-F]{6}F0[0-9A-F]{6}");
+        return profile(f194) != null;
+    }
+    // BYDMate TpmsWire (80539ffb). K1 and HI revisions require a complete F194 match.
+    static String profile(String f194) {
+        if (f194 == null) return null;
+        return switch (f194) {
+            case "62F1944B31001196F0000105" -> "K1_DENZA_N7";
+            case "62F1944B3100131BF00051E0" -> "K1_SONG_L_EV_2025";
+            case "62F1944B31001482F00046EA" -> "K1_SONG_PLUS_EV_2025";
+            case "62F1944B31011393019A0423" -> "K1_SEA_LION_05_EV_2025";
+            case "62F1944B310011E7F0001104" -> "K1_YUAN_UP_2025";
+            case "62F194484900139FF00046E0" -> "HI_YUAN_PLUS_2025";
+            case "62F194484900124DF00045E0" -> "HI_SEA_LION_06_EV";
+            default -> f194.matches("62F1944845[0-9A-F]{6}F0[0-9A-F]{6}") ? "HE" : null;
+        };
     }
     static String slot(int i, String uds) {
         byte[] data = bytes(uds);
