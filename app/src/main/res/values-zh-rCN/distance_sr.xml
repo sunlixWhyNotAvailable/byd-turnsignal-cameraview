@@ -54,6 +54,8 @@
     <string name="adas_absent">"未安装"</string>
     <string name="adas_unknown">"未知软件包，无法替换。"</string>
     <string name="adas_protected">"此软件包受保护或由多个用户共享，无法替换。"</string>
+    <string name="adas_protected_compatible">"已安装的 ADAS 软件包受系统保护，BYD Extend 无法替换该软件包。"</string>
+    <string name="adas_protected_incompatible">"已安装的 ADAS 软件包受系统保护，BYD Extend 在本车上无法使用 ADAS 场景。请选择“示意图”模式。"</string>
     <string name="adas_unsupported">"需要 Android 12L 或更新版本和 ARM64。"</string>
     <string name="adas_no_backup">"没有原始安装包备份，无法恢复。"</string>
     <string name="adas_clean">"未找到原始安装包。没有备份将无法恢复原始版本。"</string>

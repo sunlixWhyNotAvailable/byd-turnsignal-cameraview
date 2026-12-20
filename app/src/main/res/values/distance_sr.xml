@@ -54,6 +54,8 @@
     <string name="adas_absent">"Not installed"</string>
     <string name="adas_unknown">"Unknown package. Replacement is unavailable."</string>
     <string name="adas_protected">"This package is protected or shared with other users. Replacement is unavailable."</string>
+    <string name="adas_protected_compatible">"The installed ADAS package is protected. BYD Extend cannot replace it."</string>
+    <string name="adas_protected_incompatible">"The system protects the installed ADAS package. The ADAS scene is unavailable in BYD Extend on this vehicle. Select “Diagram” instead."</string>
     <string name="adas_unsupported">"Requires Android 12L or newer and ARM64."</string>
     <string name="adas_no_backup">"No original backup is available for restoration."</string>
     <string name="adas_clean">"No original package was found. Restoring the original requires a backup."</string>

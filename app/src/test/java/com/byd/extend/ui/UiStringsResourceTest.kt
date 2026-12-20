@@ -1,8 +1,11 @@
 package com.byd.extend.ui
 
 import androidx.compose.ui.text.LinkAnnotation
+import com.byd.extend.AdasIdentity
+import com.byd.extend.AdasKind
 import com.byd.extend.AppLanguage
 import com.byd.extend.R
+import com.byd.extend.ui.distance.protectionMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -14,6 +17,23 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class UiStringsResourceTest {
+    @Test fun protectedAdasSuggestsTheLocalizedDiagramOnlyWhenTheSceneIsIncompatible() {
+        val original = AdasIdentity(AdasKind.Original, system = true)
+        val compatible = AdasIdentity(AdasKind.Legacy, 103, revision = 1, updatedSystem = true)
+        val messages = mutableSetOf<String>()
+        for (language in UiLanguage.entries) {
+            val strings = UiStrings(language, RuntimeEnvironment.getApplication())
+            val diagram = strings.resource(R.string.distance_schematic)
+            val unavailable = strings.resource(original.protectionMessage())
+            val replacementOnly = strings.resource(compatible.protectionMessage())
+            assertTrue(diagram.isNotBlank() && diagram in unavailable)
+            assertTrue(replacementOnly.isNotBlank() && diagram !in replacementOnly)
+            messages.add(unavailable)
+            messages.add(replacementOnly)
+        }
+        assertEquals(2 * UiLanguage.entries.size, messages.size)
+    }
+
     @Test fun positionLabelsAndHintsUseTheSelectedLanguage() {
         for (language in UiLanguage.entries) {
             val strings = UiStrings(language, RuntimeEnvironment.getApplication())

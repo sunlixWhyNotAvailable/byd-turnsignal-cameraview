@@ -54,6 +54,8 @@
     <string name="adas_absent">"Не установлено"</string>
     <string name="adas_unknown">"Неизвестный пакет. Замена недоступна."</string>
     <string name="adas_protected">"Пакет защищён системой или доступен другим пользователям. Замена недоступна."</string>
+    <string name="adas_protected_compatible">"Установленный пакет ADAS защищён. BYD Extend не может его заменить."</string>
+    <string name="adas_protected_incompatible">"Система защищает установленный пакет ADAS. На этом автомобиле ADAS-сцена в BYD Extend недоступна. Выберите режим «Схема»."</string>
     <string name="adas_unsupported">"Требуется Android 12L или новее и ARM64."</string>
     <string name="adas_no_backup">"Нет резервной копии оригинала. Восстановление недоступно."</string>
     <string name="adas_clean">"Оригинальный пакет не найден. Без резервной копии восстановить оригинал будет невозможно."</string>

@@ -39,6 +39,13 @@ internal fun AdasRequiredMessage(palette: UiPalette, strings: UiStrings, onManag
     }
 }
 
+internal fun AdasIdentity?.protectionMessage(): Int = when {
+    // The helper can also reject a registration for another user without a protected local APK.
+    this == null || !protected -> R.string.adas_protected
+    compatible -> R.string.adas_protected_compatible
+    else -> R.string.adas_protected_incompatible
+}
+
 private fun AdasUi.message(): Int = when (step) {
     AdasStep.Idle -> 0
     AdasStep.Preflight -> R.string.adas_preflight
@@ -62,7 +69,7 @@ private fun AdasUi.message(): Int = when (step) {
     }
     AdasStep.Error -> when (problem) {
         AdasProblem.Unsupported -> R.string.adas_unsupported
-        AdasProblem.Protected -> R.string.adas_protected
+        AdasProblem.Protected -> installed.protectionMessage()
         AdasProblem.Unknown -> R.string.adas_unknown
         AdasProblem.Adb -> R.string.adas_adb
         AdasProblem.Space -> R.string.adas_space
@@ -142,7 +149,8 @@ internal fun AdasInstallDialog(
                     state.pending -> if (state.problem != AdasProblem.Interrupted)
                         Text(strings.distanceText(R.string.adas_interrupted), color = palette.yellow)
                     installed == null || state.problem == AdasProblem.Unsupported -> Unit
-                    installed.protected -> Text(strings.distanceText(R.string.adas_protected), color = palette.yellow)
+                    state.problem == AdasProblem.Protected && !confirm -> Unit
+                    installed.protected -> Text(strings.distanceText(installed.protectionMessage()), color = palette.yellow)
                     confirm && restore -> Text(strings.distanceText(R.string.adas_restore_warning), color = palette.text)
                     installed.kind == AdasKind.Original -> {
                         if (!state.cached) Text(strings.distanceText(R.string.adas_install_info), color = palette.text)
