@@ -38,7 +38,9 @@ public class Media3HlsPlaybackTest {
             JSONArray packets = new JSONObject(command(dir, "ffprobe", "-v", "error", "-select_streams", "v",
                     "-show_entries", "packet=pts_time,pos,size,flags", "-of", "json", input.toString()))
                     .getJSONArray("packets");
-            FragmentedVideoWindow window = new FragmentedVideoWindow();
+            List<String> ready = new ArrayList<>();
+            FragmentedVideoWindow window = new FragmentedVideoWindow(java.util.UUID.randomUUID().toString(),
+                    () -> {}, (revision, segment) -> ready.add(revision + "/" + segment));
             FragmentedMp4Muxer muxer = new FragmentedMp4Muxer.Builder(window)
                     .setFragmentDurationMs(CameraHlsEncoder.FRAGMENT_DURATION_MS).build();
             int track = muxer.addTrack(new Format.Builder().setSampleMimeType("video/avc")
@@ -67,6 +69,12 @@ public class Media3HlsPlaybackTest {
             }
             CameraHlsEncoder.Companion.finishMuxer(muxer, track, lastPts, previousPts);
             assertEquals(2, window.selectionSegment(7));
+            assertEquals(List.of("7/2"), ready);
+            assertNull(window.selectionFor(7, 1));
+            FragmentedVideoWindow.Selection delivery = window.selectionFor(7, 2);
+            assertTrue(delivery.recordHttp(false));
+            assertFalse(delivery.recordHttp(false));
+            assertEquals("http_failed", window.selectionStage(7));
             assertEquals(-1, window.selectionSegment(6));
             assertEquals(-1, window.selectionProgramTimeMs(6));
             String playlist = window.playlist(window.selectionSegment(7));
@@ -100,6 +108,11 @@ public class Media3HlsPlaybackTest {
                     dir.resolve("selected.m3u8").toString())).getJSONArray("streams").getJSONObject(0);
             assertEquals(20, result.getInt("nb_read_frames"));
             window.keepSelection(8);
+            assertTrue(delivery.recordHttp(true));
+            assertFalse(delivery.recordHttp(true));
+            assertEquals("encoded", window.selectionStage(8));
+            assertNull(window.selectionFor(7, 3));
+            assertEquals(List.of("7/2", "8/3"), ready);
             assertEquals(3, window.selectionSegment(8));
             assertEquals(selectionTimeMs + 1000, window.selectionProgramTimeMs(8));
             String resumed = window.playlist(window.selectionSegment(8));
@@ -109,6 +122,8 @@ public class Media3HlsPlaybackTest {
             window.select(9, Long.MAX_VALUE); // No frame from the new layout is ready yet.
             window.keepSelection(10);
             assertEquals(-1, window.selectionSegment(10));
+            assertEquals("awaiting_segment", window.selectionStage(10));
+            assertEquals(2, ready.size());
             window.clear();
             assertEquals(-1, window.selectionSegment(8));
             assertEquals(-1, window.selectionProgramTimeMs(8));

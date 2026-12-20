@@ -61,9 +61,17 @@ final class Apn3Store {
         RegistryBusy(String message) { super(message); }
     }
 
+    static final class RegistryReplaced extends IOException {
+        RegistryReplaced(String message) { super(message); }
+    }
+
     <T> T locked(Work<T> work) throws Exception { return locked(work, true); }
 
     <T> T locked(Work<T> work, boolean wait) throws Exception {
+        return locked(work, wait, true);
+    }
+
+    private <T> T locked(Work<T> work, boolean wait, boolean rememberRevision) throws Exception {
         long started = System.nanoTime();
         Apn3Timing timing = Apn3Timing.current();
         try {
@@ -72,7 +80,7 @@ final class Apn3Store {
         } finally {
             if (timing != null) timing.lockWait += System.nanoTime() - started;
         }
-        try { return transaction(work, timing, wait); }
+        try { return transaction(work, timing, wait, rememberRevision); }
         finally { local.unlock(); }
     }
 
@@ -84,7 +92,7 @@ final class Apn3Store {
         }
     }
 
-    private <T> T transaction(Work<T> work, Apn3Timing timing, boolean wait) throws Exception {
+    private <T> T transaction(Work<T> work, Apn3Timing timing, boolean wait, boolean rememberRevision) throws Exception {
         check(dir, true);
         if (!Files.notExists(lock, LinkOption.NOFOLLOW_LINKS)) check(lock, false);
         try (FileChannel file = FileChannel.open(lock, StandardOpenOption.CREATE,
@@ -95,7 +103,7 @@ final class Apn3Store {
                 try {
                     JSONObject state = read();
                     T result = work.apply(state);
-                    lastRevision = state.optString("revision");
+                    if (rememberRevision) lastRevision = state.optString("revision");
                     return result;
                 } finally {
                     if (timing != null) timing.unlock(acquired);
@@ -107,7 +115,17 @@ final class Apn3Store {
     // v1 writers replace the whole file atomically. A snapshot never grants write access.
     JSONObject snapshot() throws Exception {
         check(dir, true);
-        return read();
+        try {
+            return read();
+        } catch (RegistryReplaced detached) {
+            // A peer renamed its complete registry over the inode seen by lstat.
+            // Recheck under the writer lock once, without consuming the observer's revision.
+            try { return locked(state -> state, true, false); }
+            catch (Exception failure) {
+                failure.addSuppressed(detached);
+                throw failure;
+            }
+        }
     }
 
     boolean changed() throws Exception {

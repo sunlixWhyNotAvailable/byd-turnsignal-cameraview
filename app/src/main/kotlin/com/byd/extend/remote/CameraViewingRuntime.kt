@@ -270,6 +270,8 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
         @Volatile var direction = -1
         @Volatile var request = ""
         val selection = LiveViewSelection()
+        var displayedStream: String? = null
+        var displayedRevision = -1L
         @Volatile var firstLiveFrame = false
         var firstArchiveFrame = false
     }
@@ -673,8 +675,14 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
                 }
                 override fun viewFrame(session: String, revision: Long, streamId: String) = execute(p, run) {
                     val active = viewer?.takeIf { current(run, session) } ?: return@execute
-                    if (active.selection.revision() == revision && active.selection.streamId() == streamId)
-                        sessionEvent("selection_displayed_frame", active)
+                    synchronized(active) {
+                        if (active.selection.revision() == revision && active.selection.streamId() == streamId &&
+                                (active.displayedStream != streamId || active.displayedRevision != revision)) {
+                            active.displayedStream = streamId
+                            active.displayedRevision = revision
+                            sessionEvent("selection_displayed_frame", active)
+                        }
+                    }
                 }
                 override fun playbackFeedback(session: String, sample: ViewerPlaybackFeedback) = execute(p, run) {
                     val active = viewer?.takeIf { current(run, session) && run.server?.canControl(session) == true }
@@ -992,6 +1000,12 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
                                 "initialConfiguredBitrate=${run.encoder?.initialConfiguredBitrate} bitrateMode=CBR quality=$viewingQuality" })
                     } else sessionEvent(event, it, "frames=$frames bytes=$bytes")
                 } }
+            }, { revision, segment ->
+                val queuedAt = SystemClock.elapsedRealtime()
+                execute(p, run) {
+                    CameraViewingDiagnostics.detail("selection_segment_ready", p.method,
+                        "stream=$streamId revision=$revision segment=$segment ready_ms=$queuedAt")
+                }
             }, { encoder -> execute(p, run) {
                 if (sourceRun === run && run.encoder === encoder && run.video && viewer?.mode == "live" &&
                     encoder.window.streamId == viewer?.selection?.streamId()) {
@@ -1329,7 +1343,17 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
             " view=${RemoteCameraView.name(active.direction)}"
     }
     private fun sessionEvent(event: String, active: Viewer, extra: String = "") {
-        CameraViewingDiagnostics.detail(event, active.profile.method, "${sessionContext(active)} $extra")
+        val context = synchronized(active) {
+            val revision = active.selection.revision()
+            val stage = if (active.mode == "live" && revision > 0 && active.run.server != null &&
+                (event == "ended" || event == "source_closing" || event == "replaced" || event == "camera_selection_pending")) {
+                if (active.displayedRevision == revision && active.displayedStream == active.selection.streamId()) "displayed"
+                else active.run.encoder?.window?.takeIf { it.streamId == active.selection.streamId() }
+                    ?.selectionStage(revision) ?: "awaiting_encoder"
+            } else null
+            sessionContext(active) + (stage?.let { " stage=$it" } ?: "")
+        }
+        CameraViewingDiagnostics.detail(event, active.profile.method, "$context $extra")
     }
     private fun viewingFailure(stage: String, p: Profile, failure: Throwable, diagnostic: String) {
         CameraViewingDiagnostics.detail(stage, p.method, "$diagnostic\n" +

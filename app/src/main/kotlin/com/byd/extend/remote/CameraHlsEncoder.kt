@@ -21,10 +21,11 @@ internal class CameraHlsEncoder(
     streamId: String,
     qualityMode: Int,
     private val diagnostics: (String, Long, Long, Long, Long) -> Unit,
+    selectionReady: (Long, Long) -> Unit,
     private val ready: (CameraHlsEncoder) -> Unit,
     private val failed: (CameraHlsEncoder, Throwable) -> Unit,
 ) : AutoCloseable {
-    val window = FragmentedVideoWindow(streamId) { ready(this) }
+    val window = FragmentedVideoWindow(streamId, { ready(this) }, selectionReady)
     private val stopped = AtomicBoolean()
     private var codec: MediaCodec? = null
     private var input: Surface? = null

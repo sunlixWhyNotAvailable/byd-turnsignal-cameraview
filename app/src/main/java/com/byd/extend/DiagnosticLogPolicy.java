@@ -11,6 +11,7 @@ import org.json.JSONArray;
 
 /** Persistence policy only. Functional callbacks must never be filtered by this policy. */
 public final class DiagnosticLogPolicy {
+    static final long VIEWING_REPEAT_MS = 300_000;
     public static final String PREF_ENABLED = "extended_logs_enabled";
     private static volatile boolean extended;
     private static volatile long revision;
@@ -97,7 +98,8 @@ public final class DiagnosticLogPolicy {
     String before(String line, String kind, long now) {
         suppressed = false;
         resetTelemetryRevision();
-        if (extended && ("vehicle_state".equals(kind) || "reverse_steering_state".equals(kind)))
+        if ("camera_source_format".equals(kind)
+                || extended && ("vehicle_state".equals(kind) || "reverse_steering_state".equals(kind)))
             return telemetryBefore(line, kind, now);
         boolean errorKind = kind.contains("error") || kind.contains("failed")
                 || kind.contains("failure") || kind.contains("unavailable");
@@ -136,7 +138,17 @@ public final class DiagnosticLogPolicy {
     private String telemetryBefore(String line, String kind, long now) {
         try {
             JSONObject value = new JSONObject(line);
-            String key = kind + '|' + value.optString("source");
+            String source = value.optString("source");
+            boolean format = "camera_source_format".equals(kind);
+            if (format) {
+                // Reopening a camera reports both an unbound output and the configured size.
+                source += "/" + value.getInt("source_index")
+                        + (value.getInt("output_width") == 0 && value.getInt("output_height") == 0
+                        ? "/unbound" : "/configured");
+                for (String field : new String[]{"surface_identity", "surface_texture_id", "origin_tid"})
+                    value.remove(field);
+            }
+            String key = kind + '|' + source;
             RepeatedState previous = telemetry.get(key);
             if (hasFailure(value)) {
                 telemetry.remove(key);
@@ -148,12 +160,12 @@ public final class DiagnosticLogPolicy {
             value.remove("observed_ms");
             String signature = canonical(value);
             if (previous == null || !previous.signature.equals(signature)) {
-                telemetry.put(key, new RepeatedState(kind, value.optString("source"), signature, time, now));
+                telemetry.put(key, new RepeatedState(kind, source, signature, time, now));
                 return previous == null ? null : previous.finish();
             }
             suppressed = true;
             previous.repeat(time, observed);
-            if (now - previous.windowStart < 30_000) return null;
+            if (now - previous.windowStart < (format ? VIEWING_REPEAT_MS : 30_000)) return null;
             previous.windowStart = now;
             return previous.finish();
         } catch (Exception malformed) {
@@ -171,7 +183,7 @@ public final class DiagnosticLogPolicy {
         }
         return result;
     }
-    private static final class RepeatedState {
+    static final class RepeatedState {
         final String kind, source, signature;
         final long stateAt;
         long windowStart, count, firstAt, lastAt;

@@ -23,6 +23,8 @@ public final class FragmentedVideoWindow extends OutputStream {
     private final ArrayDeque<Segment> segments = new ArrayDeque<>();
     private final ArrayDeque<Long> sampleTimesUs = new ArrayDeque<>();
     private long selectionRevision, selectionAfterUs = Long.MAX_VALUE;
+    private final java.util.function.BiConsumer<Long, Long> onSelectionReady;
+    private Selection selected;
     private long mirrorRevision, mirrorAfterUs = Long.MAX_VALUE;
     private long sequence;
     private boolean closed;
@@ -35,8 +37,13 @@ public final class FragmentedVideoWindow extends OutputStream {
     public FragmentedVideoWindow() { this(UUID.randomUUID().toString(), () -> {}); }
     public FragmentedVideoWindow(Runnable onReady) { this(UUID.randomUUID().toString(), onReady); }
     public FragmentedVideoWindow(String streamId, Runnable onReady) {
+        this(streamId, onReady, (revision, segment) -> {});
+    }
+    public FragmentedVideoWindow(String streamId, Runnable onReady,
+            java.util.function.BiConsumer<Long, Long> onSelectionReady) {
         this.streamId = UUID.fromString(streamId).toString();
         this.onReady = onReady;
+        this.onSelectionReady = onSelectionReady;
     }
     public String getStreamId() { return streamId; }
     synchronized long selectionRevision() { return selectionRevision; }
@@ -57,6 +64,7 @@ public final class FragmentedVideoWindow extends OutputStream {
         if (revision < selectionRevision) return;
         selectionRevision = revision;
         selectionAfterUs = afterUs;
+        trackSelection();
     }
 
     public synchronized void keepSelection(long revision) {
@@ -64,6 +72,41 @@ public final class FragmentedVideoWindow extends OutputStream {
         selectionRevision = revision;
         if (!segments.isEmpty())
             selectionAfterUs = Math.max(selectionAfterUs, segments.getLast().firstSampleUs);
+        trackSelection();
+    }
+
+    // Keep the original segment boundary even after it slides out of the playback window.
+    private void trackSelection() {
+        selected = null;
+        long first = selectionSegment(selectionRevision);
+        if (first >= 0) selectionReady(first);
+    }
+
+    private void selectionReady(long first) {
+        selected = new Selection(selectionRevision, first);
+        onSelectionReady.accept(selectionRevision, first);
+    }
+
+    synchronized Selection selectionFor(long revision, long segment) {
+        return selected != null && selected.revision == revision && segment >= selected.first ? selected : null;
+    }
+
+    // Capture this object at request time. Late writes still belong to their original selection.
+    static final class Selection {
+        final long revision, first;
+        private boolean attempted, sent;
+        Selection(long revision, long first) { this.revision = revision; this.first = first; }
+        synchronized boolean recordHttp(boolean complete) {
+            if (sent || attempted && !complete) return false;
+            attempted = true;
+            sent = complete;
+            return true;
+        }
+        synchronized String stage() { return sent ? "http_written" : attempted ? "http_failed" : "encoded"; }
+    }
+
+    public synchronized String selectionStage(long revision) {
+        return selected != null && selected.revision == revision ? selected.stage() : "awaiting_segment";
     }
 
     public synchronized long selectionSegment(long revision) {
@@ -178,6 +221,7 @@ public final class FragmentedVideoWindow extends OutputStream {
                         programOriginMs + Math.round(normalized.startSeconds * 1000)));
                 while (segments.size() > MAX_SEGMENTS) segments.removeFirst();
                 fragment = null;
+                if (selected == null && firstSampleUs >= selectionAfterUs) selectionReady(sequence - 1);
                 if (sequence == 1) onReady.run();
                 break;
             case "free":

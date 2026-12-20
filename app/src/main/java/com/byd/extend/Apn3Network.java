@@ -158,18 +158,26 @@ public final class Apn3Network implements AutoCloseable {
         return Long.parseLong(fields[19]); // field 22, after pid and (comm)
     }
 
-    private static void trusted(Path path, boolean directory) throws Exception {
+    private static int trusted(Path path, boolean directory) throws Exception {
         android.system.StructStat stat = Os.lstat(path.toString());
         if (stat.st_uid != 2000 || (directory ? !android.system.OsConstants.S_ISDIR(stat.st_mode)
-                : !android.system.OsConstants.S_ISREG(stat.st_mode) || stat.st_nlink != 1))
-            throw new IOException("Untrusted APN3 path " + path + " uid=" + stat.st_uid
+                : !android.system.OsConstants.S_ISREG(stat.st_mode) || stat.st_nlink != 1)) {
+            String detail = "Untrusted APN3 path " + path + " uid=" + stat.st_uid
                     + " mode=" + Integer.toOctalString(stat.st_mode) + " nlink=" + stat.st_nlink
-                    + " inode=" + stat.st_ino + " directory=" + directory);
+                    + " inode=" + stat.st_ino + " directory=" + directory;
+            if (!directory && stat.st_uid == 2000 && android.system.OsConstants.S_ISREG(stat.st_mode)
+                    && stat.st_nlink == 0 && path.equals(SHARED.resolve(Apn3Store.FILE)))
+                throw new Apn3Store.RegistryReplaced(detail);
+            throw new IOException(detail);
+        }
+        return stat.st_mode & 0777;
     }
     private static void secure(Path path, boolean directory) throws Exception {
-        trusted(path, directory);
         int expected = directory ? 0700 : 0600;
-        if ((Os.lstat(path.toString()).st_mode & 0777) != expected) Os.chmod(path.toString(), expected);
+        if (trusted(path, directory) != expected) {
+            Os.chmod(path.toString(), expected);
+            if (trusted(path, directory) != expected) throw new IOException("Invalid APN3 permissions: " + path);
+        }
     }
     private Apn3Routes newSession() {
         return new Apn3Routes(store, kernel, new Apn3Routes.Owner("com.byd.extend", "viewing",
@@ -245,6 +253,7 @@ public final class Apn3Network implements AutoCloseable {
     private volatile String status = "pending", source = "", iface = "";
     private long offSince = -1;
     private String lastFailure;
+    private DiagnosticLogPolicy.RepeatedState deferredCleanup;
     private String lastCapability;
     private final Context context;
     private FixedBydTelemetryManager.Subscription powerSubscription;
@@ -968,10 +977,30 @@ public final class Apn3Network implements AutoCloseable {
     private static void event(String stage, String text) { CameraViewingShellMain.logViewingEvent("apn3_" + stage, "cellular", text); }
     private void failure(String stage, Throwable error) {
         String detail = CellularRecovery.diagnosticDetail(error, "apn3_" + stage);
+        // Successful reconciliation clears lastFailure even if optional cleanup was deferred.
+        if ("orphan_cleanup_deferred".equals(stage) && error instanceof Apn3Store.RegistryBusy) {
+            long now = SystemClock.elapsedRealtime();
+            if (deferredCleanup != null && deferredCleanup.signature.equals(detail)) {
+                deferredCleanup.repeat(now, null);
+                if (now - deferredCleanup.windowStart >= DiagnosticLogPolicy.VIEWING_REPEAT_MS) flushDeferredCleanup(now);
+                return;
+            }
+            flushDeferredCleanup(now);
+            deferredCleanup = new DiagnosticLogPolicy.RepeatedState("apn3_" + stage, "cellular", detail, now, now);
+            event(stage + "_context", diagnosticSnapshot());
+            CameraViewingDiagnostics.failure("apn3_" + stage, "cellular", error);
+            return;
+        }
         if (!detail.equals(lastFailure)) {
             event(stage + "_context", diagnosticSnapshot());
             CameraViewingDiagnostics.failure("apn3_" + stage, "cellular", error); lastFailure = detail;
         }
+    }
+    private void flushDeferredCleanup(long now) {
+        if (deferredCleanup == null) return;
+        String summary = deferredCleanup.finish();
+        if (summary != null) event("orphan_cleanup_deferred_repeated", summary);
+        deferredCleanup.windowStart = now;
     }
     @Override public void close() throws Exception { close(false); }
 
@@ -987,6 +1016,7 @@ public final class Apn3Network implements AutoCloseable {
         try {
             // The owner has stopped its consumers and is no longer holding its serialized executor.
             worker.submit(() -> {
+                flushDeferredCleanup(SystemClock.elapsedRealtime());
                 cancelLookups();
                 if (observer != null) observer.stopWatching();
                 if (wakeRegistered) {

@@ -1,5 +1,5 @@
 (() => {
-  const WEB_REVISION = 23;
+  const WEB_REVISION = 24;
   const REVISION_HEADER = 'X-Byd-Viewer-Revision';
   const app = document.getElementById('app');
   // Keep the video on page composition only for desktop Firefox; mobile keeps its existing path.
@@ -169,6 +169,7 @@
   let mediaGeneration = 0;
   let livePlayer = null;
   let pendingLivePlayer = null;
+  let selectionWait = null;
   let lastPlaybackSnapshot = -Infinity;
   let playbackSnapshotInFlight = false;
   let controlQueue = Promise.resolve();
@@ -785,7 +786,7 @@
       title = text.replacedTitle; message = text.replaced; buttonLabel = text.signInAgain; buttonAction = 'signin-again'; iconName = 'warning';
     } else if (state.status === 'low_battery') {
       title = text.lowBattery; message = text.lowBattery; buttonLabel = ''; buttonAction = ''; iconName = 'warning';
-    } else if (state.status === 'error') {
+    } else if (state.status === 'error' || state.selectionFailed) {
       title = text.errorTitle; message = text.error; buttonLabel = text.retry; iconName = 'wifi';
     } else if (state.status === 'ended') {
       title = text.ended; message = text.ended; buttonLabel = text.signInAgain; buttonAction = 'signin-again'; iconName = 'warning';
@@ -887,7 +888,7 @@
     if (state.replaced) return 'replaced';
     if (state.mode === 'archive') return 'archive';
     if (state.wantsLive && !state.liveFailed && (state.status === 'connected' || state.livePlaylist)) return 'live';
-    return `gate:${state.status}:${state.wantsLive}`;
+    return `gate:${state.status}:${state.wantsLive}:${state.selectionFailed}`;
   }
 
   function renderMain(force = false) {
@@ -897,7 +898,7 @@
     if (!live || !archive) return;
     if (state.replaced || ['low_battery', 'error', 'ended'].includes(state.status)) stopLiveMedia();
     if (state.mode === 'archive') {
-      if (livePlayer || pendingLivePlayer) stopLiveMedia();
+      if (livePlayer || pendingLivePlayer || selectionWait) stopLiveMedia();
       state.localFirstFrame = false;
     }
     if (!cabinVisible()) clearMirrorWait();
@@ -1005,6 +1006,7 @@
     const previousView = state.view;
     const previousStatus = state.status;
     const previousLiveFailed = state.liveFailed;
+    const previousSelectionFailed = state.selectionFailed;
     const previousSelectionRevision = state.liveSelectionRevision;
     const newLive = !state.liveStreamId;
     const action = ++actionGeneration;
@@ -1048,6 +1050,9 @@
         state.mainKey = '';
       }
       state.liveRequest = result.request;
+      if (provider === 'zrok' && !streamChanged && state.selectionPending && !currentSelectionWait()) {
+        selectionWait = { stream: result.streamId, revision: selectionRevision, since: performance.now() };
+      }
       state.status = result.status === 'ready' || !result.status ? 'preparing' : result.status;
       if (['error', 'ended'].includes(state.status)) state.wantsLive = false;
       renderMain(true);
@@ -1059,9 +1064,11 @@
       if (failure.statusCode === 401) handleUnauthorized(failure);
       else if (!newLive) {
         console.warn('Could not switch live camera view', failure);
+        if (currentSelectionWait() || livePlayer?.revision === selectionRevision) return;
         state.view = previousView;
         state.status = previousStatus;
         state.liveFailed = previousLiveFailed;
+        state.selectionFailed = previousSelectionFailed;
         state.selectionPending = false;
         if (failure.statusCode) state.liveSelectionRevision = previousSelectionRevision;
         refreshLiveCameraTabs();
@@ -1415,6 +1422,7 @@
   function selectionDisplayed(player, revision) {
     if (revision !== state.liveSelectionRevision || state.mode !== 'live' || !state.wantsLive) return;
     clearSelectionWatcher(player);
+    selectionWait = null;
     state.selectionPending = false;
     state.localFirstFrame = true;
     if (!state.firstLiveFrame) {
@@ -1497,7 +1505,7 @@
     const valid = () => livePlayer === player && player.frameToken === token &&
       revision === state.liveSelectionRevision && state.mode === 'live' && state.wantsLive &&
       state.authenticated && !state.replaced && !state.selectionFailed;
-    if (cutover && provider === 'tailscale') {
+    if (cutover) {
       const seekWhenBuffered = () => {
         if (!valid()) { clearSelectionCutover(player); return; }
         const fragments = player.hls?.levels[player.hls.currentLevel]?.details?.fragments || [];
@@ -1551,6 +1559,49 @@
     }
   }
 
+  function currentSelectionWait() {
+    return selectionWait && selectionWait.stream === state.liveStreamId &&
+      selectionWait.revision === state.liveSelectionRevision && state.mode === 'live' &&
+      state.authenticated && state.wantsLive && !state.replaced ? selectionWait : null;
+  }
+
+  // A retained stream can keep playing old frames. Only progress toward this view counts.
+  function checkSelection(cause) {
+    const wait = currentSelectionWait();
+    if (!wait || wait.failed || !state.selectionPending) return;
+    const now = performance.now();
+    const ready = state.livePlaylist && state.selectionSegment != null && state.selectionProgramTimeMs != null;
+    if (ready && !wait.ready) { wait.ready = true; wait.since = now; }
+    if (!cause && document.hidden) { wait.since = now; return; }
+    // Match the helper's 30 s preparation budget and the player's 10 s stall window.
+    if (!cause && now - wait.since < (wait.ready ? 10000 : 30000)) return;
+    const retry = ready && !wait.retried;
+    post('/diagnostic', { event: 'playback_snapshot', streamId: wait.stream, revision: wait.revision,
+      reason: cause ? 'fatal' : 'stall', pending: 1, recovery: retry ? 'refresh_playlist' : 'stop',
+      targetMs: state.selectionProgramTimeMs ?? undefined, stallMs: Math.round(now - wait.since),
+      httpStatus: cause?.response?.code, mediaCode: (pendingLivePlayer || livePlayer)?.video.error?.code
+    }).catch(console.warn);
+    if (retry) {
+      wait.retried = true;
+      wait.since = now;
+      if (livePlayer) {
+        clearSelectionWatcher(livePlayer);
+        livePlayer.hls?.stopLoad();
+      }
+      // Reload only the browser player. The existing camera lease and encoder stay active.
+      void startLiveMedia(true).catch((error) => {
+        if (wait === currentSelectionWait()) checkSelection(error);
+      });
+      return;
+    }
+    stopLiveMedia();
+    wait.failed = true;
+    selectionWait = wait;
+    state.selectionFailed = true;
+    state.localFirstFrame = false;
+    renderMain(true);
+  }
+
   async function startLiveMedia(force = false) {
     const stage = document.querySelector('#live-panel .live-stage');
     if (!stage || state.mode !== 'live' || !state.wantsLive || state.liveFailed || state.selectionFailed || !state.livePlaylist ||
@@ -1558,13 +1609,16 @@
     const revision = state.liveSelectionRevision;
     const stream = state.liveStreamId;
     const view = state.view;
-    if (!force && livePlayer?.stream === stream) {
+    if (!force && pendingLivePlayer?.revision === revision && pendingLivePlayer.stream === stream) return;
+    if (!force && !pendingLivePlayer && livePlayer?.stream === stream) {
       if (livePlayer.revision !== revision) {
         livePlayer.revision = revision;
         livePlayer.view = view;
 
         const player = livePlayer;
-        if (player.video.paused) player.video.play().catch((error) => player.fail(error));
+        if (player.video.paused) player.video.play().catch((error) => {
+          if (revision === state.liveSelectionRevision) player.fail(error);
+        });
         watchLiveSelection(player, true);
       } else if (state.selectionPending && livePlayer.frameRevision !== revision) {
         // First playing can precede the selected fragment's program date at the same revision.
@@ -1572,7 +1626,6 @@
       }
       return;
     }
-    if (!force && pendingLivePlayer?.revision === revision && pendingLivePlayer.stream === stream) return;
     const generation = ++mediaGeneration;
     disposeLivePlayer(pendingLivePlayer);
     const video = document.createElement('video');
@@ -1584,7 +1637,7 @@
     stage.appendChild(video);
     const current = () => generation === mediaGeneration && video.isConnected && state.authenticated &&
       !state.replaced && state.mode === 'live'
-      && (pendingLivePlayer === player || livePlayer === player);
+      && ((pendingLivePlayer === player && revision === state.liveSelectionRevision) || livePlayer === player);
     let lastFragment = null, lastBuffered = null, recovery = null, hasPlayed = false, stallStarted = null, lastStallMs;
     let lastProgressSnapshot = -Infinity;
     const snapshot = (reason, cause, terminal = false) => {
@@ -1603,7 +1656,7 @@
       return { event: 'playback_snapshot', reason, streamId: stream, revision: player.revision,
         currentMs: Math.round(video.currentTime * 1000), bufferAheadMs, ready: video.readyState,
         playbackRatePermille: Math.round(video.playbackRate * 1000),
-        seeking: video.seeking ? 1 : 0, pending: state.selectionPending ? 1 : 0,
+        seeking: video.seeking ? 1 : 0, pending: state.selectionPending && player.revision === state.liveSelectionRevision ? 1 : 0,
         watcher: player.frameRevision === player.revision ? 1 : 0,
         targetMs: Number.isFinite(player.frameTargetMs) ? Math.round(player.frameTargetMs) : undefined,
         presentedMs: finiteMs(presentedProgramTime(player, video.currentTime)),
@@ -1645,6 +1698,11 @@
     const fail = (cause, category = 'play') => {
       if (!current()) return;
       console.warn('Live playback failed', category, cause);
+      if (player.revision !== state.liveSelectionRevision || state.selectionFailed) return;
+      if (currentSelectionWait() && state.selectionPending) {
+        checkSelection(cause || new Error(category));
+        return;
+      }
       ++actionGeneration;
       clearInterval(state.poll); state.poll = null;
       state.liveFailed = true; state.wantsLive = false; state.status = 'error';
@@ -1852,6 +1910,7 @@
   }
 
   function stopLiveMedia() {
+    selectionWait = null;
     clearMirrorWait();
     mediaGeneration++;
     disposeLivePlayer(pendingLivePlayer); pendingLivePlayer = null;
@@ -1956,10 +2015,14 @@
           ? data.selectionSegment : null;
         state.selectionProgramTimeMs = Number.isSafeInteger(data.selectionProgramTimeMs) && data.selectionProgramTimeMs >= 0
           ? data.selectionProgramTimeMs : null;
-        if (!livePlayer || livePlayer.stream !== streamId || livePlayer.view !== state.view)
+        if (!livePlayer || livePlayer.stream !== streamId || livePlayer.view !== state.view ||
+            livePlayer.revision !== selectionRevision)
           state.selectionPending = true;
-        state.selectionFailed = data.selectionFailed === true;
+        state.selectionFailed = data.selectionFailed === true || currentSelectionWait()?.failed === true;
         if (state.selectionFailed) state.selectionPending = false;
+        // Status can confirm a retained selection even if the /live response was lost.
+        if (provider === 'zrok' && streamId && state.firstLiveFrame && state.selectionPending && !currentSelectionWait())
+          selectionWait = { stream: streamId, revision: selectionRevision, since: performance.now() };
         if (livePlayer && (state.selectionFailed || state.selectionPending &&
             (!Number.isFinite(state.selectionProgramTimeMs) || state.selectionSegment == null)))
           clearSelectionWatcher(livePlayer);
@@ -2093,7 +2156,8 @@
       if (state.authenticated && !state.replaced) await pollStatus();
       if (state.authenticated && !state.replaced) state.poll = setInterval(() => {
         if (state.selectionPending || Date.now() - lastStatusPoll >= 2000) pollStatus();
-        const player = livePlayer || pendingLivePlayer;
+        checkSelection();
+        const player = pendingLivePlayer || livePlayer;
         player?.recover?.();
         player?.feedback?.();
       }, 500);

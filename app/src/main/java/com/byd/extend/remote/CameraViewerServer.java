@@ -84,6 +84,8 @@ public final class CameraViewerServer implements AutoCloseable {
             new java.util.concurrent.atomic.AtomicLong(Long.MIN_VALUE);
     private final java.util.concurrent.atomic.AtomicLong lastPlaybackSnapshot =
             new java.util.concurrent.atomic.AtomicLong(Long.MIN_VALUE);
+    private final java.util.concurrent.atomic.AtomicReference<String> lastSelectionReport =
+            new java.util.concurrent.atomic.AtomicReference<>();
     private final java.util.concurrent.atomic.AtomicLong lastPlaybackProgress =
             new java.util.concurrent.atomic.AtomicLong(Long.MIN_VALUE);
     private final java.util.concurrent.atomic.AtomicLong lastHttpSnapshot =
@@ -220,6 +222,14 @@ public final class CameraViewerServer implements AutoCloseable {
             CameraViewingDiagnostics.failure("viewer_http_close", "shared", closeFailure);
         } finally {
             httpHistory.finish(trace, now());
+            if (reply.selection != null) {
+                boolean sent = trace.status == 200 && trace.bodyEnd >= 0 && trace.written == trace.promised;
+                if (reply.selection.recordHttp(sent))
+                    CameraViewingDiagnostics.detail("selection_http", stream.presentation().optString("provider"),
+                            "stream=" + trace.stream + " revision=" + trace.revision + " segment=" + trace.segment
+                            + " status=" + trace.status + " written=" + trace.written + " complete=" + sent
+                            + " duration_ms=" + (trace.end - trace.accepted) + " failure=" + trace.failure);
+            }
             if (trace.status == 404 || !trace.failure.isEmpty()) logHttpSnapshot("request_failure");
             unregisterSessionSocket(socket);
             sockets.remove(socket);
@@ -600,7 +610,9 @@ public final class CameraViewerServer implements AutoCloseable {
                     && isRead(request.method)) {
                 String number = mediaPath.substring(9, mediaPath.length() - 4);
                 try {
-                    byte[] bytes = window.segment(Long.parseLong(number));
+                    long segment = Long.parseLong(number);
+                    if (!reply.head) reply.selection = window.selectionFor(reply.trace.revision, segment);
+                    byte[] bytes = window.segment(segment);
                     if (bytes == null) mediaNotFound(socket, request, reply, window);
                     else serveBytes(socket, request.method.equals("HEAD"), reply, "video/iso.segment", bytes, null);
                 } catch (NumberFormatException malformed) {
@@ -752,6 +764,18 @@ public final class CameraViewerServer implements AutoCloseable {
         if (detail == null) return false;
         FragmentedVideoWindow window = stream.video();
         if (window == null || !window.getStreamId().equals(value.optString("streamId"))) return false;
+        long revision = value.optLong("revision", -1);
+        String recovery = value.optString("recovery");
+        // A general stall dump may have just used the snapshot allowance. Retain both
+        // the selection retry and its outcome without dumping the entire HTTP history again.
+        if (value.optInt("pending") == 1 && revision > 0 && revision == window.selectionRevision() &&
+                ("refresh_playlist".equals(recovery) || "stop".equals(recovery))) {
+            String key = window.getStreamId() + "/" + revision + "/" + recovery;
+            if (!key.equals(lastSelectionReport.getAndSet(key)))
+                CameraViewingDiagnostics.detail("selection_playback", stream.presentation().optString("provider"),
+                        "stream=" + window.getStreamId() + " stage=" + window.selectionStage(revision) + " " + detail);
+            return true;
+        }
         boolean progress = "progress".equals(value.optString("reason"));
         if (progress && !DiagnosticLogPolicy.extended()) return true;
         java.util.concurrent.atomic.AtomicLong clock = progress ? lastPlaybackProgress : lastPlaybackSnapshot;
@@ -1271,6 +1295,7 @@ public final class CameraViewerServer implements AutoCloseable {
     }
 
     private static final class Reply {
+        FragmentedVideoWindow.Selection selection;
         boolean started; boolean head;
         String cacheControl = "no-store";
         final ViewerHttpHistory.Entry trace;
