@@ -11,7 +11,8 @@ final class BlindObjectHold {
             clear();
             return false;
         }
-        if (BlindSpotWarningRuntime.isActiveRaw(true, raw)) {
+        // Both presence (1) and warning (2) keep the object in view. Only 0 is clear.
+        if (raw != 0) {
             active = true;
             deadline = 0;
             return true;

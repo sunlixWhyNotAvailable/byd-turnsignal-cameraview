@@ -8,6 +8,15 @@ import org.junit.Test;
 
 /** Real gate admission/thread interruption; no ADB or worker outcome is manufactured. */
 public final class AdbCommandGateTest {
+    @Test public void coldStartCannotSkipAuthorizationOrCancelQueuedWorkByCheckingForProof() throws Exception {
+        AdbAuthorizationSession authorization = new AdbAuthorizationSession();
+        try (AdbCommandGate.Ticket command = new AdbCommandGate().enter(authorization)) {
+            assertNull(authorization.reuseAuthorizedTransport());
+            assertNull(authorization.foregroundSnapshot());
+            assertFalse(command.cancelled());
+        }
+    }
+
     @Test public void serializesWaiterAndAdmitsItAfterTheOwnerFinishes() throws Exception {
         AdbAuthorizationSession authorization = new AdbAuthorizationSession();
         AdbCommandGate gate = new AdbCommandGate();

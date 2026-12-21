@@ -101,6 +101,22 @@ final class AdbAuthorizationSession {
         return true;
     }
 
+    // Keep the usual completion and permission callbacks without entering exclusive RSA
+    // (beginLocked would cancel the helper launch on this very transport).
+    Submission reuseAuthorizedTransport() {
+        RequestSnapshot completed;
+        synchronized (this) {
+            if (pending() || foregroundRequest != null) return null;
+            LocalAdbClient.Result proof = LocalAdbClient.currentTransportProof();
+            if (proof == null) return null;
+            completed = new RequestSnapshot(++nextRequestId, LocalAdbClient.PromptMode.AUTO_ONCE,
+                    RequestState.TERMINAL, proof, null);
+            foregroundSnapshot = completed;
+        }
+        notifyForegroundListeners();
+        return new Submission(completed, Disposition.ACCEPTED);
+    }
+
     Submission requestForeground(LocalAdbClient.PromptMode mode,
             Runnable cancelAuthorization, ForegroundWork work) {
         if (mode == null || mode == LocalAdbClient.PromptMode.NEVER) {

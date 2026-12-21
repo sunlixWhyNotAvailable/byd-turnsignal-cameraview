@@ -66,27 +66,26 @@ public class HelperUpdateWatchTest {
         assertEquals(List.of(true, true, false), changes);
     }
 
-    @Test public void exitAndReplacementInvalidateOldDeadline() {
-        class Owner extends Binder {
-            boolean alive = true;
-            @Override public boolean isBinderAlive() { return alive; }
-        }
-        Owner old = new Owner(), next = new Owner();
+    @Test public void missingRegistrationReleasesRetirementEvenWithALiveBinder() throws Exception {
+        Binder old = new Binder(), next = new Binder();
         watch.watch(old, "retire");
+        assertTrue(watch.linkForShutdown(old, () -> watch.release(old)));
         watch.shutdownAccepted(old);
         assertTrue(watch.waitingForExit());
         seconds(29);
-        old.alive = false;
+        assertTrue(old.isBinderAlive());
+        assertNull(HelperLinks.find(HelperRegistration.GUARD));
         assertTrue(watch.ownerExited());
-        watch.watch(next, "retire");
+        assertFalse(watch.waitingForExit());
+        watch.watch(next, "ping");
+        assertFalse(watch.release(old));
         watch.shutdownAccepted(old);
         assertFalse(watch.waitingForExit());
         seconds(1);
         assertTrue(changes.isEmpty());
         seconds(29);
         assertEquals(List.of(true), changes);
-        next.alive = false;
-        assertTrue(watch.ownerExited());
+        assertTrue(watch.release(next));
         assertEquals(List.of(true, false), changes);
     }
 
@@ -100,6 +99,17 @@ public class HelperUpdateWatchTest {
         watch.pending("88:211");
         watch.clear();
         assertEquals(List.of(true, false), changes);
+    }
+
+    @Test public void unregisteredRetiringOwnerDoesNotDemandRestartAtDeadline() throws Exception {
+        Binder old = new Binder();
+        watch.watch(old, "retire");
+        assertTrue(watch.linkForShutdown(old, () -> watch.release(old)));
+        watch.shutdownAccepted(old);
+        seconds(30);
+        assertTrue(changes.isEmpty());
+        assertTrue(watch.ownerExited());
+        assertFalse(watch.waitingForExit());
     }
 
     @Test public void serviceQueueRejected() throws Exception { shutdown(true, false); }

@@ -59,7 +59,7 @@ final class LocalAdbClient {
     static final AdbAuthorizationSession AUTHORIZATION = new AdbAuthorizationSession();
     // One reader per transport. Foreground RSA closes sockets without acquiring this lock.
     private static final AdbCommandGate SHORT_COMMANDS = new AdbCommandGate();
-    private static OpenResult sharedConnection;
+    private static volatile OpenResult sharedConnection;
     private static final AtomicLong TRANSPORT_IDS = new AtomicLong();
     private static final AtomicLong COMMAND_IDS = new AtomicLong();
     private static long openedTransports, completedCommands, reusedCommands;
@@ -628,6 +628,18 @@ final class LocalAdbClient {
                 && !alreadyPrompted;
     }
 
+    // Read-only admission check. Never wait for the short-command queue on the UI thread.
+    static Result currentTransportProof() {
+        OpenResult open = sharedConnection;
+        AccessState state = currentAccessState;
+        if (open == null || state.status != AccessState.Status.OK
+                || !open.fingerprint.equals(state.fingerprint)
+                || !ACCESS_CACHE.hasFreshProof(open.fingerprint)
+                || open.connection.socket.isClosed() || open.connection.authorizationPreempted()
+                || sharedConnection != open) return null;
+        return Result.ok("", 0, open.fingerprint, false);
+    }
+
     static boolean hasAuthorizedIdentity(Context context) {
         return hasAuthorizedIdentity(context, null);
     }
@@ -663,17 +675,21 @@ final class LocalAdbClient {
         private long successAt = Long.MIN_VALUE;
 
         synchronized boolean isValid(String identity, PromptMode mode) {
-            if (mode == PromptMode.FORCE || mode == null || identity == null
-                    || identity.isEmpty() || !identity.equals(fingerprint)) {
+            if (mode == PromptMode.FORCE || mode == null) {
                 if (!identityEquals(identity)) clear();
                 return false;
             }
-            long age = SystemClock.elapsedRealtime() - successAt;
-            if (successAt == Long.MIN_VALUE || age < 0L || age >= AUTHORIZED_CACHE_TTL_MS) {
-                clear();
+            if (hasFreshProof(identity)) return true;
+            clear();
+            return false;
+        }
+
+        synchronized boolean hasFreshProof(String identity) {
+            if (fingerprint.isEmpty() || !identityEquals(identity) || successAt == Long.MIN_VALUE) {
                 return false;
             }
-            return true;
+            long age = SystemClock.elapsedRealtime() - successAt;
+            return age >= 0L && age < AUTHORIZED_CACHE_TTL_MS;
         }
 
         synchronized void markSuccess(String identity) {

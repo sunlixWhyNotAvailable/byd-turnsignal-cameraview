@@ -27,6 +27,10 @@ final class ForegroundAdbAuthorization {
     static AdbAuthorizationSession.Submission request(
             Context context, LocalAdbClient.PromptMode mode, String reason) {
         Context app = context.getApplicationContext();
+        if (mode == LocalAdbClient.PromptMode.AUTO_ONCE && !GuardRecovery.isUserShutdownActive(app)) {
+            AdbAuthorizationSession.Submission reused = LocalAdbClient.AUTHORIZATION.reuseAuthorizedTransport();
+            if (reused != null) return reused;
+        }
         return LocalAdbClient.AUTHORIZATION.requestForeground(mode,
                 LocalAdbClient::cancelPendingAuthorization,
                 (requestId, requestedMode, cancellationToken) -> {

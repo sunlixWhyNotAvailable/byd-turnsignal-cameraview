@@ -2083,7 +2083,15 @@ final class TurnSignalController {
             CameraHelperService.pauseActiveRuntime();
             return;
         }
-        if (updateWatch.ownerExited()) lastLaunchFailureAt = 0;
+        try {
+            if (updateWatch.ownerExited()) {
+                lastLaunchFailureAt = 0;
+                emit("helper_update_released", "reason", "owner_gone");
+            }
+        } catch (Exception error) {
+            emit("helper_update_lookup_failed", "error", HelperStartupDiagnostics.describe(error));
+            return;
+        }
         if (updateWatch.waitingForExit()) return;
         Ping ping = pingForUpdate(resolveHelper());
         if (ping.healthy() && !shouldReplaceInstalledHelper(ping)) {
@@ -2253,8 +2261,7 @@ final class TurnSignalController {
                         updateWatch.clear();
                         return;
                     }
-                    transactNoArgs(owner.binder, TurnSignalShellProtocol.TX_SHUTDOWN);
-                    updateWatch.shutdownAccepted(owner.binder);
+                    if (!retireHelper(owner)) return;
                 } else if (owner.binder == null && !"helper_unavailable".equals(owner.error)) {
                     emit("helper_ping_failed", "error", owner.error);
                     if (candidate != null && candidate.isBinderAlive()) return;
@@ -2339,6 +2346,52 @@ final class TurnSignalController {
                     "command_read_timeout", launch.commandReadTimeout ? launch.error : "",
                     "helper_pid", started.pid);
             attach(started);
+        }
+    }
+
+    private boolean retireHelper(Ping owner) throws Exception {
+        IBinder previous = owner.binder;
+        try {
+            if (!updateWatch.linkForShutdown(previous, () -> retiredHelperDied(previous, owner.pid))) {
+                emit("helper_replacement_deferred", "reason", "owner_changed", "pid", owner.pid);
+                return false;
+            }
+            emit("helper_update_shutdown", "pid", owner.pid, "build", owner.build);
+            transactNoArgs(previous, TurnSignalShellProtocol.TX_SHUTDOWN);
+            updateWatch.shutdownAccepted(previous);
+            emit("helper_update_wait", "pid", owner.pid, "reason", "shutdown_accepted");
+            return true;
+        } catch (android.os.DeadObjectException exited) {
+            emit("helper_update_released", "pid", owner.pid, "reason", "already_dead",
+                    "error", HelperStartupDiagnostics.describe(exited));
+            updateWatch.release(previous);
+            return true;
+        } catch (Exception failure) {
+            updateWatch.release(previous);
+            throw failure;
+        }
+    }
+
+    private void retiredHelperDied(IBinder previous, int pid) {
+        if (stopped) return;
+        try {
+            // Serialize with launch/attach. A successful launch has already cleared the watch.
+            worker.execute(() -> {
+                if (stopped) return;
+                boolean current = updateWatch.release(previous);
+                emit("helper_update_released", "pid", pid, "reason", "binder_died",
+                        "waiting", current);
+                if (!current || GuardRecovery.isUserShutdownActive(context)) return;
+                lastLaunchFailureAt = 0;
+                if (requestedForegroundMode() != null) {
+                    emit("helper_replacement_deferred", "reason", "foreground_authorization", "pid", pid);
+                    return;
+                }
+                ensureRunning(LocalAdbClient.PromptMode.NEVER, false);
+            });
+        } catch (RejectedExecutionException closed) {
+            if (!stopped) emit("helper_update_resume_failed", "pid", pid,
+                    "error", HelperStartupDiagnostics.describe(closed));
         }
     }
 

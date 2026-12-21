@@ -715,6 +715,7 @@ final class BlindSpotOverlayController {
     void applyTriggerSettings() {
         handler.post(() -> {
             if (shutdown) return;
+            for (PaneState pane : panes) pane.lastAutoReason = null;
             // Changing the reason for showing a prepared camera needs no surface rebuild.
             if (lastRearDemand != RearBlindSettings.enabled(settings)) applySettingsOnMain();
             else evaluate();
@@ -1582,12 +1583,24 @@ final class BlindSpotOverlayController {
                                     ? rearPanoramaSuppression : frontPanoramaSuppression);
             if (pane.profile.rear()) {
                 boolean right = pane.profile.right();
-                if (pane.objectHold.update(available && autoEligible,
-                        right ? rightBsdValid : leftBsdValid, right ? rightBsdRaw : leftBsdRaw,
-                        objectSeconds, now)) {
+                boolean valid = right ? rightBsdValid : leftBsdValid;
+                int raw = valid ? (right ? rightBsdRaw : leftBsdRaw) : -1;
+                boolean show = pane.objectHold.update(available && autoEligible,
+                        valid, raw, objectSeconds, now);
+                if (show) {
                     objectMask |= pane.profile.bit();
                     long end = pane.objectHold.nextDeadline();
                     if (end > now) deadline = Math.min(deadline, end);
+                }
+                String reason = autoShowReason(pane, raw, show, autoShow, autoEligible);
+                if (raw != pane.lastAutoRaw || !reason.equals(pane.lastAutoReason)) {
+                    pane.lastAutoRaw = raw;
+                    pane.lastAutoReason = reason;
+                    emit("bsd_auto_decision", "camera_profile", pane.profile.wireName,
+                            "raw", raw, "auto_show", autoShow, "turn_mode", turnMode,
+                            "speed_kph", Float.isFinite(speedKph) ? speedKph : "unknown",
+                            "min_kph", minSpeed, "max_kph", maxSpeed, "hold_s", objectSeconds,
+                            "show", show, "reason", reason);
                 }
             }
             if (available) {
@@ -1609,10 +1622,29 @@ final class BlindSpotOverlayController {
         for (PaneState pane : panes) {
             boolean requested = (desired & pane.profile.bit()) != 0;
             setVisible(pane, requested,
-                    (retained & pane.profile.bit()) != 0 ? "short_turn_hold"
+                    (objectMask & pane.profile.bit()) != 0 ? "bsd_auto"
+                            : (retained & pane.profile.bit()) != 0 ? "short_turn_hold"
                             : requested ? "trigger_active" : "trigger_inactive");
         }
         applyWarnings();
+    }
+
+    private String autoShowReason(PaneState pane, int raw, boolean show,
+                                  boolean enabled, boolean eligible) {
+        if (!enabled) return "disabled";
+        if (raw < 0) return "bsd_unknown";
+        if (show) return raw == 0 ? "hold" : "object";
+        if (raw == 0) return "clear";
+        if (shutdown) return "shutdown";
+        if (helper == null) return "helper_unavailable";
+        if (reversePriority) return "reverse_priority";
+        if (uiHidden) return "ui_hidden";
+        if (suspended) return "suspended";
+        if (!stateValid) return "telemetry_unavailable";
+        if (!eligible) return "speed";
+        if (!pane.expected) return "not_prepared";
+        if (pane.failed) return "failed";
+        return displayWaiting[pane.target] ? "display_wait" : "panorama";
     }
 
     private void setVisible(PaneState pane, boolean visible, String reason) {
@@ -2091,6 +2123,8 @@ final class BlindSpotOverlayController {
     private static final class PaneState {
         final CameraProfile profile;
         final BlindObjectHold objectHold = new BlindObjectHold();
+        int lastAutoRaw;
+        String lastAutoReason;
         final FrameFreshness freshness = new FrameFreshness();
         boolean expected;
         boolean resolved;
@@ -2136,6 +2170,7 @@ final class BlindSpotOverlayController {
             displayId = -1;
             warningEdge = CameraShellProtocol.WARNING_EDGE_NONE;
             warningMode = CameraShellProtocol.WARNING_MODE_OFF;
+            lastAutoReason = null;
         }
     }
 }
