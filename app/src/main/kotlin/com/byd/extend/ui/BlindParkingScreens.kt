@@ -10,6 +10,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.byd.extend.R
+import com.byd.extend.RearBlindSettings
 
 @Composable
 internal fun BlindScreen(
@@ -40,7 +42,8 @@ internal fun BlindScreen(
     ScreenSurface(colors, scroll = false, compact = true) {
         CameraWorkspace(
             pageTab = 1,
-            section = state.section,
+            section = state.effectiveSection,
+            settingsVisible = state.settingsVisible,
             reverse = false,
             calibrationEnabled = true,
             previewTitle = strings.format(
@@ -51,7 +54,7 @@ internal fun BlindScreen(
                 onAction(BydExtendUiAction.Select(SelectionTarget.Simple(SelectionId.CameraSection), it.ordinal))
             },
             profileStatus = profile.operation.status,
-            profileControls = {
+            profileControls = profileControls@{
                 row("profile-selector") { Row(Modifier.height(40.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Segmented(listOf(strings.text("Задні", "Rear"), strings.text("Передні", "Front")),
                         state.selectedGroup.ordinal, colors, Modifier.weight(1f), groupIndicatorPosition) {
@@ -62,18 +65,36 @@ internal fun BlindScreen(
                         onAction(BydExtendUiAction.Select(SelectionTarget.Simple(SelectionId.BlindSide), it))
                     }
                 } }
-                val groupEnabled = if (state.selectedGroup == CameraGroup.Rear) state.rearEnabled else state.frontEnabled
-                row("profile-enabled") { SwitchLine(
-                    if (state.selectedGroup == CameraGroup.Rear)
-                        strings.resource(com.byd.extend.R.string.enable_rear_cameras)
-                    else strings.text("Увімкнути передні камери", "Enable front cameras"),
-                    "", groupEnabled,
-                    {
-                        onAction(BydExtendUiAction.Toggle(ToggleTarget.Blind(
-                            if (state.selectedGroup == CameraGroup.Rear) ToggleId.BlindRear else ToggleId.BlindFront,
-                            state.selectedGroup), it))
-                    }, colors,
-                ) }
+                if (state.selectedGroup == CameraGroup.Rear) {
+                    row("profile-turn") { ChoiceField(
+                        strings.resource(R.string.blind_turn_display),
+                        listOf(strings.resource(R.string.blind_turn_off), strings.resource(R.string.blind_turn_always),
+                            strings.resource(R.string.blind_turn_with_object)), state.rearTurnMode,
+                        { onAction(BydExtendUiAction.Select(SelectionTarget.Simple(SelectionId.BlindTurnMode), it)) },
+                        colors, optionEnabled = { !state.autoShow || it != RearBlindSettings.WITH_OBJECT },
+                        selectedMaxLines = 2,
+                    ) }
+                    row("profile-auto") { SwitchLine(
+                        strings.resource(R.string.blind_auto_show), "", state.autoShow,
+                        { onAction(BydExtendUiAction.Toggle(ToggleTarget.Blind(ToggleId.BlindAutoShow, CameraGroup.Rear), it)) },
+                        colors, enabled = state.rearTurnMode != RearBlindSettings.WITH_OBJECT,
+                    ) }
+                    if (state.autoShow) row("profile-object-hold") {
+                        val target = NumberTarget.Blind(CameraGroup.Rear, BlindNumber.ObjectHold)
+                        NumericSetting(strings.resource(R.string.blind_object_hold), rules.objectHoldSeconds,
+                            strings.resource(R.string.camera_seconds_suffix), colors,
+                            { onAction(BydExtendUiAction.CommitNumber(target, it)) },
+                            range = 0f..RearBlindSettings.MAX_HOLD.toFloat(), adjustable = true,
+                            wholeNumbersOnly = true, compactSuffix = true, inputWidth = 36.dp, identity = target)
+                    }
+                } else {
+                    row("profile-enabled") { SwitchLine(
+                        strings.text("Увімкнути передні камери", "Enable front cameras"), "", state.frontEnabled,
+                        { onAction(BydExtendUiAction.Toggle(ToggleTarget.Blind(ToggleId.BlindFront, CameraGroup.Front), it)) },
+                        colors,
+                    ) }
+                }
+                if (!state.settingsVisible) return@profileControls this
                 row("profile-panorama") { SwitchLine(
                     strings.text(
                         "Не показувати під час панорамного виду",
@@ -89,14 +110,14 @@ internal fun BlindScreen(
                     rules.holdAfterShortTurn,
                     { onAction(BydExtendUiAction.Toggle(ToggleTarget.Blind(
                         ToggleId.BlindHoldAfterShortTurn, state.selectedGroup), it)) }, colors,
-                    beforeSwitch = {
+                    enabled = state.turnEnabled, beforeSwitch = {
                         NumericSetting(
                             strings.resource(com.byd.extend.R.string.camera_hold_duration),
                             rules.holdDurationSeconds,
                             strings.resource(com.byd.extend.R.string.camera_seconds_suffix), colors,
                             { onAction(BydExtendUiAction.CommitNumber(
                                 NumberTarget.BlindHoldDuration(state.selectedGroup), it)) },
-                            range = 1f..5f, adjustable = true, inlineLabel = true,
+                            range = 1f..5f, adjustable = true, inlineLabel = true, enabled = state.turnEnabled,
                             showLabel = false, compactSuffix = true, narrowInput = true,
                             identity = NumberTarget.BlindHoldDuration(state.selectedGroup),
                         )
@@ -108,10 +129,10 @@ internal fun BlindScreen(
             controls = {
                 CameraProfileControls(profileId, profile, state.section, true, strings, colors, onAction,
                     onPreview = onPreview,
-                    parameters = { BlindParameters(state.selectedGroup, rules, strings, colors, onAction) })
+                    parameters = { BlindParameters(state.selectedGroup, rules, state.turnEnabled, strings, colors, onAction) })
             },
             preview = { CameraProfilePreview(
-                profileId, sourceIndex, profile, state.section, strings, colors, onAction, cameraHost) },
+                profileId, sourceIndex, profile, state.effectiveSection, strings, colors, onAction, cameraHost) },
         )
     }
 }
@@ -120,6 +141,7 @@ internal fun BlindScreen(
 private fun FormScope.BlindParameters(
     group: CameraGroup,
     rules: BlindRuleUiState,
+    turnEnabled: Boolean,
     strings: UiStrings,
     colors: UiPalette,
     onAction: (BydExtendUiAction) -> Unit,
@@ -132,25 +154,26 @@ private fun FormScope.BlindParameters(
         strings.text("км/год", "km/h"), colors,
         { onAction(BydExtendUiAction.CommitNumber(NumberTarget.Blind(group, BlindNumber.MaximumSpeed), it)) }, 0f..300f,
         identity = NumberTarget.Blind(group, BlindNumber.MaximumSpeed)) }
-    row("blind-steering-angle") { NumericSetting(
-        if (group == CameraGroup.Rear) strings.text("Кут різкого повороту", "Sharp-turn angle")
-        else strings.text("Мінімальний кут керма", "Minimum steering angle"),
-        rules.steeringAngle, "°", colors,
-        { onAction(BydExtendUiAction.CommitNumber(NumberTarget.Blind(group, BlindNumber.SteeringAngle), it)) }, 0f..780f,
-        identity = NumberTarget.Blind(group, BlindNumber.SteeringAngle)) }
+    val angle = NumberTarget.Blind(group, BlindNumber.SteeringAngle)
     if (group == CameraGroup.Rear) {
-        row("blind-sharp-turn") { SwitchLine(strings.text("Протилежна камера\nрізкого повороту",
-            "Opposite camera\non sharp turns"), "",
-            rules.sharpTurnEnabled,
-            { onAction(BydExtendUiAction.Toggle(ToggleTarget.Blind(ToggleId.BlindSharpTurn, group), it)) }, colors) }
-        row("blind-object-only") { SwitchLine(strings.text("Показ лише за об’єкта у сліпій зоні", "Show only with a blind-spot object"), "",
-            rules.blindSpotOnly,
-            { onAction(BydExtendUiAction.Toggle(ToggleTarget.Blind(ToggleId.BlindObjectOnly, group), it)) }, colors) }
+        row("blind-sharp-turn") {
+            val title = strings.text("Протилежна камера\nрізкого повороту", "Opposite camera\non sharp turns")
+            SwitchLine(title, "", rules.sharpTurnEnabled,
+                { onAction(BydExtendUiAction.Toggle(ToggleTarget.Blind(ToggleId.BlindSharpTurn, group), it)) },
+                colors, enabled = turnEnabled, beforeSwitch = {
+                    NumericSetting(title, rules.steeringAngle, "°", colors,
+                        { onAction(BydExtendUiAction.CommitNumber(angle, it)) }, 0f..780f,
+                        enabled = turnEnabled, inlineLabel = true, showLabel = false, identity = angle)
+                })
+        }
         row("blind-warning-mode") { ChoiceField(strings.text("Підсвітка об’єкта у сліпій зоні", "Blind-spot object highlight"),
             listOf(strings.text("Вимкнена", "Off"), strings.text("Постійно", "Steady"),
                 strings.text("Пульсація", "Pulse")), rules.warningMode,
             { onAction(BydExtendUiAction.Select(SelectionTarget.Simple(SelectionId.BlindWarningMode), it)) }, colors) }
     } else {
+        row("blind-steering-angle") { NumericSetting(
+            strings.text("Мінімальний кут керма", "Minimum steering angle"), rules.steeringAngle, "°", colors,
+            { onAction(BydExtendUiAction.CommitNumber(angle, it)) }, 0f..780f, identity = angle) }
         row("blind-turn-required") { SwitchLine(strings.text("Обов'язково поворотник", "Turn signal required"), "", rules.turnRequired,
             { onAction(BydExtendUiAction.Toggle(ToggleTarget.Blind(ToggleId.BlindTurnRequired, group), it)) }, colors) }
     }

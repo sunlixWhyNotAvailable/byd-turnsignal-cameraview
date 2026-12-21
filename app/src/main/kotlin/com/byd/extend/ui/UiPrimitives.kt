@@ -674,6 +674,7 @@ internal fun ChoiceField(
     hudCompact: Boolean = false,
     optionFonts: List<FontFamily>? = null,
     optionEnabled: (Int) -> Boolean = { true },
+    selectedMaxLines: Int = 1,
     optionAction: (@Composable (Int) -> Unit)? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -703,7 +704,8 @@ internal fun ChoiceField(
                 }.padding(horizontal = 8.dp),
                 contentAlignment = Alignment.Center) {
                 Text(choices.getOrElse(safeSelected) { "—" }, color = if (hudCompact && !enabled) colors.muted.copy(alpha = .62f) else selectedContent, fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 1,
+                    fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = selectedMaxLines,
+                    lineHeight = if (selectedMaxLines > 1) 16.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
                     overflow = TextOverflow.Ellipsis, fontFamily = optionFonts?.getOrNull(safeSelected),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp))
                 if (hudCompact) Text("▾", color = if (enabled) selectedContent else colors.muted.copy(alpha = .62f),
@@ -780,6 +782,7 @@ internal fun NumericSetting(
     labelWidth: Dp? = null,
     inputWidth: Dp? = null,
     adjustmentStep: Float = 1f,
+    wholeNumbersOnly: Boolean = false,
     onDraftChange: ((String) -> Unit)? = null,
 ) {
     val compact = LocalCompactControls.current
@@ -941,7 +944,7 @@ internal fun NumericSetting(
         if (adjustable) NumberStep("−", title, colors, enabled) { adjust(-1f) }
         BasicTextField(draft, { text ->
             if (text.length <= 7 && text.matches(Regex("-?[0-9]*[.]?[0-9]*")) &&
-                (range.start < 0 || !text.startsWith("-"))) {
+                (!wholeNumbersOnly || '.' !in text) && (range.start < 0 || !text.startsWith("-"))) {
                 draft = text
                 onDraftChange?.invoke(text)
                 invalid = false

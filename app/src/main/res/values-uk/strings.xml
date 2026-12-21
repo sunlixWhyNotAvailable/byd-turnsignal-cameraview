@@ -105,11 +105,15 @@
     <string name="min">"хв"</string>
     <string name="refresh_now">"Оновити зараз"</string>
     <string name="independent_parameters_placement_and_calibration">"Окремі параметри, розташування та калібрування"</string>
-    <string name="enable_rear_cameras">"Увімкнути задні камери"</string>
+    <string name="blind_turn_display">"Показ за поворотником"</string>
+    <string name="blind_turn_off">"Вимкнено"</string>
+    <string name="blind_turn_always">"Завжди"</string>
+    <string name="blind_turn_with_object">"Лише за наявності об’єкта"</string>
+    <string name="blind_auto_show">"Автопоказ за наявності об’єкта у сліпій зоні"</string>
+    <string name="blind_object_hold">"Утримання після зникнення об’єкта"</string>
     <string name="enable_front_cameras">"Увімкнути передні камери"</string>
     <string name="minimum_speed">"Мінімальна швидкість"</string>
     <string name="opposite_camera_on_sharp_turns">"Протилежна камера\nрізкого повороту"</string>
-    <string name="show_only_with_a_blind_spot_object">"Показ лише за об’єкта у сліпій зоні"</string>
     <string name="blind_spot_object_highlight">"Підсвітка об’єкта у сліпій зоні"</string>
     <string name="minimum_steering_angle">"Мінімальний кут керма"</string>
     <string name="turn_signal_required">"Обов\'язково поворотник"</string>

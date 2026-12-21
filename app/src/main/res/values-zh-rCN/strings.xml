@@ -105,11 +105,15 @@
     <string name="min">"分钟"</string>
     <string name="refresh_now">"立即刷新"</string>
     <string name="independent_parameters_placement_and_calibration">"独立参数、位置与校准"</string>
-    <string name="enable_rear_cameras">"启用后置摄像头"</string>
+    <string name="blind_turn_display">"打转向灯时显示"</string>
+    <string name="blind_turn_off">"关闭"</string>
+    <string name="blind_turn_always">"始终"</string>
+    <string name="blind_turn_with_object">"仅在盲区有目标时"</string>
+    <string name="blind_auto_show">"盲区有目标时自动显示"</string>
+    <string name="blind_object_hold">"目标消失后保持显示"</string>
     <string name="enable_front_cameras">"启用前置摄像头"</string>
     <string name="minimum_speed">"最低车速"</string>
     <string name="opposite_camera_on_sharp_turns">"急转弯时显示\n对侧摄像头"</string>
-    <string name="show_only_with_a_blind_spot_object">"仅在盲区有目标时显示"</string>
     <string name="blind_spot_object_highlight">"盲区目标高亮"</string>
     <string name="minimum_steering_angle">"最小方向盘转角"</string>
     <string name="turn_signal_required">"必须开启转向灯"</string>

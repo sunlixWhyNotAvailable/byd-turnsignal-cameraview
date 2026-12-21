@@ -61,6 +61,7 @@ internal fun CameraWorkspace(
     colors: UiPalette,
     onSection: (CameraSection) -> Unit,
     profileStatus: StatusUiState = StatusUiState(),
+    settingsVisible: Boolean = true,
     panoramaStatus: StatusUiState? = null,
     profileControls: @Composable FormScope.() -> FormScope,
     controls: @Composable FormScope.() -> FormScope,
@@ -71,6 +72,7 @@ internal fun CameraWorkspace(
             row("page-header") { CameraPageHeader(pageTab, strings, colors); Spacer(Modifier.height(8.dp)) }
             FormSection(strings.text("Профіль", "Profile"), colors,
                 Modifier.testTag("camera-profile"), key = "profile", content = profileControls)
+            if (!settingsVisible) return@LazyForm this
             row("section-gap") { Spacer(Modifier.height(8.dp)) }
             FormSection("", colors, Modifier.testTag("camera-settings"), key = "settings-${section.name}", header = {
                 Segmented(if (reverse) strings.reverseSections else strings.cameraSections, section.ordinal, colors,

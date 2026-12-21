@@ -90,7 +90,7 @@ final class CameraProfile {
         return mask;
     }
 
-    private static boolean speedAllowed(float speedKph, int minimum, int maximum) {
+    static boolean speedAllowed(float speedKph, int minimum, int maximum) {
         return minimum >= 0 && minimum <= maximum && maximum <= 300
                 && speedKph >= minimum && speedKph <= maximum;
     }

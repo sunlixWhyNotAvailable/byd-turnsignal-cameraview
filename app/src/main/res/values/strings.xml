@@ -105,11 +105,15 @@
     <string name="min">"min"</string>
     <string name="refresh_now">"Refresh now"</string>
     <string name="independent_parameters_placement_and_calibration">"Independent parameters, placement, and calibration"</string>
-    <string name="enable_rear_cameras">"Enable rear cameras"</string>
+    <string name="blind_turn_display">"Show on turn signal"</string>
+    <string name="blind_turn_off">"Off"</string>
+    <string name="blind_turn_always">"Always"</string>
+    <string name="blind_turn_with_object">"Only with an object"</string>
+    <string name="blind_auto_show">"Auto-show when an object is in the blind spot"</string>
+    <string name="blind_object_hold">"Hold after the object leaves"</string>
     <string name="enable_front_cameras">"Enable front cameras"</string>
     <string name="minimum_speed">"Minimum speed"</string>
     <string name="opposite_camera_on_sharp_turns">"Opposite camera\non sharp turns"</string>
-    <string name="show_only_with_a_blind_spot_object">"Show only with a blind-spot object"</string>
     <string name="blind_spot_object_highlight">"Blind-spot object highlight"</string>
     <string name="minimum_steering_angle">"Minimum steering angle"</string>
     <string name="turn_signal_required">"Turn signal required"</string>

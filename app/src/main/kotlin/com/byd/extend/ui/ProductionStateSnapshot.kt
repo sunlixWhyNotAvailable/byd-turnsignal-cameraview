@@ -135,7 +135,8 @@ private fun readBlind(
             CameraSection.Parameters),
         selectedGroup = if (selected.front()) CameraGroup.Front else CameraGroup.Rear,
         selectedSide = if (selected.right()) CameraSide.Right else CameraSide.Left,
-        rearEnabled = preferences.getBoolean(BlindSpotOverlayController.PREF_ENABLED, false),
+        rearTurnMode = RearBlindSettings.turnMode(preferences),
+        autoShow = RearBlindSettings.autoShow(preferences),
         frontEnabled = preferences.getBoolean(BlindSpotOverlayController.PREF_FRONT_ENABLED, false),
         rules = mapOf(
             CameraGroup.Rear to BlindRuleUiState(
@@ -154,8 +155,7 @@ private fun readBlind(
                     preferences, CameraProfile.REAR_LEFT).toString(),
                 sharpTurnEnabled = preferences.getBoolean(
                     BlindSpotOverlayController.PREF_REAR_SHARP_TURN_ENABLED, false),
-                blindSpotOnly = preferences.getBoolean(
-                    BlindSpotOverlayController.PREF_REAR_BSD_ONLY, false),
+                objectHoldSeconds = RearBlindSettings.holdSeconds(preferences).toString(),
                 warningMode = BlindSpotOverlayController.readWarningMode(preferences),
             ),
             CameraGroup.Front to BlindRuleUiState(

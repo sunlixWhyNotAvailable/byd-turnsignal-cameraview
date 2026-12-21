@@ -3,6 +3,7 @@ package com.byd.extend.ui
 import androidx.compose.runtime.Immutable
 import com.byd.extend.AvasEngineSettings
 import com.byd.extend.MusicSettings
+import com.byd.extend.RearBlindSettings
 import com.byd.extend.RearviewMirrorSettings
 import com.byd.extend.CameraButtonBindings
 import com.byd.extend.UpdateHintAppearance
@@ -75,7 +76,7 @@ data class ProductionPlacementGeometry(
 )
 
 enum class GuardNumber { OutwardAngle, CentreTolerance, CorrectionDelayMs, MaximumSpeed }
-enum class BlindNumber { MinimumSpeed, MaximumSpeed, SteeringAngle }
+enum class BlindNumber { MinimumSpeed, MaximumSpeed, SteeringAngle, ObjectHold }
 enum class ParkingNumber { TriggerDistance, MaximumSpeed }
 enum class OutputNumber { CornerRadius, Transparency }
 enum class ProfileNumber { Size, X, Y, Width, Height, OriginalX, OriginalY, OriginalWidth, OriginalHeight, Fov, Strength, CorrectedX, CorrectedY, CorrectedWidth, CorrectedHeight, Rotation }
@@ -186,12 +187,11 @@ enum class ToggleId {
     ExtendedLogs,
     RecordLogcat,
     UpdateHintEnabled,
-    BlindRear,
+    BlindAutoShow,
     BlindFront,
     BlindSuppressWhilePanorama,
     BlindHoldAfterShortTurn,
     BlindSharpTurn,
-    BlindObjectOnly,
     BlindTurnRequired,
     ParkingView,
     ParkingAddCentral,
@@ -225,6 +225,7 @@ enum class SelectionId {
     CameraSection,
     BlindGroup,
     BlindSide,
+    BlindTurnMode,
     BlindWarningMode,
     ParkingView,
     ReverseElement,
@@ -618,7 +619,7 @@ data class BlindRuleUiState(
     val holdAfterShortTurn: Boolean = true,
     val holdDurationSeconds: String = "3",
     val sharpTurnEnabled: Boolean = false,
-    val blindSpotOnly: Boolean = false,
+    val objectHoldSeconds: String = RearBlindSettings.DEFAULT_HOLD.toString(),
     val turnRequired: Boolean = true,
     val warningMode: Int = 0,
 )
@@ -628,11 +629,16 @@ data class BlindUiState(
     val section: CameraSection = CameraSection.Parameters,
     val selectedGroup: CameraGroup = CameraGroup.Rear,
     val selectedSide: CameraSide = CameraSide.Left,
-    val rearEnabled: Boolean = false,
+    val rearTurnMode: Int = RearBlindSettings.OFF,
+    val autoShow: Boolean = false,
     val frontEnabled: Boolean = false,
     val rules: Map<CameraGroup, BlindRuleUiState> = emptyMap(),
     val profiles: Map<CameraProfileId.Blind, CameraProfileUiState> = emptyMap(),
-)
+) {
+    val turnEnabled get() = selectedGroup == CameraGroup.Front || rearTurnMode != RearBlindSettings.OFF
+    val settingsVisible get() = turnEnabled || autoShow
+    val effectiveSection get() = if (settingsVisible) section else CameraSection.Parameters
+}
 
 @Immutable
 data class ParkingViewUiState(

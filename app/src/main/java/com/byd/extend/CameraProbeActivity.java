@@ -4773,15 +4773,16 @@ public final class CameraProbeActivity extends ComponentActivity
                 CameraHelperService.cameraTriggerSettingsChanged(this);
                 return;
             }
-            String key = blind.getId() == ToggleId.BlindRear
-                    ? BlindSpotOverlayController.PREF_ENABLED
-                    : blind.getId() == ToggleId.BlindFront
-                            ? BlindSpotOverlayController.PREF_FRONT_ENABLED
-                            : blind.getId() == ToggleId.BlindSharpTurn
-                                    ? BlindSpotOverlayController.PREF_REAR_SHARP_TURN_ENABLED
-                                    : blind.getId() == ToggleId.BlindObjectOnly
-                                            ? BlindSpotOverlayController.PREF_REAR_BSD_ONLY
-                                            : BlindSpotOverlayController.PREF_FRONT_TURN_REQUIRED;
+            if (blind.getId() == ToggleId.BlindAutoShow) {
+                RearBlindSettings.setAutoShow(preferences, value);
+                CameraHelperService.cameraTriggerSettingsChanged(this);
+                return;
+            }
+            String key = blind.getId() == ToggleId.BlindFront
+                    ? BlindSpotOverlayController.PREF_FRONT_ENABLED
+                    : blind.getId() == ToggleId.BlindSharpTurn
+                            ? BlindSpotOverlayController.PREF_REAR_SHARP_TURN_ENABLED
+                            : BlindSpotOverlayController.PREF_FRONT_TURN_REQUIRED;
             preferences.edit().putBoolean(key, value).apply();
             CameraHelperService.cameraSettingsChanged(this);
             return;
@@ -4976,6 +4977,9 @@ public final class CameraProbeActivity extends ComponentActivity
             if (requestedOpen || cameraHandoffPending) {
                 closeCameraForTransition("debug_subtab_changed");
             }
+        } else if (id == SelectionId.BlindTurnMode) {
+            RearBlindSettings.setTurnMode(preferences, index);
+            CameraHelperService.cameraTriggerSettingsChanged(this);
         } else if (id == SelectionId.BlindWarningMode) {
             preferences.edit().putInt(BlindSpotOverlayController.PREF_WARNING_MODE,
                     clamp(index, 0, 2)).apply();
@@ -5016,7 +5020,8 @@ public final class CameraProbeActivity extends ComponentActivity
     }
 
     private void onProductionCameraSelectionChanged(SelectionId id) {
-        if (id == SelectionId.CameraSection && !isProductionCalibrationSection()) {
+        if ((id == SelectionId.CameraSection || id == SelectionId.BlindGroup && calibrationPreview != null)
+                && !isProductionCalibrationSection()) {
             // Parameters/Placement in the same root tab ends the retained calibration
             // workspace explicitly; a conditional stage's Compose onRelease is not teardown.
             releaseProductionCalibrationHosts();
@@ -5408,6 +5413,15 @@ public final class CameraProbeActivity extends ComponentActivity
     }
 
     private void saveProductionBlindNumber(NumberTarget.Blind target, float value) {
+        if (target.getField() == BlindNumber.ObjectHold) {
+            if (value < 0 || value > RearBlindSettings.MAX_HOLD || value != Math.round(value)) {
+                recordCameraValidationRejected(target, Float.toString(value), "invalid_object_hold_seconds");
+                return;
+            }
+            preferences.edit().putInt(RearBlindSettings.HOLD, (int) value).apply();
+            CameraHelperService.cameraTriggerSettingsChanged(this);
+            return;
+        }
         int minimumKeyValue;
         int maximumKeyValue;
         if (target.getGroup() == CameraGroup.Rear) {
@@ -9239,7 +9253,7 @@ public final class CameraProbeActivity extends ComponentActivity
             return productionUi.getState().getMirror().getSection() == CameraSection.Calibration;
         }
         if (selectedTab == TAB_CAMERAS) {
-            return productionUi.getState().getBlind().getSection()
+            return productionUi.getState().getBlind().getEffectiveSection()
                     == CameraSection.Calibration;
         }
         if (selectedTab == TAB_PARKING_CAMERAS)

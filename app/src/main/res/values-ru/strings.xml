@@ -105,11 +105,15 @@
     <string name="min">"мин"</string>
     <string name="refresh_now">"Обновить сейчас"</string>
     <string name="independent_parameters_placement_and_calibration">"Отдельные параметры, расположение и калибровка"</string>
-    <string name="enable_rear_cameras">"Включить задние камеры"</string>
+    <string name="blind_turn_display">"Показ по поворотнику"</string>
+    <string name="blind_turn_off">"Выключено"</string>
+    <string name="blind_turn_always">"Всегда"</string>
+    <string name="blind_turn_with_object">"Только при наличии объекта"</string>
+    <string name="blind_auto_show">"Автопоказ при наличии объекта в слепой зоне"</string>
+    <string name="blind_object_hold">"Удержание после исчезновения объекта"</string>
     <string name="enable_front_cameras">"Включить передние камеры"</string>
     <string name="minimum_speed">"Минимальная скорость"</string>
     <string name="opposite_camera_on_sharp_turns">"Противоположная камера\nпри резком повороте"</string>
-    <string name="show_only_with_a_blind_spot_object">"Только при объекте в слепой зоне"</string>
     <string name="blind_spot_object_highlight">"Подсветка объекта в слепой зоне"</string>
     <string name="minimum_steering_angle">"Минимальный угол руля"</string>
     <string name="turn_signal_required">"Требуется поворотник"</string>

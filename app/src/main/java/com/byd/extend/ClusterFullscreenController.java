@@ -181,8 +181,7 @@ final class ClusterFullscreenController {
 
     private void evaluate(String trigger) {
         if (stopped) return;
-        boolean rearEnabled = settings.getBoolean(
-                BlindSpotOverlayController.PREF_ENABLED, false);
+        boolean rearEnabled = RearBlindSettings.enabled(settings);
         boolean frontEnabled = settings.getBoolean(
                 BlindSpotOverlayController.PREF_FRONT_ENABLED, false);
         int rearLeftTarget = BlindSpotOverlayController.readTarget(

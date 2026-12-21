@@ -31,6 +31,97 @@ public final class CameraFactoryDefaultsTest {
         settings = preferences("settings");
     }
 
+    @Test public void rearTriggersPreserveOldPreferencesAndBlockOnlyConflictingChoices() {
+        assertEquals(RearBlindSettings.OFF, RearBlindSettings.turnMode(settings));
+        assertFalse(RearBlindSettings.enabled(settings));
+        int[] expected = {0, 0, 1, 2};
+        for (int flags = 0; flags < 4; flags++) {
+            settings.edit().putBoolean("camera_enabled", (flags & 2) != 0)
+                    .putBoolean("camera_rear_bsd_only", (flags & 1) != 0).apply();
+            assertEquals(expected[flags], RearBlindSettings.turnMode(settings));
+            assertFalse(RearBlindSettings.autoShow(settings));
+            assertEquals(2, RearBlindSettings.holdSeconds(settings));
+        }
+        RearBlindSettings.setAutoShow(settings, true);
+        assertFalse(RearBlindSettings.autoShow(settings));
+        RearBlindSettings.setTurnMode(settings, RearBlindSettings.OFF);
+        assertFalse(ProductionStateSnapshot.readProductionUiState(settings, false, false)
+                .getBlind().getSettingsVisible());
+        RearBlindSettings.setAutoShow(settings, true);
+        RearBlindSettings.setTurnMode(settings, RearBlindSettings.WITH_OBJECT);
+        assertTrue(RearBlindSettings.enabled(settings));
+        assertTrue(RequiredPermissions.read(settings, false, false, false).camera);
+        com.byd.extend.ui.BlindUiState blind =
+                ProductionStateSnapshot.readProductionUiState(settings, false, false).getBlind();
+        assertTrue(blind.getAutoShow());
+        assertTrue(blind.getSettingsVisible());
+        assertFalse(blind.getTurnEnabled());
+        RearBlindSettings.setTurnMode(settings, RearBlindSettings.ALWAYS);
+        assertTrue(RearBlindSettings.autoShow(settings));
+        assertEquals(RearBlindSettings.ALWAYS, RearBlindSettings.turnMode(settings));
+    }
+
+    @Test public void autoOnlyReachesHelperAndReleasesRearDemandWhenTurnIsOff() {
+        CameraRuntimePreferences helper = new CameraRuntimePreferences();
+        settings.edit().putBoolean("camera_rear_bsd_only", true)
+                .putInt(BlindSpotOverlayController.targetKey(CameraProfile.of(CameraProfile.REAR_RIGHT)),
+                        CameraDisplayTarget.CLUSTER).apply();
+        RearBlindSettings.setAutoShow(settings, true);
+        helper.reconcile(CameraRuntimePreferences.snapshot(settings), true);
+        assertTrue(RearBlindSettings.autoShow(helper));
+        assertEquals(CameraSourceDemand.bit(2) | CameraSourceDemand.bit(3),
+                CameraSourceDemand.blindStandby(RearBlindSettings.enabled(helper), false));
+        assertEquals(2, ClusterFullscreenController.clusterTargetMask(RearBlindSettings.enabled(helper),
+                CameraDisplayTarget.TABLET, BlindSpotOverlayController.readTarget(helper,
+                        CameraProfile.of(CameraProfile.REAR_RIGHT)), false, 0, 0, false, 0, false, false));
+        RearBlindSettings.setAutoShow(settings, false);
+        helper.updateFromClient(CameraRuntimePreferences.encode(
+                CameraRuntimeClient.changes(helper.getAll(), settings.getAll())));
+        assertEquals(0, CameraSourceDemand.blindStandby(RearBlindSettings.enabled(helper), false));
+    }
+
+    @Test public void rearPresetRoundTripsAndOldImportResetsOnlyNewTriggerValues() throws Exception {
+        CameraSettingsTransfer.GeometryResolver geometry = geometry(1920, 1080, 1920, 720);
+        RearBlindSettings.setTurnMode(settings, RearBlindSettings.WITH_OBJECT);
+        String old = CameraSettingsTransfer.exportCameraPreset(settings, geometry);
+        assertEquals(9, new JSONObject(old).getInt("version"));
+        RearBlindSettings.setTurnMode(settings, RearBlindSettings.ALWAYS);
+        RearBlindSettings.setAutoShow(settings, true);
+        SteeringKeyTraining.save(settings, new SteeringKeyTraining(293, -1, 309, "Mute"));
+        String current = CameraSettingsTransfer.exportCameraPreset(settings, geometry);
+        assertEquals(10, new JSONObject(current).getInt("version"));
+        SharedPreferences destination = preferences("rear-transfer");
+        CameraSettingsTransfer.applyCameraPreset(destination, CameraSettingsTransfer.parseCameraPreset(current));
+        assertTrue(RearBlindSettings.autoShow(destination));
+        assertEquals(309, SteeringKeyTraining.load(destination).get(0).holdCode);
+        destination.edit().putInt(RearBlindSettings.HOLD, 0).apply();
+        RearBlindSettings.setAutoShow(destination, false);
+        String custom = CameraSettingsTransfer.exportCameraPreset(destination, geometry);
+        assertEquals(10, new JSONObject(custom).getInt("version"));
+        CameraSettingsTransfer.applyCameraPreset(settings, CameraSettingsTransfer.parseCameraPreset(custom));
+        assertFalse(RearBlindSettings.autoShow(settings));
+        assertEquals(0, RearBlindSettings.holdSeconds(settings));
+        RearBlindSettings.setAutoShow(settings, true);
+        CameraSettingsTransfer.applyCameraPreset(settings, CameraSettingsTransfer.parseCameraPreset(old));
+        assertFalse(settings.getBoolean(RearBlindSettings.AUTO, false));
+        assertEquals(2, RearBlindSettings.holdSeconds(settings));
+        assertEquals(RearBlindSettings.WITH_OBJECT, RearBlindSettings.turnMode(settings));
+        assertEquals(9, new JSONObject(CameraSettingsTransfer.exportCameraPreset(settings, geometry)).getInt("version"));
+        Map<String, ?> before = settings.getAll();
+        JSONObject invalid = new JSONObject(current);
+        JSONObject fields = invalid.getJSONObject("settings");
+        fields.put(BlindSpotOverlayController.PREF_REAR_BSD_ONLY, true);
+        org.junit.Assert.assertThrows(IllegalArgumentException.class, () -> CameraSettingsTransfer
+                .applyCameraPreset(settings, CameraSettingsTransfer.parseCameraPreset(invalid.toString())));
+        fields.put(BlindSpotOverlayController.PREF_REAR_BSD_ONLY, false);
+        for (Object value : new Object[]{-1, 6, 1.5, "2", null}) {
+            fields.put(RearBlindSettings.HOLD, value);
+            org.junit.Assert.assertThrows(IllegalArgumentException.class,
+                    () -> CameraSettingsTransfer.parseCameraPreset(invalid.toString()));
+        }
+        assertEquals(before, settings.getAll());
+    }
+
     @Test public void steeringTrainingRoundTripsAndOlderPresetPreservesIt() {
         SteeringKeyTraining.save(settings, new SteeringKeyTraining(293, -1, 309, "Mute"));
         CameraSettingsTransfer.GeometryResolver geometry = geometry(1920, 1080, 1920, 720);

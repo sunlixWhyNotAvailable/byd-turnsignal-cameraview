@@ -171,6 +171,7 @@ final class BlindSpotOverlayController {
     private boolean suspended;
     private boolean reversePriority;
     private boolean hardBlocked;
+    private boolean lastRearDemand;
     private long cameraShellEpoch;
     private boolean uiHidden;
     private boolean shutdown;
@@ -612,6 +613,10 @@ final class BlindSpotOverlayController {
         if (old != null && old != value) old.setBlindSourceDemand(false, false);
         pendingHelperAttachment = new PendingHelperAttachment(() -> {
             if (shutdown) return;
+            if (helper != null && helper != value) {
+                leftBsdValid = rightBsdValid = false;
+                clearHolds();
+            }
             helper = value;
             applySettingsOnMain();
         });
@@ -708,7 +713,12 @@ final class BlindSpotOverlayController {
     }
 
     void applyTriggerSettings() {
-        handler.post(this::evaluate);
+        handler.post(() -> {
+            if (shutdown) return;
+            // Changing the reason for showing a prepared camera needs no surface rebuild.
+            if (lastRearDemand != RearBlindSettings.enabled(settings)) applySettingsOnMain();
+            else evaluate();
+        });
     }
 
     void oemVisibility(boolean known, boolean visible) {
@@ -765,6 +775,7 @@ final class BlindSpotOverlayController {
             } else if ("telemetry_stopped".equals(kind)) {
                 handler.post(() -> {
                     stateValid = false;
+                    leftBsdValid = rightBsdValid = false;
                     handler.removeCallbacks(staleState);
                     evaluate();
                 });
@@ -870,9 +881,8 @@ final class BlindSpotOverlayController {
         migrateOverlayPreferences(settings);
         CameraHelperMain.HelperBinder activeHelper = helper;
         if (activeHelper != null) {
-            activeHelper.setBlindSourceDemand(
-                    settings.getBoolean(PREF_ENABLED, false),
-                    settings.getBoolean(PREF_FRONT_ENABLED, false));
+            lastRearDemand = RearBlindSettings.enabled(settings);
+            activeHelper.setBlindSourceDemand(lastRearDemand, settings.getBoolean(PREF_FRONT_ENABLED, false));
         }
         if (isHardBlocked()) return;
         if (cameraUnavailableReason() != null) {
@@ -892,7 +902,7 @@ final class BlindSpotOverlayController {
     }
 
     private boolean anyLaneEnabled() {
-        return settings.getBoolean(PREF_ENABLED, false)
+        return RearBlindSettings.enabled(settings)
                 || settings.getBoolean(PREF_FRONT_ENABLED, false);
     }
 
@@ -932,7 +942,7 @@ final class BlindSpotOverlayController {
     }
 
     private boolean targetRequired(int target) {
-        boolean rearEnabled = settings.getBoolean(PREF_ENABLED, false);
+        boolean rearEnabled = RearBlindSettings.enabled(settings);
         boolean frontEnabled = settings.getBoolean(PREF_FRONT_ENABLED, false);
         for (PaneState pane : panes) {
             if ((pane.profile.rear() ? rearEnabled : frontEnabled)
@@ -989,7 +999,7 @@ final class BlindSpotOverlayController {
         cancelCameraRetry(reason);
         destroyAll(reason);
         if (cameraUnavailableReason() != null) return;
-        boolean rearEnabled = settings.getBoolean(PREF_ENABLED, false);
+        boolean rearEnabled = RearBlindSettings.enabled(settings);
         boolean frontEnabled = settings.getBoolean(PREF_FRONT_ENABLED, false);
         for (PaneState pane : panes) {
             if (!(pane.profile.rear() ? rearEnabled : frontEnabled)) continue;
@@ -1055,6 +1065,7 @@ final class BlindSpotOverlayController {
         for (PaneState pane : panes) {
             if (!pane.expected || pane.target != target) continue;
             shortTurnHold.cancel(pane.profile.id);
+            pane.objectHold.clear();
             normalVisibleMask &= ~pane.profile.bit();
             pane.visibilityToken++;
             pane.visibilityPending = false;
@@ -1430,7 +1441,7 @@ final class BlindSpotOverlayController {
     }
 
     private void cameraUnavailable(String reason) {
-        clearShortTurnHold();
+        clearHolds();
         for (PaneState pane : panes) {
             pane.visibilityToken++;
             pane.visibilityPending = false;
@@ -1465,7 +1476,7 @@ final class BlindSpotOverlayController {
     private void cameraShellDied(long epoch) {
         if (!TurnSignalController.isCurrentCameraShellEpoch(cameraShellEpoch, epoch)
                 || !shellRecovery.isNewDeath(epoch)) return;
-        clearShortTurnHold();
+        clearHolds();
         cancelCameraRetry("camera_shell_died");
         boolean pending = shellRecovery.onDeath(epoch, cameraRetryBlockReason() == null);
         for (PaneState pane : panes) {
@@ -1529,11 +1540,14 @@ final class BlindSpotOverlayController {
     }
 
     private void evaluate() {
+        int turnMode = RearBlindSettings.turnMode(settings);
+        boolean rearTurn = turnMode != RearBlindSettings.OFF;
+        boolean autoShow = RearBlindSettings.autoShow(settings);
+        int minSpeed = settings.getInt(PREF_MIN_SPEED, DEFAULT_MIN_SPEED_KPH);
+        int maxSpeed = settings.getInt(PREF_MAX_SPEED, DEFAULT_MAX_SPEED_KPH);
         int desired = desiredCameraMask(
                 stateValid, blink, speedKph, steeringAngle,
-                settings.getBoolean(PREF_ENABLED, false),
-                settings.getInt(PREF_MIN_SPEED, DEFAULT_MIN_SPEED_KPH),
-                settings.getInt(PREF_MAX_SPEED, DEFAULT_MAX_SPEED_KPH),
+                rearTurn, minSpeed, maxSpeed,
                 settings.getBoolean(PREF_FRONT_ENABLED, false),
                 settings.getInt(PREF_FRONT_MIN_SPEED, DEFAULT_FRONT_MIN_SPEED_KPH),
                 settings.getInt(PREF_FRONT_MAX_SPEED, DEFAULT_FRONT_MAX_SPEED_KPH),
@@ -1542,40 +1556,56 @@ final class BlindSpotOverlayController {
                 settings.getBoolean(PREF_REAR_SHARP_TURN_ENABLED, false),
                 settings.getFloat(PREF_REAR_SHARP_TURN_ANGLE,
                         DEFAULT_REAR_SHARP_TURN_ANGLE_DEG),
-                settings.getBoolean(PREF_REAR_BSD_ONLY, false),
+                turnMode == RearBlindSettings.WITH_OBJECT,
                 leftBsdValid, leftBsdRaw, rightBsdValid, rightBsdRaw);
         boolean blocked = isHardBlocked() || !stateValid || shutdown || helper == null;
         if (blocked) {
             desired = 0;
-            clearShortTurnHold();
+            clearHolds();
         }
         boolean rearPanoramaSuppression = readPanoramaSuppression(settings, false);
         boolean frontPanoramaSuppression = readPanoramaSuppression(settings, true);
         int availableMask = 0;
         int allowedHoldMask = 0;
+        int objectMask = 0;
+        long now = SystemClock.elapsedRealtime();
+        long deadline = Long.MAX_VALUE;
+        boolean autoEligible = autoShow && CameraProfile.speedAllowed(speedKph, minSpeed, maxSpeed);
+        int objectSeconds = RearBlindSettings.holdSeconds(settings);
         for (PaneState pane : panes) {
             boolean available = !blocked && pane.expected && !pane.failed
-                    && settings.getBoolean(pane.profile.rear() ? PREF_ENABLED : PREF_FRONT_ENABLED, false)
+                    && (pane.profile.rear() ? rearTurn || autoShow : settings.getBoolean(PREF_FRONT_ENABLED, false))
                     && !displayWaiting[pane.target]
                     && !panoramaSuppresses(pane.target,
                             oemPanoramaKnown, oemPanoramaVisible,
                             pane.profile.rear()
                                     ? rearPanoramaSuppression : frontPanoramaSuppression);
+            if (pane.profile.rear()) {
+                boolean right = pane.profile.right();
+                if (pane.objectHold.update(available && autoEligible,
+                        right ? rightBsdValid : leftBsdValid, right ? rightBsdRaw : leftBsdRaw,
+                        objectSeconds, now)) {
+                    objectMask |= pane.profile.bit();
+                    long end = pane.objectHold.nextDeadline();
+                    if (end > now) deadline = Math.min(deadline, end);
+                }
+            }
             if (available) {
                 availableMask |= pane.profile.bit();
-                if (settings.getBoolean(pane.profile.rear()
+                if ((!pane.profile.rear() || rearTurn) && settings.getBoolean(pane.profile.rear()
                         ? PREF_REAR_HOLD_AFTER_SHORT_TURN : PREF_FRONT_HOLD_AFTER_SHORT_TURN, true)) {
                     allowedHoldMask |= pane.profile.bit();
                 }
             }
         }
+        // An object alone must never arm the short-turn timer.
         normalVisibleMask = desired & availableMask;
-        long now = SystemClock.elapsedRealtime();
         int retained = shortTurnHold.retainedMask(blink, normalVisibleMask, allowedHoldMask, now);
-        desired = normalVisibleMask | retained;
+        desired = normalVisibleMask | retained | objectMask;
         handler.removeCallbacks(holdExpired);
-        long deadline = shortTurnHold.nextDeadline();
-        if (deadline > now) handler.postDelayed(holdExpired, deadline - now);
+        long turnEnd = shortTurnHold.nextDeadline();
+        if (turnEnd > now) deadline = Math.min(deadline, turnEnd);
+        if (deadline != Long.MAX_VALUE) handler.postDelayed(holdExpired, deadline - now);
         for (PaneState pane : panes) {
             boolean requested = (desired & pane.profile.bit()) != 0;
             setVisible(pane, requested,
@@ -1718,8 +1748,7 @@ final class BlindSpotOverlayController {
     }
 
     private void destroyAll(String reason) {
-        clearShortTurnHold();
-        handler.removeCallbacks(staleState);
+        clearHolds();
         hideAll(reason);
         if (helper != null) {
             if (cameraOpenPending || cameraSessionOpen || hasPendingSurfaces()) {
@@ -1737,8 +1766,9 @@ final class BlindSpotOverlayController {
         for (PaneState pane : panes) pane.reset();
     }
 
-    private void clearShortTurnHold() {
+    private void clearHolds() {
         shortTurnHold.clear();
+        for (PaneState pane : panes) pane.objectHold.clear();
         normalVisibleMask = 0;
         handler.removeCallbacks(holdExpired);
     }
@@ -2060,6 +2090,7 @@ final class BlindSpotOverlayController {
 
     private static final class PaneState {
         final CameraProfile profile;
+        final BlindObjectHold objectHold = new BlindObjectHold();
         final FrameFreshness freshness = new FrameFreshness();
         boolean expected;
         boolean resolved;

@@ -644,6 +644,10 @@ class ProductionUiController @JvmOverloads constructor(
             ),
             dialog = old.dialog,
         ))
+        if (state.activeTab == RootTab.Blind && old.blind.effectiveSection != state.blind.effectiveSection) {
+            backend.onProductionCameraSectionChanged(RootTab.Blind,
+                old.blind.effectiveSection, state.blind.effectiveSection)
+        }
         if (state.reverse.selectedSource != old.reverse.selectedSource) {
             preferences.edit().putInt(UiSelectionPreferences.REVERSE_SOURCE,
                 state.reverse.selectedSource.ordinal).apply()
@@ -956,6 +960,7 @@ class ProductionUiController @JvmOverloads constructor(
                     BlindNumber.MinimumSpeed -> rule.copy(minimumSpeed = value)
                     BlindNumber.MaximumSpeed -> rule.copy(maximumSpeed = value)
                     BlindNumber.SteeringAngle -> rule.copy(steeringAngle = value)
+                    BlindNumber.ObjectHold -> rule.copy(objectHoldSeconds = value)
                 }
             })))
         is NumberTarget.BlindHoldDuration -> source.copy(blind = source.blind.copy(
@@ -1287,7 +1292,7 @@ class ProductionUiController @JvmOverloads constructor(
     }
 
     private fun cameraSection(tab: RootTab): CameraSection? = when (tab) {
-        RootTab.Blind -> state.blind.section
+        RootTab.Blind -> state.blind.effectiveSection
         RootTab.Parking -> state.parking.section
         RootTab.Reverse -> state.reverse.section
         RootTab.Mirror -> state.mirror.section

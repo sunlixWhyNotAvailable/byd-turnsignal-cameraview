@@ -32,7 +32,7 @@ final class RequiredPermissions {
         boolean reverse = preferences.getBoolean(ReverseCameraController.PREF_ENABLED,
                 ReverseCameraController.DEFAULT_ENABLED);
         boolean camera = previewRequested || mirror || reverse
-                || preferences.getBoolean(BlindSpotOverlayController.PREF_ENABLED, false)
+                || RearBlindSettings.enabled(preferences)
                 || preferences.getBoolean(BlindSpotOverlayController.PREF_FRONT_ENABLED, false);
         boolean distance = preferences.getBoolean(DistanceWidgetStore.ENABLED, false);
         boolean hint = preferences.getBoolean(UpdateHintRuntime.PREF_ENABLED, true);

@@ -26,7 +26,8 @@ import org.xml.sax.SAXException;
 public final class CameraSettingsTransfer {
     public static final int MAX_INPUT_BYTES = 1_048_576;
     private static final String SCHEMA = "byd-extend-camera-preset";
-    private static final int VERSION = 9;
+    private static final int VERSION = 10;
+    private static final int AUTO_SHOW_VERSION = 10;
     private static final int RECORDING_WIDGET_VERSION = 9;
     private static final int REVERSE_GUIDANCE_VERSION = 6;
     private static final int BORDER_VERSION = 4;
@@ -89,6 +90,16 @@ public final class CameraSettingsTransfer {
             SharedPreferences preferences, GeometryResolver geometry, int version) {
         if (preferences == null) throw new IllegalArgumentException("preferences is null");
         Map<String, Object> values = effectiveCameraSettings(preferences, geometry);
+        if (version >= AUTO_SHOW_VERSION) {
+            boolean auto = RearBlindSettings.autoShow(preferences);
+            int hold = RearBlindSettings.holdSeconds(preferences);
+            if (auto || hold != RearBlindSettings.DEFAULT_HOLD) {
+                values.put(RearBlindSettings.AUTO, auto);
+                values.put(RearBlindSettings.HOLD, hold);
+            } else {
+                version = RECORDING_WIDGET_VERSION;
+            }
+        }
         JSONObject result = new JSONObject();
         try {
             result.put("schema", SCHEMA).put("version", version);
@@ -105,7 +116,7 @@ public final class CameraSettingsTransfer {
                         || isBlindHoldDurationKey(entry.getKey()))) continue;
                 settings.put(entry.getKey(), entry.getValue());
             }
-            if (version == VERSION && preferences.contains(SteeringKeyTraining.KEY)) {
+            if (version >= RECORDING_WIDGET_VERSION && preferences.contains(SteeringKeyTraining.KEY)) {
                 settings.put(SteeringKeyTraining.KEY, SteeringKeyTraining.encode(SteeringKeyTraining.load(preferences)));
             }
             result.put(SETTINGS, settings);
@@ -1012,6 +1023,15 @@ public final class CameraSettingsTransfer {
             }
         }
         for (Map.Entry<String, Object> entry : values.entrySet()) validateCameraValue(entry.getKey(), entry.getValue());
+        if (version < AUTO_SHOW_VERSION && (values.containsKey(RearBlindSettings.AUTO)
+                || values.containsKey(RearBlindSettings.HOLD))) {
+            throw new IllegalArgumentException("rear auto-show requires preset v10");
+        }
+        if (Boolean.TRUE.equals(values.get(RearBlindSettings.AUTO))
+                && Boolean.TRUE.equals(values.get(BlindSpotOverlayController.PREF_ENABLED))
+                && Boolean.TRUE.equals(values.get(BlindSpotOverlayController.PREF_REAR_BSD_ONLY))) {
+            throw new IllegalArgumentException("rear auto-show conflicts with filtered turn display");
+        }
         requireBorderPairs(values);
         requireMirror(values, version);
         for (CameraProfile profile : CameraProfile.values()) {
@@ -1154,6 +1174,7 @@ public final class CameraSettingsTransfer {
             if (key.endsWith("_target") && !CameraDisplayTarget.isValid(number)) throw new IllegalArgumentException("invalid display target");
             if (key.equals(BlindSpotOverlayController.PREF_CORNER_RADIUS)
                     && (number < 0 || number > BlindSpotOverlayController.MAX_CORNER_RADIUS_DP)) throw new IllegalArgumentException("invalid corner radius");
+            if (key.equals(RearBlindSettings.HOLD)) requireRange(number, 0, RearBlindSettings.MAX_HOLD, key);
             if (isBlindHoldDurationKey(key)
                     && (number < BlindCameraHold.MIN_DURATION_SECONDS
                     || number > BlindCameraHold.MAX_DURATION_SECONDS)) {
@@ -1431,6 +1452,7 @@ public final class CameraSettingsTransfer {
         keys.add(BlindSpotOverlayController.PREF_FRONT_HOLD_DURATION_SECONDS);
         keys.add(BlindSpotOverlayController.PREF_FRONT_TURN_REQUIRED); keys.add(BlindSpotOverlayController.PREF_REAR_SHARP_TURN_ENABLED);
         keys.add(BlindSpotOverlayController.PREF_REAR_BSD_ONLY); keys.add(BlindSpotOverlayController.PREF_WARNING_MODE);
+        keys.add(RearBlindSettings.AUTO); keys.add(RearBlindSettings.HOLD);
         keys.add(BlindSpotOverlayController.PREF_CORNER_RADIUS); keys.add(BlindSpotOverlayController.PREF_TRANSPARENCY_PERCENT);
         keys.add(CameraBufferQuality.PREF_QUALITY); keys.add(ParkingCameraSettings.PREF_ALLOW_DURING_REVERSE);
         keys.add("parking_camera_scale_sync"); keys.add(ReverseCameraController.PREF_ENABLED);
@@ -1528,6 +1550,7 @@ public final class CameraSettingsTransfer {
     }
 
     private static boolean isOptionalCameraPresetKey(String key, int version) {
+        if (RearBlindSettings.AUTO.equals(key) || RearBlindSettings.HOLD.equals(key)) return version < AUTO_SHOW_VERSION;
         if (key.equals(MotionConfig.CELLULAR_MODE_PREF) || key.equals(MotionConfig.CELLULAR_SCREEN_OFF_PREF)
                 || key.equals(MotionConfig.WARNING_WITH_RECORDING)) return true;
         if (RecordingWidgetStore.transferKeys().contains(key)) return true;
@@ -1746,7 +1769,7 @@ public final class CameraSettingsTransfer {
                 || key.endsWith("_border_width") || key.endsWith("_border_color")
                 || key.startsWith("reverse_camera_z_")
                 || key.startsWith("reverse_camera_cluster_z_")
-                || isBlindHoldDurationKey(key)
+                || isBlindHoldDurationKey(key) || key.equals(RearBlindSettings.HOLD)
                 || key.equals(BlindSpotOverlayController.PREF_WARNING_MODE)
                 || key.equals(BlindSpotOverlayController.PREF_CORNER_RADIUS)
                 || key.equals(BlindSpotOverlayController.PREF_TRANSPARENCY_PERCENT)
@@ -1767,6 +1790,9 @@ public final class CameraSettingsTransfer {
     }
 
     private static void validateLegacySettings(Map<String, Object> values) {
+        if (values.containsKey(RearBlindSettings.AUTO) || values.containsKey(RearBlindSettings.HOLD)) {
+            throw new IllegalArgumentException("rear auto-show requires preset v10");
+        }
         for (Map.Entry<String, Object> entry : values.entrySet()) {
             if (!isLegacyAllowedKey(entry.getKey())) throw new IllegalArgumentException("legacy key is not allowlisted");
             Object value = entry.getValue();
