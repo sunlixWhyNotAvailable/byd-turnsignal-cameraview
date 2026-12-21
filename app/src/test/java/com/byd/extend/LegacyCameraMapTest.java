@@ -154,8 +154,105 @@ public final class LegacyCameraMapTest {
         try {
             parcel.writeString("oem"); parcel.writeString(""); parcel.writeInt(1);
             parcel.writeInt(Integer.MAX_VALUE); parcel.setDataPosition(0);
-            assertThrows(IllegalArgumentException.class, () -> LegacyStockAvm.Snapshot.readFromParcel(parcel));
+            assertThrows(IllegalArgumentException.class, () -> LegacyStockAvm.Snapshot.readFromParcel(parcel, 960));
         } finally { parcel.recycle(); }
+    }
+
+    @Test public void dolphinProfileFollowsAutoVideoBoardAndSensorOrder() {
+        String regular = "pano_h:0,pano_l:1";
+        assertTrue(LegacyPiProfile.target(1, "stf", "stfb"));
+        assertFalse(LegacyPiProfile.target(5, "stf", "stfb"));
+        assertFalse(LegacyPiProfile.target(1, "ha2hj", "ha2hj"));
+        assertFalse(LegacyPiProfile.target(1, "sa3ev", "sa3ev"));
+        assertFalse(LegacyPiProfile.supported(getClass().getClassLoader()));
+        assertThrows(IllegalArgumentException.class, () -> LegacyPiProfile.resolve("", "", ""));
+        String[] names = {"SONY_19_720", "OV_0X1F_720", "SONY_19_960", "OV_0X1F_960", ""};
+        int[] types = {1, 2, 7, 8, 1};
+        int[] heights = {720, 720, 960, 960, 720};
+        for (int i = 0; i < names.length; i++) {
+            LegacyPiProfile profile = LegacyPiProfile.resolve(regular, names[i], "OV_480P_01");
+            assertEquals(types[i], profile.cameraType);
+            assertEquals(heights[i], profile.height);
+            assertEquals(0, profile.parameterType);
+        }
+        String[] ahd = {"OV_0X1F_720", "TVI", "AHD_0X1F_GD_L1", "AHD_120AT_BYD_L1",
+                "AHD_120AT_HK_L1", "OV_0X1F_960"};
+        int[] ahdTypes = {2, 3, 4, 5, 6, 5};
+        for (int i = 0; i < ahd.length; i++) {
+            LegacyPiProfile profile = LegacyPiProfile.resolve(regular + ",vc0", ahd[i], "OV_480P_02");
+            assertEquals(ahdTypes[i], profile.cameraType);
+            assertEquals(960, profile.height);
+            assertEquals(1, profile.parameterType);
+        }
+        assertEquals(8, LegacyStockAvm.cameraType("OV_0X1F"));
+        assertEquals(10, LegacyStockAvm.cameraType("SC120AT_960"));
+    }
+
+    @Test public void dolphinProfileSurvivesGuardAndAvmAndRejectsInconsistentMessages() {
+        assertEquals("protocol_mismatch", TurnSignalShellProtocol.compatibilityError(74, BuildConfig.VERSION_CODE));
+        assertEquals(75, HelperRegistration.GUARD.version);
+        assertEquals(16, HelperRegistration.AVM.version);
+        for (String camera : new String[]{"OV_0X1F_720", "SONY_19_960"}) {
+            LegacyPiProfile profile = LegacyPiProfile.resolve("pano_h", camera, "OV_480P_02");
+            StockAvmPreview.Config config = new StockAvmPreview.Config(1, 54, 1280, profile.height,
+                    "legacy_pi", "stf", "stfb");
+            config.legacyPi = new LegacyStockAvm.Snapshot("oem", "/fpv", true,
+                    new String[]{"white", "black"}, profile);
+            for (int hop = 0; hop < 2; hop++) {
+                Parcel wire = Parcel.obtain();
+                try {
+                    config.writeToParcel(wire);
+                    wire.writeInt(1234);
+                    wire.setDataPosition(0);
+                    config = StockAvmPreview.Config.readFromParcel(wire);
+                    assertEquals(1234, wire.readInt());
+                    assertEquals(profile.height, config.panoHeight);
+                    assertEquals(profile.cameraType, config.legacyPi.profile.cameraType);
+                    assertEquals(1, config.legacyPi.profile.parameterType);
+                } finally { wire.recycle(); }
+            }
+            StockAvmPreview.Config wrong = new StockAvmPreview.Config(1, 141, 1280, profile.height,
+                    "legacy_pi", "ha2hj", "ha2hj");
+            wrong.legacyPi = config.legacyPi;
+            assertThrows(IllegalArgumentException.class, wrong::validate);
+        }
+        assertThrows(IllegalArgumentException.class, () -> new LegacyPiProfile(720, 7, 0));
+        assertThrows(IllegalArgumentException.class, () -> new LegacyPiProfile(960, 8, 2));
+    }
+
+    @Test public void cameraPropertiesResolveOnceForTheAppAndItsExport() throws Exception {
+        org.robolectric.shadows.ShadowSystemProperties.override("vehicle.config.cam_sort", "pano_h:1");
+        org.robolectric.shadows.ShadowSystemProperties.override("vehicle.config.pano_cam", "SONY_19_720");
+        org.robolectric.shadows.ShadowSystemProperties.override("vehicle.config.pano_l_cam", "OV_480P_02");
+        java.util.Map<String, String> report = new java.util.LinkedHashMap<>();
+        LegacyPiProfile profile = LegacyPiProfile.read(report);
+        assertEquals(720, profile.height);
+        assertEquals(1, profile.cameraType);
+        assertEquals(1, profile.parameterType);
+        assertEquals("resource_pi/stf/720P", report.get("resource"));
+        assertEquals("SONY_19_720", report.get("vehicle.config.pano_cam"));
+        assertEquals("1280x720", report.get("resolution"));
+        assertEquals("1", report.get("parameter_type"));
+    }
+
+    @Test public void piCalibrationFallbackIsLimitedToMissingDirectoryOrDolphinAccessDenial() throws Exception {
+        java.io.IOException denied = new java.io.IOException(new android.system.ErrnoException(
+                "open", android.system.OsConstants.EACCES));
+        java.io.IOException missing = new java.io.IOException(new android.system.ErrnoException(
+                "stat", android.system.OsConstants.ENOENT));
+        for (boolean directory : new boolean[]{true, false}) {
+            assertTrue(LegacyStockAvm.usePackagedParameters(denied, directory, true));
+            assertFalse(LegacyStockAvm.usePackagedParameters(denied, directory, false));
+            assertEquals(directory, LegacyStockAvm.usePackagedParameters(missing, directory, false));
+            assertFalse(LegacyStockAvm.usePackagedParameters(new java.io.IOException("empty"), directory, true));
+        }
+        byte[] bytes = new byte[112];
+        for (int i = 0; i < bytes.length; i++) bytes[i] = (byte) i;
+        assertArrayEquals(bytes, LegacyStockAvm.readOptics(new java.io.ByteArrayInputStream(bytes), "source"));
+        for (int size : new int[]{0, 111, 113}) {
+            assertThrows(java.io.IOException.class, () -> LegacyStockAvm.readOptics(
+                    new java.io.ByteArrayInputStream(Arrays.copyOf(bytes, size)), "source"));
+        }
     }
 
     @Test public void cameraMapSurvivesParcelAndRetainsUnsafeIdsForTheOpenGuard() {

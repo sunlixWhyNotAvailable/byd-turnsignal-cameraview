@@ -12,6 +12,23 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 29, manifest = Config.NONE)
 public final class AvasNavStreamTest {
+    public static void deniedAbandon() {
+        throw new SecurityException("NAV abandon denied");
+    }
+
+    @Test public void rejectedRouteDoesNotTreatFailedNavAbandonAsClean() throws Exception {
+        AvasExteriorRoute route = new AvasExteriorRoute(org.robolectric.RuntimeEnvironment.getApplication(), null);
+        // No paired OEM methods on Android 10. An absent method is not a failed invocation.
+        route.release(null, null, AvasShellSettings.EXTERIOR_UNACQUIRED);
+        org.robolectric.util.ReflectionHelpers.setField(route, "abandonNaviFocus",
+                AvasNavStreamTest.class.getMethod("deniedAbandon"));
+        java.lang.reflect.InvocationTargetException failure = assertThrows(
+                java.lang.reflect.InvocationTargetException.class,
+                () -> route.release(null, null, AvasShellSettings.EXTERIOR_UNACQUIRED));
+        assertTrue(failure.getCause() instanceof SecurityException);
+        assertEquals("NAV abandon denied", failure.getCause().getMessage());
+    }
+
     public static final class DiLink3 {
         public static final int STREAM_NAVI = 14, STREAM_MUTE = 15;
         public static final int FLAG_NAVI_UE = 0x2000, FLAG_NAVI_GAODE_VEHICLE = 0x4000;

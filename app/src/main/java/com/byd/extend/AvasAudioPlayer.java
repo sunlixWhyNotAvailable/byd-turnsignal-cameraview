@@ -152,10 +152,10 @@ final class AvasAudioPlayer implements AutoCloseable {
                 exteriorReleaseFailed = true;
                 pauseExteriorOutputs();
                 stopFocusMaintainer(activeFocusMaintainer);
-                try { restore(exteriorSessionFocus, null); }
+                try { restore(exteriorSessionFocus, null, failure instanceof AvasExteriorRoute.Rejected); }
                 catch (Exception cleanup) { failure.addSuppressed(cleanup); }
                 event("avas_navigation_priority", "phase", "route_error", "reason", navigationReason,
-                        "released", false, "error", failure.toString());
+                        "released", false, "error", com.byd.extend.remote.CameraViewingDiagnostics.describe(failure));
             } finally { exteriorSessionLock.notifyAll(); }
         }
     }
@@ -602,7 +602,11 @@ final class AvasAudioPlayer implements AutoCloseable {
                 exteriorSessionUsers = 1;
                 exteriorPriorityUsers = focus == null ? 0 : 1;
             } catch (Exception failure) {
-                try { restore(focus, diagnostics); }
+                try {
+                    boolean rejected = failure instanceof AvasExteriorRoute.Rejected;
+                    restore(focus, diagnostics, rejected);
+                    if (rejected) ((AvasExteriorRoute.Rejected) failure).restored = true;
+                }
                 catch (Exception cleanupFailure) { failure.addSuppressed(cleanupFailure); }
                 throw failure;
             }
@@ -1462,11 +1466,17 @@ final class AvasAudioPlayer implements AutoCloseable {
 
     private void restore(AudioFocusRequest focus, AvasAudioDiagnostics.Context diagnostics)
             throws Exception {
+        restore(focus, diagnostics, false);
+    }
+
+    private void restore(AudioFocusRequest focus, AvasAudioDiagnostics.Context diagnostics,
+            boolean rejected) throws Exception {
         Exception failure = null;
         boolean interrupted = Thread.interrupted();
         int dirty = 0;
         try {
-            dirty = settings.getInt(AvasShellSettings.DIRTY, 0);
+            // A failed marker update cannot turn a known rejection into a PAD/RADIO switch.
+            dirty = rejected ? AvasShellSettings.EXTERIOR_UNACQUIRED : settings.getInt(AvasShellSettings.DIRTY, 0);
         } catch (Exception settingsFailure) {
             failure = settingsFailure;
         }

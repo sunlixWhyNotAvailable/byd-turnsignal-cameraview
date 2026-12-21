@@ -63,15 +63,22 @@ public final class LegacyStockAvm {
         return suffix;
     }
 
-    static Snapshot readSnapshot(Context stock, StockAvmPreview.Config config) throws Exception {
+    static StockAvmPreview.Config readPreviewConfig(Context stock) throws Exception {
         String identity = oemIdentity(stock);
+        StockAvmPreview.Config config = readConfig(stock);
+        LegacyPiProfile profile = LegacyPiProfile.target(config.panoramaState, config.carType, config.subCarType)
+                && LegacyPiProfile.supported(stock.getClassLoader()) ? LegacyPiProfile.read(null) : null;
         String suffix = resourceSuffix(stock);
         boolean threeD = (Boolean) call(stock.getClassLoader(), STATUS, "is3DMode",
                 new Class<?>[]{Context.class}, stock);
         String[] colors = readColors(stock);
         if (!config.detail().equals(readConfig(stock).detail()) || !identity.equals(oemIdentity(stock)))
             throw new IllegalStateException("PI configuration changed while reading snapshot");
-        return new Snapshot(identity, suffix, threeD, colors);
+        if (profile != null) config = new StockAvmPreview.Config(config.panoramaState, config.modelValue,
+                1280, profile.height, config.carSeries, config.carType, config.subCarType);
+        config.legacyPi = new Snapshot(identity, suffix, threeD, colors, profile);
+        config.validate();
+        return config;
     }
 
     private static String oemIdentity(Context context) throws Exception {
@@ -94,7 +101,8 @@ public final class LegacyStockAvm {
             selected = viewpoint(view, horizontal);
             String model = "resource_pi/" + config.carType;
             String carModel = model + "/CarModel" + snapshot.resourceSuffix;
-            String resolution = model + (config.panoramaState == 1 ? "/960P" : "/480P");
+            int height = snapshot.profile == null ? (config.panoramaState == 1 ? 960 : 480) : snapshot.profile.height;
+            String resolution = model + "/" + height + "P";
             Path cache = resourceCache(snapshot.oemIdentity + "|" + carModel + "|" + resolution);
             String graphics = snapshot.threeD
                     ? "pano_3d_resources/" + config.carType : "pano_resources";
@@ -102,8 +110,13 @@ public final class LegacyStockAvm {
                     ? "pano_3d_resources/resources/" + config.carType : "pano_resources/resources";
             resources = prepareAssets(stock, cache, carModel, carModel + "/resource").toString();
             panorama = prepareAssets(stock, cache, graphics, graphicsTarget).toString();
-            parameters = prepareParameters(stock, cache, resolution);
+            parameters = prepareParameters(stock, cache, resolution, snapshot.profile != null);
             optics = prepareOptics(cache);
+            if (snapshot.profile != null) {
+                com.byd.extend.remote.CameraViewingDiagnostics.detail("legacy_pi_profile", "shared",
+                        config.detail() + ";parameters=" + parameters + ";optics="
+                                + (optics.startsWith("/collect2/") ? optics : "/proc/camera_vehicle/optics"));
+            }
             color = readColor(new File("/collect2/autovideo/carbody_color_record.json"),
                     config.modelValue, snapshot.colors);
         } catch (Exception failure) {
@@ -113,9 +126,10 @@ public final class LegacyStockAvm {
         api = Class.forName("com.pi.vehiclepano.PanoAPI", true, loader).getConstructor().newInstance();
         invoke("initialize", new Class<?>[]{String.class, int.class, int.class, String.class, Context.class},
                 resources, config.panoWidth, config.panoHeight, parameters, stock);
+        LegacyPiProfile profile = config.legacyPi.profile;
         invoke("setCameraType", new Class<?>[]{int.class, int.class},
-                cameraType(property("vehicle.config.pano_cam", "SONY_19")),
-                cameraParameterType(property("vehicle.config.pano_l_cam", "OV_480P_01")));
+                profile != null ? profile.cameraType : cameraType(property("vehicle.config.pano_cam", "SONY_19")),
+                profile != null ? profile.parameterType : cameraParameterType(property("vehicle.config.pano_l_cam", "OV_480P_01")));
         applyCountryCode(Class.forName(STATUS, true, loader), api);
         invoke("setAutomaticCalibrationStr", new Class<?>[]{String.class}, optics);
         invoke("setCarResources", new Class<?>[]{String.class, String.class, String.class, String.class},
@@ -176,22 +190,45 @@ public final class LegacyStockAvm {
         return destination;
     }
 
-    private static String prepareParameters(Context stock, Path cache, String resolution) throws Exception {
+    static boolean usePackagedParameters(IOException failure, boolean directory, boolean dolphin) {
+        if (!(failure.getCause() instanceof android.system.ErrnoException)) return false;
+        int errno = ((android.system.ErrnoException) failure.getCause()).errno;
+        return (directory && errno == android.system.OsConstants.ENOENT)
+                || (dolphin && errno == android.system.OsConstants.EACCES);
+    }
+
+    private static String prepareParameters(Context stock, Path cache, String resolution, boolean dolphin)
+            throws Exception {
         String path = "/collect2/autovideo/" + resolution;
+        boolean directory = true;
         try {
             requireResourceDirectory(path);
+            directory = false;
+            checkParameterPair(path);
+            return path;
         } catch (IOException failure) {
-            if (!(failure.getCause() instanceof android.system.ErrnoException)
-                    || ((android.system.ErrnoException) failure.getCause()).errno != android.system.OsConstants.ENOENT)
+            if (!usePackagedParameters(failure, directory, dolphin)) throw failure;
+            try {
+                String packaged = prepareAssets(stock, cache, resolution, resolution).toString();
+                if (dolphin) {
+                    checkParameterPair(packaged);
+                    com.byd.extend.remote.CameraViewingDiagnostics.failure(
+                            "legacy_pi_parameters_from_apk", "shared", failure);
+                }
+                return packaged;
+            } catch (Exception secondary) {
+                failure.addSuppressed(secondary);
                 throw failure;
-            return prepareAssets(stock, cache, resolution, resolution).toString();
+            }
         }
+    }
+
+    private static void checkParameterPair(String path) throws IOException {
         for (String name : new String[]{"param.txt", "enparam.txt"}) {
             try (InputStream in = openCalibration(path + "/" + name)) {
                 if (in.read() == -1) throw new IOException("empty PI parameter: " + path + "/" + name);
             }
         }
-        return path;
     }
 
     private static String prepareOptics(Path cache) throws Exception {
@@ -232,7 +269,7 @@ public final class LegacyStockAvm {
         }
     }
 
-    private static byte[] readOptics(InputStream in, String path) throws IOException {
+    static byte[] readOptics(InputStream in, String path) throws IOException {
         byte[] bytes = new byte[112];
         int count = 0;
         while (count < bytes.length) {
@@ -281,7 +318,7 @@ public final class LegacyStockAvm {
 
     static int cameraParameterType(String value) { return "OV_480P_02".equals(value) ? 1 : 0; }
 
-    private static String property(String key, String fallback) throws Exception {
+    static String property(String key, String fallback) throws Exception {
         return (String) MotionMediaProvider.invoke(Class.forName("android.os.SystemProperties")
                 .getMethod("get", String.class, String.class), null, key, fallback);
     }
@@ -328,12 +365,18 @@ public final class LegacyStockAvm {
         final String oemIdentity, resourceSuffix;
         final boolean threeD;
         final String[] colors;
+        final LegacyPiProfile profile;
 
         Snapshot(String oemIdentity, String resourceSuffix, boolean threeD, String[] colors) {
+            this(oemIdentity, resourceSuffix, threeD, colors, null);
+        }
+
+        Snapshot(String oemIdentity, String resourceSuffix, boolean threeD, String[] colors, LegacyPiProfile profile) {
             this.oemIdentity = oemIdentity;
             this.resourceSuffix = resourceSuffix;
             this.threeD = threeD;
             this.colors = colors == null ? null : colors.clone();
+            this.profile = profile;
             validate();
         }
 
@@ -356,16 +399,23 @@ public final class LegacyStockAvm {
             parcel.writeString(oemIdentity); parcel.writeString(resourceSuffix);
             parcel.writeInt(threeD ? 1 : 0); parcel.writeInt(colors.length);
             for (String color : colors) parcel.writeString(color);
+            parcel.writeInt(profile == null ? 0 : profile.cameraType);
+            if (profile != null) parcel.writeInt(profile.parameterType);
         }
 
-        static Snapshot readFromParcel(android.os.Parcel parcel) {
+        static Snapshot readFromParcel(android.os.Parcel parcel, int height) {
             String identity = parcel.readString(), suffix = parcel.readString();
             int mode = parcel.readInt(), count = parcel.readInt();
             if ((mode != 0 && mode != 1) || count < 2 || count > 64)
                 throw new IllegalArgumentException("invalid PI snapshot header");
             String[] colors = new String[count];
             for (int i = 0; i < count; i++) colors[i] = parcel.readString();
-            return new Snapshot(identity, suffix, mode == 1, colors);
+            if (parcel.dataAvail() < 4) throw new IllegalArgumentException("missing PI camera type");
+            int type = parcel.readInt();
+            if (type != 0 && parcel.dataAvail() < 4)
+                throw new IllegalArgumentException("missing PI camera parameter type");
+            return new Snapshot(identity, suffix, mode == 1, colors,
+                    type == 0 ? null : new LegacyPiProfile(height, type, parcel.readInt()));
         }
     }
 

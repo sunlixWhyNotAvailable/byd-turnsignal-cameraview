@@ -188,6 +188,10 @@ public class HelperUpdateWatchTest {
             assertEquals(0, exits.get());
             release.countDown();
             assertTrue(worker.awaitTermination(3, TimeUnit.SECONDS));
+            // A pre-closed guard cannot signal that asynchronous music shutdown has started.
+            if (closeGuard) {
+                for (int i = 0; i < 300 && !writer.isShutdown(); i++) Thread.sleep(10);
+            }
             assertTrue(writer.isShutdown());
             assertEquals(0, exits.get());
             finishWrite.countDown();

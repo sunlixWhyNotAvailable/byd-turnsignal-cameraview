@@ -79,6 +79,7 @@ public final class AvasEngineSessionPolicy {
 
     public Action observeReady(Boolean present) {
         if (hasValidPower && lastValidPower == POWER_OFF) return Action.NONE;
+        if (recoveryPending && java.util.Objects.equals(ready, present)) return Action.NONE;
         ready = present;
         if (gearAutomatic()) {
             if (present != null) lastKnownReady = present;
@@ -121,6 +122,7 @@ public final class AvasEngineSessionPolicy {
 
     public Action observeGear(int raw) {
         if (!available() || hasValidPower && lastValidPower == POWER_OFF) return Action.NONE;
+        if (recoveryPending && rawGear == raw) return Action.NONE;
         rawGear = raw;
         inPark = raw >= 1 && raw <= 6 ? raw == 1 : null;
         if (inPark == null) return Action.NONE;
@@ -161,6 +163,7 @@ public final class AvasEngineSessionPolicy {
     }
 
     public Action observePower(int raw, boolean baseline) {
+        if (recoveryPending && hasValidPower && !powerUnknown && rawPower == raw) return Action.NONE;
         rawPower = raw;
         if (!isValidPower(raw)) {
             powerUnknown = true;

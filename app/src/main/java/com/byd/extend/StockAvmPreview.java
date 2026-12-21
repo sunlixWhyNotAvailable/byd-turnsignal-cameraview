@@ -115,8 +115,7 @@ final class StockAvmPreview {
             if (LegacyStockAvm.available(loader)) {
                 currentStage = "config_legacy_pi";
                 Context legacyContext = LegacyStockAvm.context(stockContext, context);
-                Config config = LegacyStockAvm.readConfig(legacyContext);
-                config.legacyPi = LegacyStockAvm.readSnapshot(legacyContext, config);
+                Config config = LegacyStockAvm.readPreviewConfig(legacyContext);
                 stageSink.accept(currentStage, config.detail());
                 return config;
             }
@@ -1196,7 +1195,7 @@ final class StockAvmPreview {
             config.intrinsic = parcel.readString();
             int legacy = parcel.readInt();
             if (legacy != 0 && legacy != 1) throw new IllegalArgumentException("invalid PI snapshot marker");
-            if (legacy == 1) config.legacyPi = LegacyStockAvm.Snapshot.readFromParcel(parcel);
+            if (legacy == 1) config.legacyPi = LegacyStockAvm.Snapshot.readFromParcel(parcel, config.panoHeight);
             config.validate();
             return config;
         }
@@ -1222,6 +1221,12 @@ final class StockAvmPreview {
                 if (!"legacy_pi".equals(carSeries) && !"legacy_apa".equals(carSeries))
                     throw new IllegalArgumentException("PI snapshot supplied for another renderer");
                 legacyPi.validate();
+                if (legacyPi.profile == null && panoHeight == 720)
+                    throw new IllegalArgumentException("720p legacy PI snapshot missing camera profile");
+                if (legacyPi.profile != null && (!"legacy_pi".equals(carSeries)
+                        || !LegacyPiProfile.target(panoramaState, carType, subCarType)
+                        || panoWidth != 1280 || panoHeight != legacyPi.profile.height))
+                    throw new IllegalArgumentException("PI profile does not match model or dimensions");
             }
         }
 
@@ -1231,7 +1236,9 @@ final class StockAvmPreview {
                     + ";series=" + carSeries
                     + ";car=" + carType
                     + ";sub=" + subCarType
-                    + ";pano=" + panoWidth + "x" + panoHeight;
+                    + ";pano=" + panoWidth + "x" + panoHeight
+                    + (legacyPi == null || legacyPi.profile == null ? "" :
+                    ";camera_type=" + legacyPi.profile.cameraType + ";parameter_type=" + legacyPi.profile.parameterType);
         }
 
         private static void requireText(String name, String value) {

@@ -353,6 +353,15 @@ final class CompatibilityBundleExporter {
         for (String path : CompatibilityBundleEvidence.CAMERA_FIRMWARE_FILES) {
             addRemote(remote, paths, path, "camera_firmware");
         }
+        if (evidence != null && evidence.dolphinFiles != null) {
+            for (String path : evidence.dolphinFiles) {
+                if (paths.add(path)) remote.add(new RemoteSpec(path, "dolphin_oem"));
+            }
+            for (String path : text.get(8).result.output.split("\\r?\\n")) {
+                if (CompatibilityBundleEvidence.isAudioConfiguration(path))
+                    addRemote(remote, paths, path, "dolphin_oem");
+            }
+        }
         try {
             checkCancelled(control);
         } catch (CancellationException error) {
@@ -386,6 +395,8 @@ final class CompatibilityBundleExporter {
                 byte[] value = capture.value;
                 record.sizeBytes = value.length;
                 if (value.length > 0 && total + value.length <= MAX_TOTAL_BYTES) {
+                    if ("legacy_pi_profile".equals(capture.spec.type) || "voicereminder_package_paths".equals(capture.spec.type))
+                        record.sha256 = SentryExportEvidence.hex(SentryExportEvidence.digest().digest(value));
                     zip.putNextEntry(new ZipEntry(capture.spec.entry));
                     writeChecked(zip, value, control, progress, capture.spec.entry,
                             textIndex + 1, text.size(), total);
@@ -445,19 +456,29 @@ final class CompatibilityBundleExporter {
                     continue;
                 }
                 boolean sentry = spec.type.startsWith("sentry_");
-                if (sentry) {
+                boolean dolphin = "dolphin_oem".equals(spec.type);
+                if (sentry || dolphin) {
                     CommandResult resolved;
-                    try { resolved = textRunner.run("readlink -f " + shellQuote(spec.path), MAX_TEXT_BYTES); }
+                    String quoted = shellQuote(spec.path);
+                    String check = dolphin ? "if [ ! -e " + quoted + " ]; then exit 44; "
+                            + "elif [ ! -r " + quoted + " ]; then exit 13; fi; " : "";
+                    try { resolved = textRunner.run(check + "readlink -f " + quoted, MAX_TEXT_BYTES); }
                     catch (Exception failure) { resolved = CommandResult.failure(
                             com.byd.extend.remote.CameraViewingDiagnostics.describe(failure), -1); }
                     checkCancelled(control);
-                    if (resolved == null || !resolved.ok || !SentryExportEvidence.allowedResolved(resolved.output.trim())) {
-                        record.status = "error";
-                        record.error = "resolve Sentry source: " + (resolved == null ? "no result"
+                    String actual = resolved == null ? "" : resolved.output.trim();
+                    if (resolved == null || !resolved.ok || !(dolphin
+                            ? allowedDolphinSource(spec.path, actual, evidence.dolphinFiles)
+                            : SentryExportEvidence.allowedResolved(actual))) {
+                        record.status = dolphin && resolved != null && resolved.exitCode == 44 ? "missing"
+                                : dolphin && resolved != null && (resolved.exitCode == 13
+                                || isPermission(resolved.error)) ? "permission_denied" : "error";
+                        record.error = (dolphin ? "resolve Dolphin source: " : "resolve Sentry source: ")
+                                + (resolved == null ? "no result"
                                 : "exit=" + resolved.exitCode + " error=" + resolved.error + " output=" + resolved.output);
                         records.add(record); continue;
                     }
-                    record.resolvedPath = resolved.output.trim();
+                    record.resolvedPath = actual;
                 }
                 File temp = new File(tempDirectory, Integer.toHexString(records.size()) + ".bin");
                 StreamResult result = null;
@@ -476,8 +497,8 @@ final class CompatibilityBundleExporter {
                     OutputStream monitored = new ProgressOutputStream(
                             output, control, progress, spec.path, remoteIndex + 1,
                             remote.size(), total);
-                    result = streamRunner.run(sentry ? SentryExportEvidence.STREAM_PREFIX
-                            + "cat " + shellQuote(spec.path) : catCommand(spec.path), monitored,
+                    result = streamRunner.run(sentry || dolphin ? SentryExportEvidence.STREAM_PREFIX
+                            + "cat " + shellQuote(dolphin ? record.resolvedPath : spec.path) : catCommand(spec.path), monitored,
                             Math.min(MAX_FILE_BYTES, remaining));
                     output.rethrowFailure();
                 } catch (Throwable error) {
@@ -770,9 +791,63 @@ final class CompatibilityBundleExporter {
                     "selected_oem_model_configuration", "stock asset: " + assetPath,
                     raw, error, exitCode));
         }
+        List<String> dolphinFiles = null;
+        if (steering.selection != null && "PI".equals(steering.selection.renderer)
+                && "stf/stfb".equals(steering.selection.model)) {
+            dolphinFiles = CompatibilityBundleEvidence.dolphinFiles(
+                    packageInfo.nativeLibraryDir, packageInfo.devicePreferredAbi);
+            collectDolphinEvidence(context, text, dolphinFiles);
+        }
         return new CollectionEvidence(packageInfo.nativeLibraryDir,
                 packageInfo.packageAbi, packageInfo.packageAbiSource,
-                packageInfo.devicePreferredAbi, externalPath, nativeLibraries, text);
+                packageInfo.devicePreferredAbi, externalPath, nativeLibraries, text, dolphinFiles);
+    }
+
+    static boolean allowedDolphinSource(String requested, String actual, List<String> files) {
+        if (CompatibilityBundleEvidence.isAudioConfiguration(requested))
+            return CompatibilityBundleEvidence.isAudioConfiguration(actual)
+                    && basename(requested).equals(basename(actual));
+        return files.contains(requested) && files.contains(actual)
+                && (requested.equals(actual) || requested.endsWith(".so")
+                && basename(requested).equals(basename(actual)));
+    }
+
+    private static void collectDolphinEvidence(Context context, List<EvidenceText> text, List<String> files) {
+        Map<String, String> properties = new LinkedHashMap<>();
+        String error = null;
+        try {
+            Context stock = context.createPackageContext(PACKAGE_NAME,
+                    Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
+            if (!LegacyPiProfile.supported(stock.getClassLoader()))
+                throw new IllegalStateException("AutoVideo CarSetting profile not supported");
+            StockAvmPreview.Config config = LegacyStockAvm.readConfig(LegacyStockAvm.context(stock, context));
+            properties.put("panorama_state", Integer.toString(config.panoramaState));
+            if (!LegacyPiProfile.target(config.panoramaState, config.carType, config.subCarType))
+                throw new IllegalStateException("Dolphin PI profile not active: " + config.detail());
+            LegacyPiProfile.read(properties);
+        } catch (Exception | LinkageError failure) {
+            error = com.byd.extend.remote.CameraViewingDiagnostics.describe(failure);
+        }
+        text.add(new EvidenceText("camera/legacy-pi-profile.json", "legacy_pi_profile",
+                "AutoVideo camera properties (app)", stringMapJson(properties), error, error == null ? 0 : -1));
+
+        String voice = "com.android.voicereminder";
+        List<String> apks = new ArrayList<>();
+        error = null;
+        try {
+            ApplicationInfo info = context.getPackageManager().getApplicationInfo(voice, 0);
+            apks.add(info.sourceDir);
+            if (info.splitSourceDirs != null) Collections.addAll(apks, info.splitSourceDirs);
+            for (String apk : apks) {
+                if (!CompatibilityBundleEvidence.isHuaweiApk(apk))
+                    throw new IOException("Unexpected VoiceReminder package path: " + apk);
+                files.add(apk);
+            }
+        } catch (Exception failure) {
+            error = com.byd.extend.remote.CameraViewingDiagnostics.describe(failure);
+        }
+        text.add(new EvidenceText("packages/" + voice + "/paths.txt", "voicereminder_package_paths",
+                "PackageManager " + voice, String.join("\n", apks), error, error == null ? 0 : -1));
     }
 
     private static SteeringEvidence captureSteeringEvidence(
@@ -1349,12 +1424,13 @@ final class CompatibilityBundleExporter {
         final String devicePreferredAbi, externalConfigurationPath;
         final List<CompatibilityBundleEvidence.NativeLibraryCandidate> nativeLibraries;
         final List<EvidenceText> text;
+        final List<String> dolphinFiles;
 
         CollectionEvidence(String nativeLibraryDir, String packageAbi, String packageAbiSource,
                 String devicePreferredAbi,
                 String externalConfigurationPath,
                 List<CompatibilityBundleEvidence.NativeLibraryCandidate> nativeLibraries,
-                List<EvidenceText> text) {
+                List<EvidenceText> text, List<String> dolphinFiles) {
             this.nativeLibraryDir = nativeLibraryDir;
             this.packageAbi = packageAbi;
             this.packageAbiSource = packageAbiSource;
@@ -1362,6 +1438,7 @@ final class CompatibilityBundleExporter {
             this.externalConfigurationPath = externalConfigurationPath;
             this.nativeLibraries = nativeLibraries;
             this.text = text;
+            this.dolphinFiles = dolphinFiles;
         }
     }
 

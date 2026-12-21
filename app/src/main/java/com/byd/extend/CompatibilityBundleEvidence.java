@@ -54,6 +54,33 @@ final class CompatibilityBundleEvidence {
 
     private CompatibilityBundleEvidence() {}
 
+    static List<String> dolphinFiles(String nativeDir, String preferredAbi) {
+        List<String> paths = new ArrayList<>();
+        paths.add("/system/bin/autoservice");
+        paths.add("/vendor/etc/audio_policy_configuration.xml");
+        paths.add("/vendor/etc/mixer_paths.xml");
+        if (isSafeApplicationNativeDir(nativeDir)) paths.add(nativeDir + "/libVehiclePano.so");
+        String abi = resolvePackageAbi(nativeDir).abi;
+        if (abi.isEmpty() && preferredAbi != null && !preferredAbi.isEmpty())
+            abi = abiFromPath("/" + preferredAbi);
+        String[] dirs = is64BitAbi(abi) ? SYSTEM_LIB64_DIRS
+                : is32BitAbi(abi) ? SYSTEM_LIB32_DIRS : new String[0];
+        for (String dir : dirs) {
+            paths.add(dir + "/libVehiclePano.so");
+            paths.add(dir + "/libbydauto.so");
+            paths.add(dir + "/libbydautoservice.so");
+            paths.add(dir + "/hw/auto.default.so");
+            paths.add(dir + "/hw/audio.primary.trinket.so");
+        }
+        return paths;
+    }
+
+    static boolean isAudioConfiguration(String path) {
+        return path != null && path.matches("/(?:vendor|system|system_ext|odm)/etc/(?:audio/)?"
+                + "(?:(?:[a-z0-9_]+_)?audio_policy_configuration|audio_policy_volumes|default_volume_tables"
+                + "|mixer_paths(?:_[a-zA-Z0-9_-]+)?)\\.xml");
+    }
+
     static boolean isCameraFirmwareFile(String path) {
         for (String candidate : CAMERA_FIRMWARE_FILES) {
             if (candidate.equals(path)) return true;

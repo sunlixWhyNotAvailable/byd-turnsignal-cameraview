@@ -47,16 +47,18 @@ final class AvasExteriorRoute {
 
     void naviFocus(boolean on) { naviFocus(on, null); }
 
-    void naviFocus(boolean on, AvasAudioDiagnostics.Context diagnostics) {
+    Exception naviFocus(boolean on, AvasAudioDiagnostics.Context diagnostics) {
         resolveNaviFocus(diagnostics);
         Method method = on ? requestNaviFocus : abandonNaviFocus;
-        if (method == null) return;
+        if (method == null) return null;
         try {
             Object result = method.invoke(manager);
             event(diagnostics, "avas_route_call", "class", manager.getClass().getName(),
                     "method", method.getName(), "args", "[]", "result", String.valueOf(result));
+            return null;
         } catch (Exception failure) {
             unavailable(diagnostics, manager.getClass().getName() + "." + method.getName(), failure);
+            return failure;
         }
     }
 
@@ -70,8 +72,7 @@ final class AvasExteriorRoute {
     void prepare(AudioFocusRequest focus, AvasAudioDiagnostics.Context diagnostics,
             AvasNavigationRecovery.Marker marker)
             throws Exception {
-        boolean primary = acquirePrimary(marker,
-                () -> tryWrite(EXTERIOR_DEVICE, POSITION_FID, 1, "prepare", diagnostics));
+        acquirePrimary(marker, () -> write(EXTERIOR_DEVICE, POSITION_FID, 1, "prepare", diagnostics));
         Thread.sleep(ROUTE_SETTLE_MS);
         boolean optional = exteriorPath(true, diagnostics);
         naviFocus(true, diagnostics);
@@ -81,13 +82,10 @@ final class AvasExteriorRoute {
         event(diagnostics, "avas_focus_request", "result", focusResult, "phase", "post_route",
                 "requested", focus != null);
         Thread.sleep(ROUTE_SETTLE_MS);
-        boolean ready = routeAccepted(primary, optional,
-                focusResult == AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
         // Command acceptance only; physical amplifier readiness is not observable here.
-        event(diagnostics, "avas_route_ready", "primary", primary,
+        event(diagnostics, "avas_route_ready", "primary", true,
                 "optionalSdkAccepted", optional, "focus_result", focusResult,
-                "accepted", ready, "amplifier_ready", "unknown");
-        if (!ready) throw new IllegalStateException("Exterior route and focus were not accepted");
+                "accepted", true, "amplifier_ready", "unknown");
     }
 
     void logNavigationState(AvasAudioDiagnostics.Context diagnostics, String phase) {
@@ -136,22 +134,32 @@ final class AvasExteriorRoute {
                 "read_duration_ms", finished - started);
     }
 
-    static boolean acquirePrimary(AvasNavigationRecovery.Marker marker,
+    static final class Rejected extends IllegalStateException {
+        final int status;
+        boolean restored;
+
+        Rejected(int status) {
+            super("Exterior route rejected: device=3 fid=0xAA000282 status=" + status);
+            this.status = status;
+        }
+    }
+
+    static void acquirePrimary(AvasNavigationRecovery.Marker marker,
             AvasNavigationRecovery.Command command) throws Exception {
+        // A missing reply must retain the recovery marker. Only a definite refusal releases it.
         marker.write(AvasShellSettings.EXTERIOR_DEVICE3_DIRTY);
-        int status;
-        try {
-            status = command.run();
-        } catch (InterruptedException interrupted) {
-            throw interrupted;
-        } catch (Exception missingReply) {
-            status = Integer.MIN_VALUE;
+        checkPrimaryStatus(marker, command.run());
+    }
+
+    static void checkPrimaryStatus(AvasNavigationRecovery.Marker marker, int status) throws Exception {
+        if (status == Integer.MIN_VALUE)
+            throw new IllegalStateException("Exterior route result uncertain: device=3 fid=0xAA000282 status=" + status);
+        if (status < 0) {
+            Rejected rejection = new Rejected(status);
+            try { marker.write(AvasShellSettings.EXTERIOR_UNACQUIRED); }
+            catch (Exception failure) { rejection.addSuppressed(failure); }
+            throw rejection;
         }
-        if (status < 0 && status != Integer.MIN_VALUE) {
-            // Definite rejection owns only the shared preparation that still follows.
-            marker.write(AvasShellSettings.EXTERIOR_SHARED);
-        }
-        return status >= 0;
     }
 
     static int writePrimary(AvasNavigationRecovery.Command command) throws Exception {
@@ -170,11 +178,6 @@ final class AvasExteriorRoute {
             uncertain |= status == Integer.MIN_VALUE;
         }
         return uncertain ? Integer.MIN_VALUE : status;
-    }
-
-    static boolean routeAccepted(boolean primary, boolean sdk, boolean focus) {
-        // The fixed autoservice route is mandatory; SDK/focus cannot substitute for it.
-        return primary;
     }
 
     private synchronized void resolveNaviFocus(AvasAudioDiagnostics.Context diagnostics) {
@@ -219,7 +222,8 @@ final class AvasExteriorRoute {
                                 "release", diagnostics))
                         : write(primaryDevice, POSITION_FID, 0, "release", diagnostics);
                 if (status < 0) {
-                    failure = new IllegalStateException("Exterior primary teardown failed");
+                    failure = new IllegalStateException("Exterior primary teardown failed: device="
+                            + primaryDevice + " fid=0xAA000282 status=" + status);
                 }
             } catch (Exception error) {
                 failure = error;
@@ -230,7 +234,9 @@ final class AvasExteriorRoute {
             exteriorPath(false, diagnostics);
             interrupted |= sleep(60);
         }
-        naviFocus(false, diagnostics);
+        Exception navFailure = naviFocus(false, diagnostics);
+        // Cabin playback after a refusal requires a clean NAV release.
+        if (dirty == AvasShellSettings.EXTERIOR_UNACQUIRED) failure = navFailure;
         try {
             if (focus != null) manager.abandonAudioFocusRequest(focus);
         } catch (Exception error) {
@@ -283,7 +289,8 @@ final class AvasExteriorRoute {
         try {
             return write(device, fid, value, phase, diagnostics);
         } catch (Exception failure) {
-            event(diagnostics, "avas_route_write_error", "phase", phase, "error", failure.toString());
+            event(diagnostics, "avas_route_write_error", "phase", phase, "device", device,
+                    "fid", fid, "value", value, "error", stackTrace(failure));
             return Integer.MIN_VALUE;
         }
     }

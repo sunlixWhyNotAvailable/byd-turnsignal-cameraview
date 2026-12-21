@@ -7,6 +7,73 @@ import static com.byd.extend.AvasEngineSessionPolicy.Action.*;
 
 /** Exercises the real event policy and queue together, without Android or audio. */
 public final class AvasAutomaticPlaybackIntegrationTest {
+    @Test public void definiteRejectionLeavesOnlyNavCleanupAndRetainsTheOemStatus() throws Exception {
+        java.util.List<Integer> writes = new java.util.ArrayList<>();
+        AvasExteriorRoute.Rejected failure = assertThrows(AvasExteriorRoute.Rejected.class,
+                () -> AvasExteriorRoute.acquirePrimary(writes::add, () -> -10011));
+        assertEquals(-10011, failure.status);
+        assertTrue(failure.getMessage().contains("0xAA000282"));
+        assertFalse(failure.restored);
+        assertEquals(java.util.Arrays.asList(AvasShellSettings.EXTERIOR_DEVICE3_DIRTY,
+                AvasShellSettings.EXTERIOR_UNACQUIRED), writes);
+        assertEquals(-1, AvasExteriorRoute.releasePrimaryDevice(writes.get(1)));
+        assertEquals(-1, AvasExteriorRoute.releasePrimaryDevice(AvasShellSettings.EXTERIOR_SHARED));
+        assertEquals(1000, AvasExteriorRoute.releasePrimaryDevice(AvasShellSettings.EXTERIOR_CHANNEL0_DIRTY));
+        writes.clear();
+        AvasExteriorRoute.checkPrimaryStatus(writes::add, 0);
+        AvasExteriorRoute.checkPrimaryStatus(writes::add, 1);
+        assertTrue(writes.isEmpty());
+        java.io.IOException store = new java.io.IOException("unacquired marker");
+        AvasExteriorRoute.Rejected primary = assertThrows(AvasExteriorRoute.Rejected.class,
+                () -> AvasExteriorRoute.checkPrimaryStatus(value -> { throw store; }, -10011));
+        assertEquals(-10011, primary.status);
+        assertSame(store, primary.getSuppressed()[0]);
+    }
+
+    @Test public void uncertainResultStillRequiresDeviceThreeTeardown() {
+        java.util.List<Integer> writes = new java.util.ArrayList<>();
+        java.io.IOException noReply = new java.io.IOException("empty reply");
+        assertSame(noReply, assertThrows(java.io.IOException.class, () ->
+                AvasExteriorRoute.acquirePrimary(writes::add, () -> { throw noReply; })));
+        IllegalStateException uncertain = assertThrows(IllegalStateException.class,
+                () -> AvasExteriorRoute.acquirePrimary(writes::add, () -> Integer.MIN_VALUE));
+        assertFalse(uncertain instanceof AvasExteriorRoute.Rejected);
+        assertEquals(2, writes.size());
+        for (int dirty : writes) assertEquals(3, AvasExteriorRoute.releasePrimaryDevice(dirty));
+    }
+
+    @Test public void rejectedExteriorMayOnlyContinueAnExplicitCleanAndLiveInterior() {
+        for (int flags = 0; flags < 8; flags++) {
+            assertEquals(flags == 3, AvasEngineRuntime.canContinueInterior(
+                    (flags & 1) != 0, (flags & 2) != 0, (flags & 4) != 0));
+        }
+    }
+
+    @Test public void identicalSettingsAndRepeatedSignalsDoNotRetryFailedPlayback() {
+        AvasConfig.Engine base = AvasConfig.Engine.defaults();
+        assertTrue(AvasEngineRuntime.sameEngineConfig(base, AvasConfig.Engine.defaults()));
+        assertFalse(AvasEngineRuntime.sameEngineConfig(base,
+                new AvasConfig.Engine(false, base.packId, true, 20, false, 15)));
+        assertFalse(AvasEngineRuntime.sameEngineConfig(base,
+                new AvasConfig.Engine(false, base.packId, true, 15, true, 15)));
+        AvasEngineSessionPolicy gear = gearEngine();
+        assertEquals(START, gear.observeGear(4));
+        assertEquals(NONE, gear.playbackFailed());
+        assertEquals(NONE, gear.observeGear(4));
+        assertEquals(NONE, gear.observePower(2, false));
+        assertEquals(RESTORE, gear.observeGear(3));
+        AvasEngineSessionPolicy ready = new AvasEngineSessionPolicy();
+        ready.configure(true, true);
+        ready.observePower(2, true);
+        assertEquals(START, ready.observeReady(true));
+        assertEquals(NONE, ready.playbackFailed());
+        assertEquals(NONE, ready.observeReady(true));
+        assertEquals(NONE, ready.observePower(2, false));
+        assertEquals(RESTORE, ready.observePower(3, false));
+        assertEquals(NONE, ready.playbackFailed());
+        assertEquals(START, ready.manualStart());
+    }
+
     @Test public void consecutiveExteriorPlaybackDoesNotSkipAnInteriorOrManualRequest() throws Exception {
         AvasPlaybackQueue queue = new AvasPlaybackQueue();
         AvasConfig config = AvasConfig.empty();

@@ -27,6 +27,7 @@ final class AvasEngineRuntime implements AutoCloseable {
     private final ExecutorService render = Executors.newSingleThreadExecutor(r ->
             new Thread(r, "avas-engine-pcm"));
     private volatile AvasConfig.Engine config = AvasConfig.Engine.defaults();
+    private boolean configured;
     private volatile Session current;
     private volatile boolean closed;
     private String state = "stopped";
@@ -57,9 +58,19 @@ final class AvasEngineRuntime implements AutoCloseable {
         readiness = new AvasEngineReadyMonitor(context, executor, this::onReady, events);
     }
 
+    static boolean sameEngineConfig(AvasConfig.Engine a, AvasConfig.Engine b) {
+        return a.enabled == b.enabled && a.packId.equals(b.packId)
+                && a.exteriorEnabled == b.exteriorEnabled && a.interiorEnabled == b.interiorEnabled
+                && a.exteriorVolume == b.exteriorVolume && a.interiorVolume == b.interiorVolume
+                && a.navigationPriority == b.navigationPriority && a.buttonOnly == b.buttonOnly
+                && a.soundInPark == b.soundInPark;
+    }
+
     synchronized void configure(AvasConfig.Engine next) {
         if (closed) return;
         AvasConfig.Engine previous = config;
+        if (configured && sameEngineConfig(previous, next)) return;
+        configured = true;
         // An idle OK/button-only mode has no selector subscription; require a fresh read.
         if (current == null && (previous.soundInPark || previous.buttonOnly)) policy.clearGear();
         config = next;
@@ -224,6 +235,10 @@ final class AvasEngineRuntime implements AutoCloseable {
         render.execute(() -> run(next));
     }
 
+    static boolean canContinueInterior(boolean requested, boolean restored, boolean cancelled) {
+        return requested && restored && !cancelled;
+    }
+
     private void run(Session session) {
         AvasAudioPlayer.EngineOutput exterior = null;
         AvasAudioPlayer.EngineOutput interior = null;
@@ -249,9 +264,18 @@ final class AvasEngineRuntime implements AutoCloseable {
             AvasAudioPlayer output = player.call();
             BooleanSupplier cancelled = () -> session.cancelled || closed;
             if (session.exterior) {
-                exterior = output.openEngineOutput(true, cancelled,
-                        () -> config.exteriorVolume, session.exteriorVolume);
+                try {
+                    exterior = output.openEngineOutput(true, cancelled,
+                            () -> config.exteriorVolume, session.exteriorVolume);
+                } catch (AvasExteriorRoute.Rejected refusal) {
+                    if (!canContinueInterior(session.interior, refusal.restored && refusal.getSuppressed().length == 0,
+                            cancelled.getAsBoolean() || session.tail || Thread.currentThread().isInterrupted())) throw refusal;
+                    session.exterior = false;
+                    log("avas_engine_exterior_rejected", "session", session.id, "status", refusal.status,
+                            "error", com.byd.extend.remote.CameraViewingDiagnostics.describe(refusal));
+                }
             }
+            if (cancelled.getAsBoolean()) return;
             if (session.interior) interior = output.openEngineOutput(false, cancelled);
             if (cancelled.getAsBoolean()) return;
             synchronized (this) {
@@ -530,7 +554,7 @@ final class AvasEngineRuntime implements AutoCloseable {
     private static final class Session {
         final long id = System.nanoTime();
         final String pack;
-        final boolean exterior;
+        volatile boolean exterior;
         final boolean interior;
         final boolean ignition;
         final int exteriorVolume;
