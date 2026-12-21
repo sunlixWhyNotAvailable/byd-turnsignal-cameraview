@@ -14,6 +14,7 @@ class AdasReplacementTest {
     private val stock = AdasIdentity(AdasKind.Original, 72, token = "stock")
     private val older = AdasIdentity(AdasKind.Legacy, 103, token = "older")
     private val mod = AdasIdentity(AdasKind.Compatible, 103, 2, token = "current")
+    private val newer = mod.copy(revision = 3, token = "manual")
     private val absent = AdasIdentity(AdasKind.Missing)
     private val assets by lazy { temp.newFolder("device") }
     private val incoming by lazy { temp.newFile("verified.apk").apply { writeText(mod.token) } }
@@ -44,7 +45,7 @@ class AdasReplacementTest {
     private val phone = object : AdasDevice {
         override fun current() = current
         override fun files() = assets.listFiles()!!.sortedBy { it.name }
-        override fun inspect(file: File) = listOf(stock, older, mod).single { it.token == file.readText() }
+        override fun inspect(file: File) = listOf(stock, older, mod, newer).single { it.token == file.readText() }
         override fun preflight(current: AdasIdentity, action: AdasAction) {
             if (!helperAvailable) throw AdasFailure(AdasProblem.Adb, "helper stopped")
         }
@@ -282,9 +283,63 @@ class AdasReplacementTest {
         val transaction = AdasStore(dir, target)
         transaction.begin(AdasStore.Pending(AdasAction.Update, "", AdasStore.INCOMING))
         val updated = AdasStore(dir)
-        AdasReplacement(phone, updated) {}.run(AdasAction.Recover, absent) {}
+        AdasReplacement(phone, updated) {}.run(AdasAction.Recover, current) {}
         assertFalse(updated.interrupted)
         assertEquals(listOf("pause", "resume"), events)
+    }
+
+    @Test fun externalRevisionClosesPendingWithoutReplayingInstallOrLosingStock() {
+        setup()
+        val backup = store.save(phone.files(), true)
+        store.rememberOriginal(backup)
+        store.begin(AdasStore.Pending(AdasAction.Install, backup.key, AdasStore.INCOMING))
+        phone.files().forEach { it.delete() }
+        for (foreign in listOf(newer.copy(system = true), newer.copy(kind = AdasKind.Unknown))) {
+            setup(foreign)
+            assertThrows(AdasFailure::class.java) { change(AdasAction.Recover) }
+            assertTrue(store.interrupted)
+        }
+        setup(newer)
+        val changing = object : AdasDevice by phone {
+            override fun inspect(file: File): AdasIdentity {
+                if (file.parentFile == assets) current = newer.copy(token = "changed")
+                return phone.inspect(file)
+            }
+        }
+        assertThrows(AdasFailure::class.java) {
+            AdasReplacement(changing, store) {}.run(AdasAction.Recover, newer) {}
+        }
+        assertTrue(store.interrupted)
+        setup(newer)
+        val recovery = AdasReplacement(phone, store) {}
+        recovery.run(AdasAction.Recover, current) { fail("must remain offline") }
+        store.cleanup()
+        assertEquals(3, recovery.acceptedExternalRevision)
+        assertFalse(store.interrupted)
+        assertEquals(backup, store.stock())
+        assertEquals(newer, current)
+        assertTrue(events.none { it in listOf("remove", "install", "replace") })
+    }
+
+    @Test fun pauseFailurePreservesCauseAndResumesBeforeAnyPackageChange() {
+        val timeout = java.util.concurrent.TimeoutException("SR pause")
+        val stalled = object : AdasDevice by phone {
+            override fun pause() { throw timeout }
+        }
+        for (initial in listOf(absent, older, stock)) {
+            setup(initial)
+            val error = assertThrows(AdasFailure::class.java) {
+                val action = if (initial == older) AdasAction.Update else AdasAction.Install
+                AdasReplacement(stalled, store) { events += it.name }.run(action, initial, ::stage)
+            }
+            assertEquals(AdasProblem.ScenePause, error.problem)
+            assertSame(timeout, error.cause)
+            assertEquals("resume", events.last())
+            assertFalse(store.interrupted)
+            assertEquals(initial, current)
+            store.cleanup()
+        }
+        assertTrue(events.none { it in listOf("remove", "install", "replace") })
     }
 
     @Test fun failedRestorationReturnsTheWorkingModification() {

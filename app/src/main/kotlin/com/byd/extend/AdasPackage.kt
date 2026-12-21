@@ -22,7 +22,7 @@ internal enum class AdasProblem(val installDetail: Boolean = false) {
     None, Unsupported, Protected, Unknown, Adb, Space, Download, Verification,
     Backup, Changed, Install, Interrupted, NoBackup,
     InstallOption(true), InstallConflict(true), InstallDowngrade(true), InstallRestricted(true),
-    InstallInvalid(true), InstallIncompatible(true)
+    InstallInvalid(true), InstallIncompatible(true), ScenePause(true)
 }
 internal class AdasFailure(val problem: AdasProblem, message: String, cause: Throwable? = null) :
     IOException(message, cause)

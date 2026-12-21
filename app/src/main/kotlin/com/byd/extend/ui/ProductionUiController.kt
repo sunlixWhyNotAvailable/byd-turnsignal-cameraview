@@ -572,6 +572,7 @@ class ProductionUiController @JvmOverloads constructor(
         state = applyPreviewValues(fresh.copy(
             activeTab = if (fresh.legacyRuntimeBlocked) RootTab.Settings else old.activeTab,
             legacyRuntimeBlocked = fresh.legacyRuntimeBlocked,
+            helperUpdateRestart = old.helperUpdateRestart,
             header = fresh.header.copy(adb = old.header.adb, location = old.header.location,
                 permissions = old.header.permissions),
             signals = fresh.signals.copy(
@@ -651,6 +652,7 @@ class ProductionUiController @JvmOverloads constructor(
     }
 
     fun setHeader(header: HeaderUiState) { state = state.copy(header = header) }
+    fun setHelperUpdateRestart(required: Boolean) { state = state.copy(helperUpdateRestart = required) }
 
     /** Refresh helper/file-picker state without disturbing navigation, camera hosts, or feedback. */
     fun refreshAvasState() { state = state.copy(avas = backend.productionAvasState()) }

@@ -18,6 +18,41 @@ import static org.robolectric.Shadows.shadowOf;
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest = Config.NONE, sdk = 33)
 public final class ReverseGearSwitchingTest {
+    @Test public void retainedManualFrontFallsBackOnceEvenAfterRepeatedRetries() {
+        ReverseCameraController.DirectionState state = new ReverseCameraController.DirectionState();
+        state.accept(MODE_FRONT, false, false); // both a tap and the bound button report this selector event
+        state.rememberForRetry();
+        assertTrue(state.rememberForTelemetryLoss(true, false));
+        state.resetRequest();
+        assertFalse(state.acceptGearTarget(MODE_REAR, false));
+        state.acceptInitial(state.modeAfterTargetsReady(-1), -1);
+        assertFalse(state.shouldRequest(MODE_FRONT));
+        state.clearRetryMode();
+        assertTrue(state.returnRearOnSelectorLoss(true, true, true));
+        state.requested(MODE_REAR);
+        assertFalse(state.returnRearOnSelectorLoss(true, true, true));
+        state.accept(MODE_REAR, true, false);
+        assertEquals(MODE_REAR, state.effectiveMode());
+    }
+
+    @Test public void automaticFrontOrChangedGearDoesNotInheritManualSelection() {
+        ReverseCameraController.DirectionState state = new ReverseCameraController.DirectionState();
+        state.accept(MODE_FRONT, true, false);
+        state.rememberForRetry();
+        state.acceptInitial(MODE_FRONT, -1);
+        assertFalse(state.returnRearOnSelectorLoss(true, true, true));
+        state.accept(MODE_FRONT, false, false);
+        state.rememberForRetry();
+        assertTrue(state.acceptGearTarget(MODE_FRONT, true));
+        state.acceptInitial(MODE_FRONT, MODE_FRONT);
+        assertFalse(state.returnRearOnSelectorLoss(true, true, true));
+        state.accept(MODE_FRONT, false, false);
+        state.rememberForRetry();
+        state.reset();
+        state.acceptInitial(MODE_FRONT, -1);
+        assertFalse(state.returnRearOnSelectorLoss(true, true, true));
+    }
+
     @Test public void onlyManualFrontFallsBackOnActualSelectorLossInReverse() {
         ReverseCameraController.DirectionState state = new ReverseCameraController.DirectionState();
         state.accept(MODE_FRONT, true, false);

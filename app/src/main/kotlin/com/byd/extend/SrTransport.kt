@@ -76,7 +76,7 @@ internal class SrTransport(
         }
     }
 
-    private fun prepareSource(pm: PackageManager) {
+    private fun prepareSource(pm: PackageManager, cancelled: () -> Boolean) {
         val authority = "com.byd.sr.telemetry"
         verifyAuthority(pm, authority)
         Provider(authority).use { broker ->
@@ -91,6 +91,7 @@ internal class SrTransport(
             val coordinated = initial.getBoolean(SrWire.SOURCE_CLAIM)
             if (coordinated) {
                 while (!status.getBoolean("active")) {
+                    if (cancelled()) return
                     status = broker.call("source.claim", claim)
                     if (status.getLong("launchId") > 0 || status.getBoolean("active")) break
                     check(SystemClock.elapsedRealtime() < deadline) { "SR telemetry launch already claimed for 7 s" }
@@ -102,6 +103,7 @@ internal class SrTransport(
             if (!status.getBoolean("active")) {
                 val release = if (coordinated) Closeable { broker.call("source.unclaim", claim) } else null
                 release.use {
+                    if (cancelled()) return
                     val path = pm.getApplicationInfo(SrWire.SR, 0).sourceDir
                     check(File(path).isFile && !path.contains(':')) { "Invalid installed SR APK path" }
                     // Same verified shell publisher used by SR itself. Lifetime is owned by SR's broker.
@@ -122,6 +124,7 @@ internal class SrTransport(
                         }
                     }, "SrSourceOutput").apply { isDaemon = true; start() }
                     while (!status.getBoolean("active") && SystemClock.elapsedRealtime() < deadline) {
+                        if (cancelled()) return
                         if (!process.isAlive) {
                             status = broker.call("status", brief)
                             check(status.getBoolean("active")) { "SrTelemetryWorker exit=${process.exitValue()} ${sourceLog()}" }
@@ -133,6 +136,7 @@ internal class SrTransport(
                     check(status.getBoolean("active")) { "SR publisher deadline ${sourceLog()}" }
                 }
             }
+            if (cancelled()) return
             if (!status.getBoolean("foreground")) {
                 check(SystemClock.elapsedRealtime() < deadline) { "SR foreground launch budget exhausted" }
                 val service = ProcessBuilder("/system/bin/am", "start-foreground-service", "--user", "0", "-a", "com.byd.extend.SR_DISTANCE", "-n",
@@ -140,6 +144,7 @@ internal class SrTransport(
                 awaitForegroundCommand(service, deadline)
             }
             do {
+                if (cancelled()) return
                 status = broker.call("status", brief)
                 if (status.getBoolean("foreground") && status.getBoolean("client_active") && status.getBoolean("telemetry_ready")) return
                 check(status.getBoolean("active")) { "SR publisher disappeared, exit=${process?.takeUnless { it.isAlive }?.exitValue()} ${sourceLog()}" }
@@ -181,7 +186,7 @@ internal class SrTransport(
         }
     }
 
-    private fun open(epoch: Long) {
+    private fun open(epoch: Long, cancelled: () -> Boolean) {
         check(Process.myUid() == 2000 && shell.packageName == "com.android.shell") { "Expected actual shell owner" }
         val pm = shell.packageManager
         val identity = AdasPackage.installed(pm)
@@ -189,7 +194,8 @@ internal class SrTransport(
         uid = SrWire.requirePair(pm)
         check(uid / 100000 == 0) { "SR must be installed in the shell user's profile" }
         verifyAuthority(pm, SrWire.AUTH)
-        prepareSource(pm)
+        prepareSource(pm, cancelled)
+        if (cancelled()) return
         val provider = Provider(SrWire.AUTH)
         lease = provider
         val info = provider.call("open", SrWire.identify(epoch).apply { putBinder("owner", callback) })
@@ -220,10 +226,11 @@ internal class SrTransport(
     }
 
     fun attach(epoch: Long, settings: SrSceneSettings, surface: Surface,
-               viewport: SrWire.Viewport?, currentTarget: (Boolean) -> Boolean) {
+               viewport: SrWire.Viewport?, cancelled: () -> Boolean, currentTarget: (Boolean) -> Boolean) {
         contour.reset()
         current = epoch
-        if (scene == null) open(epoch)
+        if (scene == null) open(epoch, cancelled)
+        if (cancelled()) return
         val request = SrWire.attachment(epoch, settings.theme.name,
             settings.background == SrBackground.Light, supportsLightBackground)
         val requested = viewport.takeIf { supportsViewport }

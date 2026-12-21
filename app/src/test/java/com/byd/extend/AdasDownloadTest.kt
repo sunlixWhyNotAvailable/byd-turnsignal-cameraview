@@ -34,6 +34,7 @@ class AdasDownloadTest {
 
     @Before fun reset() {
         prefs.edit().clear().commit()
+        context.getSharedPreferences("settings", 0).edit().remove(GuardRecovery.KEY_USER_SHUTDOWN).commit()
     }
 
     private fun complete() {
@@ -54,11 +55,14 @@ class AdasDownloadTest {
         assertTrue(transfer.cached)
         prefs.edit().putString("apply", "receipt").commit()
         assertFalse(transfer.ownsCompletion(original))
+        assertFalse(restarted().cancelOnShutdown())
+        assertEquals("receipt", prefs.getString("apply", null))
         transfer.forgetAction()
         assertFalse(transfer.ownsCompletion(original))
         assertFalse(prefs.contains("apply"))
         assertFalse(prefs.contains("action"))
         val retry = restarted()
+        assertFalse(retry.cancelOnShutdown())
         val reused = retry.acquire(AdasAction.Update, "old", target)
         assertEquals(original, id)
         assertEquals(1, downloads.requestCount)
@@ -92,6 +96,7 @@ class AdasDownloadTest {
         assertEquals(apk, next.await())
         transfer.cancel()
         assertTrue(transfer.cached)
+        assertFalse(transfer.cancelOnShutdown())
         assertFalse(transfer.consumeCancellation())
         transfer.discard("applied")
     }
@@ -137,6 +142,45 @@ class AdasDownloadTest {
         assertFalse(restored.ownsCompletion(id))
         assertTrue(restored.consumeCancellation())
         assertFalse(prefs.contains("action"))
+        assertEquals(0, downloads.requestCount)
+    }
+
+    @Test fun shutdownStopsOnlyOurJobEvenWithoutAnObserver() = runBlocking {
+        val manager = context.getSystemService(DownloadManager::class.java)
+        val other = manager.enqueue(DownloadManager.Request(android.net.Uri.parse("https://example.org/other")))
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            transfer.acquire(AdasAction.Install, "", target)
+        }
+        pending.cancel()
+        pending.join()
+        val own = id
+        val partial = apk.apply { writeText("ap") }
+        assertTrue(restarted().cancelOnShutdown())
+        assertEquals(1, downloads.requestCount)
+        assertNotNull(downloads.getRequest(other))
+        assertFalse(restarted().ownsCompletion(own))
+        assertTrue(restarted().consumeCancellation())
+        assertFalse(partial.exists())
+        assertFalse(prefs.contains("job"))
+        manager.remove(other)
+        Unit
+    }
+
+    @Test fun shutdownBeforeEnqueueOrAtCompletionCannotAuthorizeApply() = runBlocking {
+        val settings = context.getSharedPreferences("settings", 0)
+        settings.edit().putBoolean(GuardRecovery.KEY_USER_SHUTDOWN, true).commit()
+        assertNull(transfer.acquire(AdasAction.Install, "", target))
+        assertEquals(0, downloads.requestCount)
+        settings.edit().remove(GuardRecovery.KEY_USER_SHUTDOWN).commit()
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            transfer.acquire(AdasAction.Update, "old", target)
+        }
+        complete()
+        val own = id
+        assertTrue(transfer.cancelOnShutdown())
+        assertFalse(transfer.ownsCompletion(own))
+        assertNull(pending.await())
+        assertEquals(AdasStep.Cancelled, ui.value.step)
         assertEquals(0, downloads.requestCount)
     }
 }

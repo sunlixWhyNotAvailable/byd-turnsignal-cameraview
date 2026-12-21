@@ -67,6 +67,8 @@
     <string name="adas_space">"没有足够的空间存放安装包和备份。"</string>
     <string name="adas_download_error">"无法下载 ADAS 软件包。"</string>
     <string name="adas_invalid">"ADAS 软件包验证失败。"</string>
+    <string name="adas_scene_pause">"无法暂停 SR 场景。请重试。"</string>
+    <string name="helper_update_restart">"请重启平板电脑以完成更新。"</string>
     <string name="adas_bad_backup">"无法创建或验证备份。"</string>
     <string name="adas_changed">"已安装的软件包已更改，请重新检查。"</string>
     <string name="adas_error">"操作失败，请检查软件包状态和日志。"</string>

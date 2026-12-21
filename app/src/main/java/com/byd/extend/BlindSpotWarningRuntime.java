@@ -42,7 +42,8 @@ final class BlindSpotWarningRuntime {
     }
 
     void stop() {
-        runOnHandler(this::stopOnHandler);
+        if (!handler.getLooper().getThread().isAlive()) stopOnHandler();
+        else runOnHandler(this::stopOnHandler);
     }
 
     void reportStatus() {

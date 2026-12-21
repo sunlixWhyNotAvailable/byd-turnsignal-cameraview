@@ -45,8 +45,8 @@ android {
         applicationId = "com.byd.extend"
         minSdk = 26
         targetSdk = 29
-        versionCode = 145
-        versionName = "1.15.2"
+        versionCode = 146
+        versionName = "1.15.3"
         ndk { abiFilters += nativeAbis }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_static" } }
         buildConfigField(

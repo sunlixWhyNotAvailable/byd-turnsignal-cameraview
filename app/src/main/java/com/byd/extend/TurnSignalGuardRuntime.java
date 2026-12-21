@@ -290,6 +290,13 @@ final class TurnSignalGuardRuntime {
         emit("telemetry_stopped", "listener_unregistered", true, "error", "");
     }
 
+    // After queue rejection only release subscriptions. Never replay vehicle commands off-thread.
+    void closeAfterGuardExit() {
+        if (handler.getLooper().getThread().isAlive()) throw new IllegalStateException("guard still running");
+        started = false;
+        telemetryController.close();
+    }
+
     private void shutdownOnHandler(Runnable completed) {
         handler.removeCallbacksAndMessages(null);
         stopOnHandler();

@@ -414,6 +414,7 @@ final class ReverseCameraController {
             return;
         }
         if (!switching) pendingAutomaticMode = -1;
+        if (gearValid && previousGear != decision.gear) direction.clearManualOrigin();
         if (valid && !decision.eligible) {
             pendingAutomaticMode = -1;
             direction.reset();
@@ -492,7 +493,7 @@ final class ReverseCameraController {
         prioritySink.accept(true);
         CameraShellProtocol.ReverseOverlaySpec spec = buildOverlaySpec(context, settings, requestId);
         spec.initialMode = spec.initialModeFor(direction.modeAfterTargetsReady(pendingAutomaticMode));
-        direction.accept(spec.initialMode, true, false);
+        direction.acceptInitial(spec.initialMode, pendingAutomaticMode);
         prepareStartedMs = SystemClock.elapsedRealtime();
         expectedClusterTarget = spec.layout.containsTarget(CameraDisplayTarget.CLUSTER);
         clusterUnavailableForRequest = false;
@@ -562,6 +563,7 @@ final class ReverseCameraController {
         private int confirmedMode = ReverseGearSessionPolicy.MODE_REAR;
         private boolean manualFront;
         private int retryMode = -1;
+        private boolean retryManualFront;
         private final ArrayDeque<Integer> outstanding = new ArrayDeque<>();
 
         int effectiveMode() {
@@ -579,8 +581,17 @@ final class ReverseCameraController {
         void requested(int mode) { outstanding.addLast(mode); }
 
         void rememberForRetry() {
-            if (retryMode < 0) retryMode = effectiveMode();
+            if (retryMode < 0) {
+                retryMode = effectiveMode();
+                retryManualFront = manualFront && retryMode == ReverseGearSessionPolicy.MODE_FRONT;
+            }
             resetRequest();
+        }
+
+        void acceptInitial(int mode, int pendingMode) {
+            accept(mode, true, false);
+            manualFront = retryManualFront && mode == retryMode && !isMode(pendingMode);
+            if (mode != retryMode || isMode(pendingMode)) clearRetryMode();
         }
 
         boolean rememberForTelemetryLoss(boolean sessionWasEligible, boolean valid) {
@@ -595,11 +606,17 @@ final class ReverseCameraController {
 
         boolean acceptGearTarget(int mode, boolean gearEdge) {
             if (!isMode(mode) || (retryMode >= 0 && !gearEdge)) return false;
-            retryMode = -1;
+            clearRetryMode();
+            if (gearEdge) clearManualOrigin();
             return true;
         }
 
-        void clearRetryMode() { retryMode = -1; }
+        void clearManualOrigin() { manualFront = retryManualFront = false; }
+
+        void clearRetryMode() {
+            retryMode = -1;
+            retryManualFront = false;
+        }
 
         private static boolean isMode(int mode) {
             return mode == ReverseGearSessionPolicy.MODE_REAR
@@ -610,7 +627,7 @@ final class ReverseCameraController {
             if (automatic && !outstanding.isEmpty() && outstanding.peekFirst() == mode) {
                 outstanding.removeFirst();
             }
-            if (!automatic) retryMode = -1;
+            if (!automatic) clearRetryMode();
             if (!blocked) {
                 if (!automatic || mode != confirmedMode) manualFront = !automatic && mode == ReverseGearSessionPolicy.MODE_FRONT;
                 confirmedMode = mode;
@@ -619,7 +636,7 @@ final class ReverseCameraController {
 
         void reset() {
             resetRequest();
-            retryMode = -1;
+            clearRetryMode();
         }
 
         void resetRequest() {

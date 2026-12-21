@@ -50,6 +50,25 @@ internal class AdasDownload(
         }
     }
 
+    // Called on the service runtime thread. An active enqueue also checks the shutdown
+    // flag after persisting its ID, before its first DownloadManager query.
+    fun cancelOnShutdown(): Boolean {
+        val id = synchronized(ui) {
+            if (prefs.contains("apply") || prefs.getBoolean("verified", false) ||
+                ui.value.step == AdasStep.Verify) return false
+            val current = job
+            if (current < 0 && ui.value.step != AdasStep.Download) return false
+            prefs.edit().putBoolean("cancelled", true).apply()
+            ui.value = ui.value.copy(cancelling = true)
+            current
+        }
+        // Flush the cancellation before the service exits, outside the UI lock.
+        if (!prefs.edit().commit()) log("receipt_cleanup_failed", "Cannot persist cancellation of job=$id")
+        if (id >= 0) try { manager.remove(id) }
+        catch (error: Exception) { log("download_stop_failed", "job=$id ${error.stackTraceToString()}") }
+        return true
+    }
+
     fun consumeCancellation(): Boolean {
         if (!cancelled) return false
         discard("cancelled")
@@ -76,6 +95,7 @@ internal class AdasDownload(
             log("download_$reason", "job=$id")
         } catch (error: Exception) {
             log("download_cleanup_failed", "job=$id reason=$reason ${error.stackTraceToString()}")
+            if (cancelled) return // Keep the ID and reject late completion until cleanup succeeds.
         }
         if (!prefs.edit().clear().commit()) log("receipt_cleanup_failed", "Cannot clear ADAS transfer state")
         ui.value = ui.value.copy(cachedDigest = null)
@@ -90,6 +110,9 @@ internal class AdasDownload(
         if (job < 0) {
             if (directory.usableSpace < bytes)
                 throw AdasFailure(AdasProblem.Space, "Insufficient space in $directory")
+            ui.value = ui.value.copy(step = AdasStep.Download)
+            if (GuardRecovery.isUserShutdownActive(context)) cancel()
+            if (consumeCancellation()) return null
             val name = "adas-${UUID.randomUUID()}.apk"
             val id = manager.enqueue(DownloadManager.Request(Uri.parse(target.url))
                 .setTitle("BYD Extend — ADAS").setMimeType("application/vnd.android.package-archive")
@@ -108,8 +131,12 @@ internal class AdasDownload(
             ui.value = ui.value.copy(step = AdasStep.Download)
             val id = job
             while (!cancelled) {
-                if (GuardRecovery.isUserShutdownActive(context)) throw IOException("ADAS shutdown during download $id")
+                if (GuardRecovery.isUserShutdownActive(context)) {
+                    cancel()
+                    break
+                }
                 val done = manager.query(DownloadManager.Query().setFilterById(id)).use { cursor ->
+                    if (cancelled) return@use true
                     if (cursor == null || !cursor.moveToFirst()) {
                         if (apk.length() == bytes) return@use true
                         discard("missing")
@@ -130,6 +157,7 @@ internal class AdasDownload(
                 if (done) break
                 delay(500)
             }
+            if (GuardRecovery.isUserShutdownActive(context)) cancel()
         } else log("download_reused", "job=$job")
         synchronized(ui) {
             if (!cancelled) ui.value = ui.value.copy(step = AdasStep.Verify)

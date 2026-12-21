@@ -97,10 +97,15 @@ final class TurnSignalController {
             return true;
         }
     };
+    private final HelperUpdateWatch updateWatch;
+    private final AtomicBoolean healthQueued = new AtomicBoolean();
     private final Runnable pingRunnable = new Runnable() {
         @Override
         public void run() {
-            if (!stopped) worker.execute(TurnSignalController.this::checkHealth);
+            if (!stopped && healthQueued.compareAndSet(false, true)) worker.execute(() -> {
+                try { checkHealth(); }
+                finally { healthQueued.set(false); }
+            });
             if (!stopped) handler.postDelayed(this, PING_MS);
         }
     };
@@ -168,6 +173,9 @@ final class TurnSignalController {
         this.handler = handler;
         this.shellEventSink = shellEventSink;
         this.eventSink = eventSink;
+        updateWatch = new HelperUpdateWatch(handler, (required, operation) -> {
+            if (!stopped) emit("helper_update_restart", "required", required, "operation", operation);
+        });
         settings = this.context.getSharedPreferences("settings", Context.MODE_PRIVATE);
         settings.registerOnSharedPreferenceChangeListener(motionTelemetrySettingsChanged);
         avasLibrary = cameraRuntimeHost ? null : new AvasAudioLibrary(this.context, settings);
@@ -242,6 +250,7 @@ final class TurnSignalController {
         if (!cameraRuntimeHost) OptionalPacks.get(context).removeInstalledListener(enginePackInstalled);
         pendingAvas.clear();
         handler.removeCallbacks(pingRunnable);
+        updateWatch.clear();
         // Foreground RSA belongs to the process session, not this controller's lifetime.
         StockAvmOpenState canceledOpen = cancelStockAvmOpen(0);
         if (keepAvas) {
@@ -2000,7 +2009,9 @@ final class TurnSignalController {
 
     void reportStatus() {
         if (cameraRuntimeHost) return;
+        updateWatch.report();
         emitAuthorizationState();
+        if (!healthy && healthQueued.get()) return;
         worker.execute(() -> {
             if (authorizationPending || requestedForegroundMode() != null) return;
             IBinder value = helper;
@@ -2072,7 +2083,9 @@ final class TurnSignalController {
             CameraHelperService.pauseActiveRuntime();
             return;
         }
-        Ping ping = ping(resolveHelper());
+        if (updateWatch.ownerExited()) lastLaunchFailureAt = 0;
+        if (updateWatch.waitingForExit()) return;
+        Ping ping = pingForUpdate(resolveHelper());
         if (ping.healthy() && !shouldReplaceInstalledHelper(ping)) {
             if (!healthy || helper != ping.binder) {
                 attach(ping);
@@ -2126,7 +2139,8 @@ final class TurnSignalController {
             return;
         }
         synchronized (LAUNCH_LOCK) {
-            Ping current = ping(resolveHelper());
+            if (updateWatch.waitingForExit()) return;
+            Ping current = pingForUpdate(resolveHelper());
             boolean replaceInstalledApk = shouldReplaceInstalledHelper(current);
             boolean helperReady = current.healthy() && !replaceInstalledApk;
             if (canReuseHealthyHelperBeforeAuthorization(helperReady, mode)) {
@@ -2210,12 +2224,14 @@ final class TurnSignalController {
             // Authorization may have taken a minute. Inspect the actual owner again before replacing it.
             Ping owner;
             try {
-                owner = probeGuard();
+                IBinder candidate = HelperLinks.find(HelperRegistration.GUARD);
+                owner = pingForUpdate(candidate);
                 if (owner.healthy() && !shouldReplaceInstalledHelper(owner)) {
                     attach(owner);
                     return;
                 }
                 if (owner.binder != null && owner.protocol >= 69) {
+                    updateWatch.watch(owner.binder, "retire");
                     boolean busy;
                     try {
                         busy = TpmsClient.busy(owner.binder);
@@ -2225,15 +2241,23 @@ final class TurnSignalController {
                         emit("helper_replacement_deferred", "reason", "tpms_status_rejected",
                                 "pid", owner.pid, "error", HelperStartupDiagnostics.describe(rejected));
                         transactAttach(owner.binder, false);
+                        updateWatch.clear();
                         return;
                     }
                     if (busy) {
+                        updateWatch.clear();
                         emit("helper_replacement_deferred", "reason", "tpms_active", "pid", owner.pid);
                         return;
                     }
+                    if (stopped || HelperLinks.find(HelperRegistration.GUARD) != owner.binder) {
+                        updateWatch.clear();
+                        return;
+                    }
                     transactNoArgs(owner.binder, TurnSignalShellProtocol.TX_SHUTDOWN);
+                    updateWatch.shutdownAccepted(owner.binder);
                 } else if (owner.binder == null && !"helper_unavailable".equals(owner.error)) {
                     emit("helper_ping_failed", "error", owner.error);
+                    if (candidate != null && candidate.isBinderAlive()) return;
                 }
             } catch (Exception failure) {
                 launchFailed("helper_retirement: " + HelperStartupDiagnostics.describe(failure));
@@ -2253,6 +2277,12 @@ final class TurnSignalController {
                 return;
             }
             if (!shouldAwaitHelperReadiness(launch)) {
+                if (launch.output.contains("helper_rejoin_pending")) {
+                    updateWatch.pending(HelperBroker.pending(HelperRegistration.GUARD));
+                } else if (launch.output.contains("helper_stop_timeout")) {
+                    updateWatch.pending(HelperRegistration.receipt(
+                            launch.output.replace("helper_stop_identity=", "byd_launch_identity=")));
+                }
                 launchFailed("helper_launch_failed: " + launch.error
                         + (launch.output.isEmpty() ? "" : ": " + launch.output),
                         launch.transportFailed());
@@ -2274,7 +2304,7 @@ final class TurnSignalController {
                         () -> {
                             Ping result;
                             try {
-                                result = probeGuard();
+                                result = pingForUpdate(HelperLinks.find(HelperRegistration.GUARD));
                             } catch (Exception lookup) {
                                 result = Ping.failed("lookup_failed: " + HelperStartupDiagnostics.describe(lookup));
                             }
@@ -2454,6 +2484,7 @@ final class TurnSignalController {
             healthy = true;
             primaryError = "";
             settings.edit().putString("helper_apk_marker", apkMarker).apply();
+            updateWatch.clear();
             emit("helper_ping", "ok", true, "protocol", ping.protocol,
                     "build", ping.build, "pid", ping.pid);
         } catch (Throwable error) {
@@ -3245,6 +3276,24 @@ final class TurnSignalController {
             throw new IllegalStateException("binder transaction rejected: " + code);
         }
         reply.readException();
+    }
+
+    private Ping pingForUpdate(IBinder candidate) {
+        if (candidate == null || healthy && candidate == helper) return ping(candidate);
+        updateWatch.watch(candidate, "ping");
+        Ping result = ping(candidate);
+        if (result.binder != null) {
+            try {
+                if (stopped || candidate != HelperLinks.find(HelperRegistration.GUARD)) {
+                    updateWatch.clear();
+                    return Ping.failed("helper_owner_changed");
+                }
+            } catch (Exception error) {
+                return Ping.failed("helper_lookup: " + HelperStartupDiagnostics.describe(error));
+            }
+            updateWatch.clear();
+        }
+        return result;
     }
 
     static Ping probeGuard() throws Exception {
@@ -4734,7 +4783,9 @@ final class TurnSignalController {
                 + "&& [ \"$wait_count\" -lt 30 ]; do sleep 0.1; "
                 + "wait_count=$((wait_count + 1)); done; "
                 + "if [ -n \"$(pidof " + process + " 2>/dev/null)\" ]; then "
-                + "echo helper_stop_timeout; false; else "
+                + "echo helper_stop_timeout; " + cameraIdentityFunction()
+                + "for pid in $(pidof " + process + " 2>/dev/null); do "
+                + "echo helper_stop_identity=$(camera_identity \"$pid\"); done; false; else "
                 + "rm -f " + TurnSignalShellProtocol.LOCK_PATH + "; "
                 + "trap '' HUP; CLASSPATH=" + apk
                 + " setsid app_process /system/bin --nice-name=" + process + " "

@@ -1112,6 +1112,7 @@ public final class CameraHelperService extends Service {
             LocalAdbClient.AUTHORIZATION.cancelForeground();
             WeatherRefreshAccessibilityService.stopMicrophone();
             GuardRecovery.setUserShutdownActive(this, true);
+            AdasInstaller.shutdown(this);
             try { MotionDetectorClient.suspendOemRetention(this); }
             catch (Exception failure) {
                 CameraViewingDiagnostics.failure("oem_retention", "explicit_shutdown", failure);

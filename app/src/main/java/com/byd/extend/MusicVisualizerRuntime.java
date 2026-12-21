@@ -145,7 +145,7 @@ final class MusicVisualizerRuntime {
     }
 
     void stop() {
-        runOnHandler(() -> {
+        Runnable shutdown = () -> {
             boolean wasEnabled = enabled;
             terminalStopped = true;
             stopAccObservation(true);
@@ -155,7 +155,14 @@ final class MusicVisualizerRuntime {
             deactivate("shutdown");
             accSession.close();
             if (wasEnabled) emitConfig("shutdown");
-        });
+        };
+        if (handler.getLooper().getThread().isAlive()) runOnHandler(shutdown);
+        else shutdown.run();
+    }
+
+    void awaitStopped() {
+        TurnSignalShellMain.awaitTermination(accWorker);
+        metadataRuntime.awaitStopped();
     }
 
     void reportStatus() {

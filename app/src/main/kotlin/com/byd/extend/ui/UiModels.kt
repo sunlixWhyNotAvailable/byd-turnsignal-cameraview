@@ -850,6 +850,7 @@ data class DialogUiState @JvmOverloads constructor(
 data class BydExtendUiState(
     val activeTab: RootTab = RootTab.Signals,
     val legacyRuntimeBlocked: Boolean = false,
+    val helperUpdateRestart: Boolean = false,
     val language: UiLanguage = UiLanguage.English,
     val theme: UiTheme = UiTheme.Dark,
     val header: HeaderUiState = HeaderUiState(),

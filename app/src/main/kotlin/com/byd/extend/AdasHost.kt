@@ -58,6 +58,9 @@ class AdasHost {
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "adas-package") }
     @Volatile private var report = AdasReport()
 
+    @Synchronized fun stop() = worker.shutdown()
+    fun awaitStopped() = TurnSignalShellMain.awaitTermination(worker)
+
     @Synchronized
     fun transact(data: Parcel, reply: Parcel, system: Context, appUid: Int, camera: Consumer<Boolean>,
                  stopping: BooleanSupplier, event: BiConsumer<String, Array<Any>>) {
@@ -123,8 +126,14 @@ class AdasHost {
                         }, { stopping.asBoolean })
                         when (request) {
                             AdasRequest.Inspect -> Unit
-                            AdasRequest.Recover -> AdasReplacement(device, disk, ::stage).run(
-                                AdasAction.Recover, AdasIdentity(AdasKind.Missing)) {}
+                            AdasRequest.Recover -> {
+                                val current = device.current()
+                                if (current.token != token)
+                                    throw AdasFailure(AdasProblem.Changed, "ADAS changed since recovery inspection")
+                                val recovery = AdasReplacement(device, disk, ::stage)
+                                recovery.run(AdasAction.Recover, current) {}
+                                recovery.acceptedExternalRevision?.let { log("external_revision_accepted_r$it") }
+                            }
                             else -> {
                                 val current = device.current()
                                 if (disk.interrupted) throw AdasFailure(AdasProblem.Interrupted, "ADAS recovery pending")
@@ -159,7 +168,8 @@ class AdasHost {
                     }
                 } catch (e: Throwable) {
                     failure = e
-                    log("failed_$primaryStep", e)
+                    log(if (e is AdasFailure && e.problem == AdasProblem.ScenePause)
+                        "failed_ScenePause" else "failed_$primaryStep", e)
                     if (request == AdasRequest.Apply && report.step == AdasStep.Rollback) {
                         log(if (store?.interrupted == false) "rollback_verified" else "rollback_pending")
                     }

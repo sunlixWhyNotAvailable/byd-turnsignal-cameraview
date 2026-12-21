@@ -110,7 +110,9 @@ internal class SrSession(
                     rendererScene?.background != next.settings.background -> "enter_driving"
                     else -> "reattach"
                 }
-                if (restart != null) retire()
+                // A cancelled first Surface can leave an open owner with no ATTACH yet.
+                if (restart != null && transport != null &&
+                    (rendererScene != null || transport?.alive != true || installation != installedPackage())) retire()
                 val previous = transport
                 if (previous != null && !previous.alive) {
                     attachReason = "renderer_death"
@@ -152,7 +154,8 @@ internal class SrSession(
                 }
             }
         }
-        link.attach(ticket, next.settings, next.surface, next.viewport) { nativeCrop ->
+        link.attach(ticket, next.settings, next.surface, next.viewport,
+            cancelled = { ticket != epoch || stage != SrWire.LOADING }) { nativeCrop ->
             val ready = next.prepareBuffer(handler, nativeCrop) { ticket == epoch && stage == SrWire.LOADING }
             if (ready) {
                 // Record the request before transact, even if its reply is lost or superseded.
@@ -301,14 +304,18 @@ internal class SrSession(
         sample = null
     }
 
-    private fun retire() {
+    private fun retire(): Exception? {
         val old = transport
         transport = null
         rendererScene = null
         parked = false
         if (Build.VERSION.SDK_INT >= 32) try { old?.close() }
-        catch (e: Exception) { handler.post { report("sr_cleanup", e) } }
+        catch (e: Exception) {
+            handler.post { report("sr_cleanup", e) }
+            return e
+        }
         finally { if (old != null) retiringRenderer = old.pendingRelease }
+        return null
     }
 
     private var suspended = true
@@ -321,9 +328,9 @@ internal class SrSession(
         }
     }
 
-    fun hide(release: Boolean, restarting: Boolean = false) {
+    fun hide(release: Boolean, restarting: Boolean = false, onRelease: ((Exception?) -> Unit)? = null) {
         if (!restarting) recovery.hidden()
-        if (target == null && (!release || suspended)) return
+        if (target == null && (!release || suspended) && onRelease == null) return
         handler.removeCallbacks(timeout)
         if (release) readyModel = null
         val hidden = target
@@ -334,7 +341,11 @@ internal class SrSession(
         if (hidden != null) state(hidden.id, stage, "")
         queue.control {
             clearMotion()
-            if (release) retire()
+            if (release) {
+                val failure = retire()
+                onRelease?.invoke(failure ?: if (retiringRenderer?.isBinderAlive == true)
+                    IllegalStateException("Previous SR renderer is still retiring") else null)
+            }
             else if (Build.VERSION.SDK_INT >= 32 && !parked) try {
                 transport?.park()
                 parked = true
@@ -343,11 +354,6 @@ internal class SrSession(
                 retire()
             }
         }
-    }
-
-    fun releaseForPackageChange(done: Runnable) {
-        hide(true)
-        queue.control { try { retire() } finally { done.run() } }
     }
 
     fun shutdown() {

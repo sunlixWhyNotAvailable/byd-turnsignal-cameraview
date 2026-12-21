@@ -14,6 +14,24 @@ import java.lang.reflect.InvocationTargetException
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [32])
 class AdasInstallTest {
+    @Test fun manualInstallReconcilesWithoutSavedActionOrApplyingAgain() {
+        val installed = AdasIdentity(AdasKind.Compatible, 103, 3, token = "verified")
+        for (saved in listOf(null, AdasAction.Update)) {
+            assertEquals(AdasAction.Recover, AdasInstaller.nextAction(true, installed, installed, null, saved))
+        }
+        assertNull(AdasInstaller.nextAction(false, installed, installed, null, null))
+        fun blocked(actual: AdasIdentity, reason: AdasProblem, inspected: AdasIdentity = actual) {
+            val error = assertThrows(AdasFailure::class.java) {
+                AdasInstaller.nextAction(true, actual, inspected, null, null)
+            }
+            assertEquals(reason, error.problem)
+        }
+        blocked(installed, AdasProblem.Changed, installed.copy(token = "new"))
+        blocked(installed.copy(system = true), AdasProblem.Protected)
+        blocked(installed.copy(kind = AdasKind.Unknown), AdasProblem.Unknown)
+        blocked(AdasIdentity(AdasKind.Missing), AdasProblem.Interrupted)
+    }
+
     @Test fun android12LParsesSingleApkForUpdateAndRestore() {
         // Exercise Android's actual option parser, stopping before it creates an install session.
         val app = RuntimeEnvironment.getApplication()
@@ -42,7 +60,7 @@ class AdasInstallTest {
         }
         val problem = adasInstallProblem(failure.targetException.stackTraceToString())
         assertEquals(AdasProblem.InstallOption, problem)
-        for (reason in listOf(problem, AdasProblem.Install)) {
+        for (reason in listOf(problem, AdasProblem.Install, AdasProblem.ScenePause)) {
             val report = AdasReport(step = AdasStep.Error, problem = reason, backup = true)
             val reply = Parcel.obtain()
             try {

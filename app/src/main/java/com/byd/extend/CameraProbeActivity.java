@@ -11622,6 +11622,10 @@ public final class CameraProbeActivity extends ComponentActivity
             try {
                 JSONObject json = parsed;
                 String kind = json.optString("kind");
+                if ("helper_update_restart".equals(kind)) {
+                    if (productionUi != null) productionUi.setHelperUpdateRestart(json.optBoolean("required"));
+                    return;
+                }
                 if ("camera_geometry_snapshot".equals(kind)) {
                     org.json.JSONArray array = json.getJSONArray("sizes");
                     long[] sizes = new long[5];

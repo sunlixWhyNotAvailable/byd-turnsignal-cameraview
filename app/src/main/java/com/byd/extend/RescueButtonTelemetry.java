@@ -38,6 +38,8 @@ final class RescueButtonTelemetry {
         handler.post(() -> configureOnHandler(enabled));
     }
 
+    void stop() { configureOnHandler(false); }
+
     private void configureOnHandler(boolean enabled) {
         if (!enabled) {
             this.enabled = false;

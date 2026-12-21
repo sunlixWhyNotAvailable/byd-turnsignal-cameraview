@@ -67,6 +67,8 @@
     <string name="adas_space">"Недостатньо місця для пакета та резервної копії."</string>
     <string name="adas_download_error">"Не вдалося завантажити пакет ADAS."</string>
     <string name="adas_invalid">"Пакет ADAS не пройшов перевірку."</string>
+    <string name="adas_scene_pause">"Не вдалося призупинити сцену SR. Спробуйте ще раз."</string>
+    <string name="helper_update_restart">"Для завершення оновлення необхідно перезавантажити планшет."</string>
     <string name="adas_bad_backup">"Не вдалося створити або перевірити резервну копію."</string>
     <string name="adas_changed">"Встановлений пакет змінився. Перевірте його ще раз."</string>
     <string name="adas_error">"Не вдалося завершити операцію. Перевірте стан пакета й журнал."</string>

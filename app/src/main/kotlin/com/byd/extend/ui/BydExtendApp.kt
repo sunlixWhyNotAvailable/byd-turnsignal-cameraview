@@ -218,6 +218,9 @@ fun BydExtendApp(
             Column(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 AppHeader(state, strings, colors, dispatchAction, onSupport = openSupport)
+                if (state.helperUpdateRestart) {
+                    Text(strings.resource(R.string.helper_update_restart), color = colors.text, fontSize = 16.sp)
+                }
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     when (state.activeTab) {
                         RootTab.Signals -> SignalsScreen(

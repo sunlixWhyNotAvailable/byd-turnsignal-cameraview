@@ -24,6 +24,57 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], application = Application::class)
 class SrParkDeathTest {
+    @Test fun interruptedFirstAttachmentReusesOpenOwnerAndReportsRejectedRelease() {
+        val app = RuntimeEnvironment.getApplication()
+        val pm = shadowOf(app.packageManager)
+        pm.installPackage(android.content.pm.PackageInfo().apply {
+            packageName = SrWire.SR
+            longVersionCode = 103
+            lastUpdateTime = 251
+        })
+        val session = SrSession(app, Handler(Looper.getMainLooper()), { _, _, _ -> }, { _, _ -> })
+        val link = SrTransport(app, { _, _, _ -> fail() }, { _, _ -> fail() })
+        fun field(name: String) = SrSession::class.java.getDeclaredField(name).apply { isAccessible = true }
+        val stamp = SrSession::class.java.getDeclaredMethod("installedPackage").apply { isAccessible = true }.invoke(session)
+        val calls = java.util.concurrent.LinkedBlockingQueue<Int>()
+        val owner = object : Binder() {
+            override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+                calls.offer(code)
+                return false // Observe the real transaction order and force errors, never fake a successful reply.
+            }
+        }
+        val texture = SurfaceTexture(false)
+        val surface = Surface(texture)
+        try {
+            SrTransport::class.java.getDeclaredField("scene").apply { isAccessible = true }.set(link, owner)
+            field("transport").set(session, link)
+            field("installation").set(session, stamp)
+            link.attach(1L, SrSceneSettings(), surface, null, { false }) { false }
+            assertTrue(calls.isEmpty())
+            session.show(SrSession.Target(2, surface, SrSceneSettings()),
+                DistanceFrame.unavailable(0, 0, "test"), DistanceWidgetSettings(tabletSr = true))
+            assertEquals(SrWire.ATTACH, calls.poll(5, TimeUnit.SECONDS))
+            val released = java.util.concurrent.CompletableFuture<Exception?>()
+            val replacing = AdasHost::class.java.getDeclaredField("replacing").apply { isAccessible = true }
+            replacing.setBoolean(null, true)
+            try {
+                session.hideForOverlay(false)
+                session.hideForOverlay(true) // An overlay error must not consume the first failed RELEASE.
+                session.hide(true, onRelease = { released.complete(it) })
+            } finally { replacing.setBoolean(null, false) }
+            val failure = released.get(6, TimeUnit.SECONDS)
+            assertTrue(failure?.message.orEmpty().contains("SR rejected transaction ${SrWire.RELEASE}"))
+            val second = java.util.concurrent.CompletableFuture<Exception?>()
+            session.hide(true, onRelease = { second.complete(it) })
+            assertTrue(second.get(3, TimeUnit.SECONDS)?.message.orEmpty().contains("still retiring"))
+            assertEquals(1, calls.count { it == SrWire.RELEASE })
+        } finally {
+            session.shutdown()
+            surface.release()
+            texture.release()
+        }
+    }
+
     @Test fun tabletAndClusterShareOneEngineUntilReturningFromParkedLightToDark() {
         val app = RuntimeEnvironment.getApplication()
         val errors = mutableListOf<Exception>()

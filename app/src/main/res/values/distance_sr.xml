@@ -67,6 +67,8 @@
     <string name="adas_space">"Not enough space for the package and backup."</string>
     <string name="adas_download_error">"Could not download the ADAS package."</string>
     <string name="adas_invalid">"The ADAS package failed verification."</string>
+    <string name="adas_scene_pause">"Could not pause the SR scene. Try again."</string>
+    <string name="helper_update_restart">"Restart the tablet to finish updating."</string>
     <string name="adas_bad_backup">"Could not create or verify the backup."</string>
     <string name="adas_changed">"The installed package has changed. Check it again."</string>
     <string name="adas_error">"The operation failed. Check the package status and log."</string>

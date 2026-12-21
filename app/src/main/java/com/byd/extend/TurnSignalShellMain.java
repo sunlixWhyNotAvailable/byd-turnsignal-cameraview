@@ -39,6 +39,15 @@ public final class TurnSignalShellMain {
 
     private TurnSignalShellMain() {}
 
+    static void awaitTermination(ExecutorService worker) {
+        boolean interrupted = false;
+        while (!worker.isTerminated()) {
+            try { worker.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS); }
+            catch (InterruptedException ignored) { interrupted = true; }
+        }
+        if (interrupted) Thread.currentThread().interrupt();
+    }
+
     static String readCameraRendererMarker() throws Exception {
         JSONObject result = new JSONObject();
         result.put("path", "/collect2/autovideo/sdk/pano_sdk.txt");
@@ -172,9 +181,10 @@ public final class TurnSignalShellMain {
         private final CountDownLatch guardRuntimeStopped = new CountDownLatch(1);
         private boolean guardEventDrainPosted;
         private volatile boolean guardEventsClosed;
-        private boolean guardShutdownRequested;
-        private boolean guardShutdownFailed;
-        private boolean guardShutdownCompleted;
+        private final Object shutdownLock = new Object();
+        private volatile boolean shutdownRequested;
+        private String shutdownReason;
+        private boolean shutdownStarted;
         private long guardDetachGeneration;
         private IBinder callback;
         private IBinder.DeathRecipient callbackDeathRecipient;
@@ -258,41 +268,35 @@ public final class TurnSignalShellMain {
         }
 
         private void requestShutdown(String reason) {
+            synchronized (shutdownLock) {
+                if (shutdownRequested) return;
+                shutdownRequested = true;
+                shutdownReason = reason;
+            }
             tpms.stop();
-            rescueButtons.configure(false);
             guardEnabled = false;
             recoveryEnabled = false;
-            handler.post(() -> {
-                CameraRuntimeHost cameras = cameraRuntime;
-                if (cameras != null) cameras.shutdown();
-                cameraRuntime = null;
-                musicRuntime.stop();
-                reverseGearRuntime.stop();
-                reverseSteeringRuntime.stop();
-                warningRuntime.stop();
-                shutdownGuardForProcess(reason);
-            });
+            if (!handler.post(this::startShutdown)) {
+                emit("turn_guard_shutdown_failed", "operation", "dispatch_stop",
+                        "reason", "service_handler_rejected_shutdown");
+                // A quitting main loop owns cleanup in finally. A dead one cannot run callbacks.
+                synchronized (shutdownLock) {
+                    if (!shutdownStarted && !handler.getLooper().getThread().isAlive())
+                        avasCloseWorker.execute(this::startShutdown);
+                }
+            }
         }
 
         void stop() {
-            nonAvasStopped = true;
-            tpms.awaitStopped();
-            rescueButtons.configure(false);
-            CameraRuntimeHost cameras = cameraRuntime;
-            if (cameras != null) cameras.shutdown();
+            startShutdown();
             handler.removeCallbacks(recoveryRunnable);
             handler.removeCallbacks(wakeCheckRunnable);
             recoveryWorker.shutdownNow();
             enqueueSteeringCleanup(true);
             steeringReplayWorker.shutdown();
             clearCallback();
-            musicRuntime.stop();
-            reverseGearRuntime.stop();
-            reverseSteeringRuntime.stop();
-            warningRuntime.stop();
-            stopGuardForProcess();
-            closeAvasOnce();
-            avasCloseWorker.shutdownNow();
+            avasCloseWorker.shutdown();
+            awaitTermination(avasCloseWorker);
             saveAwakeSession();
         }
 
@@ -314,7 +318,7 @@ public final class TurnSignalShellMain {
                     adas.transact(data, reply, context, appUid, paused -> {
                         CameraRuntimeHost cameras = cameraRuntime;
                         if (cameras != null && !cameras.isStopped()) cameras.adasPackageChanging(paused);
-                    }, () -> nonAvasStopped, this::emit);
+                    }, () -> nonAvasStopped || shutdownRequested, this::emit);
                     return true;
                 }
                 if (code >= TurnSignalShellProtocol.TX_TPMS_READ && code <= TurnSignalShellProtocol.TX_TPMS_CHECK_VEHICLE) {
@@ -933,6 +937,7 @@ public final class TurnSignalShellMain {
 
         private synchronized void attachController(IBinder token, boolean requestedRecovery)
                 throws RemoteException {
+            if (shutdownRequested) throw new IllegalStateException("helper shutting down");
             if (token == null) throw new IllegalArgumentException("controller token is null");
             if (controllerToken != token) enqueueSteeringCleanup(true);
             boolean completedRecovery = controllerToken == null && recoveryEnabled;
@@ -947,6 +952,7 @@ public final class TurnSignalShellMain {
             handler.post(() -> {
                 musicRuntime.reconcilePowerState(
                         completedRecovery ? "controller_recovered" : "controller_attached");
+                if (shutdownRequested) return;
                 if (nonAvasStopped) {
                     nonAvasStopped = false;
                     if (!guardDetachPending) runtime.start();
@@ -1180,56 +1186,46 @@ public final class TurnSignalShellMain {
             return false;
         }
 
-        private void shutdownGuardForProcess(String reason) {
-            if (guardShutdownRequested) return;
-            guardShutdownRequested = true;
-            if (!runtime.shutdown(() -> {
-                guardRuntimeStopped.countDown();
-                if (!handler.post(() -> completeGuardShutdown(reason))) {
-                    queueGuardEvent("turn_guard_shutdown_finalize_dispatch_failed",
-                            new Object[]{"operation", "flush_terminal_events",
-                                    "reason", "service_handler_rejected_callback"});
-                }
-            })) {
-                guardShutdownFailed = true;
-                guardRuntimeStopped.countDown();
-                emit("turn_guard_shutdown_failed", "operation", "stop",
-                        "reason", "guard_handler_rejected_shutdown");
-                completeGuardShutdown(reason);
-            }
-        }
-
-        private void stopGuardForProcess() {
-            if (!guardShutdownRequested) {
-                guardShutdownRequested = true;
-                if (!runtime.shutdown(guardRuntimeStopped::countDown)) {
-                    guardShutdownFailed = true;
-                    guardRuntimeStopped.countDown();
+        private void startShutdown() {
+            synchronized (shutdownLock) {
+                if (shutdownStarted) return;
+                shutdownRequested = shutdownStarted = nonAvasStopped = true;
+                tpms.stop();
+                adas.stop();
+                rescueButtons.stop();
+                CameraRuntimeHost cameras = cameraRuntime;
+                if (cameras != null) cameras.shutdown();
+                cameraRuntime = null;
+                musicRuntime.stop();
+                reverseGearRuntime.stop();
+                Thread steering = reverseSteeringRuntime.stop();
+                warningRuntime.stop();
+                boolean dispatched = runtime.shutdown(guardRuntimeStopped::countDown);
+                if (!dispatched) {
                     emit("turn_guard_shutdown_failed", "operation", "stop",
                             "reason", "guard_handler_rejected_shutdown");
                 }
+                // The service Looper may already be closing. Never join the guard from itself.
+                avasCloseWorker.execute(() -> completeGuardShutdown(shutdownReason, dispatched, steering));
             }
-            awaitUninterruptibly(guardRuntimeStopped);
-            completeGuardShutdown(null);
         }
 
-        private void completeGuardShutdown(String reason) {
-            if (guardShutdownCompleted) return;
+        private void completeGuardShutdown(String reason, boolean dispatched, Thread steering) {
+            if (dispatched) awaitUninterruptibly(guardRuntimeStopped);
+            guardThread.quitSafely();
+            joinUninterruptibly(guardThread);
+            if (!dispatched) runtime.closeAfterGuardExit();
+            if (steering != null) joinUninterruptibly(steering);
+            musicRuntime.awaitStopped();
             closeAndDrainGuardEvents();
             if (reason != null) emit("shell_shutdown", "reason", reason);
             DiagnosticLogPolicy.flushOutput();
-            guardThread.quitSafely();
-            joinUninterruptibly(guardThread);
-            guardShutdownCompleted = true;
-            if (reason != null && !guardShutdownFailed) {
-                avasCloseWorker.execute(() -> {
-                    try {
-                        closeAvasOnce();
-                    } finally {
-                        tpms.awaitStopped();
-                        terminateProcessOnce();
-                    }
-                });
+            try {
+                closeAvasOnce();
+            } finally {
+                tpms.awaitStopped();
+                adas.awaitStopped();
+                if (reason != null) terminateProcessOnce();
             }
         }
 

@@ -11,7 +11,8 @@ import java.util.Properties
 /** Under the helper's private shell directory, separate from Extend settings and export cleanup. */
 internal class AdasStore(private val root: File, val target: AdasManifest? = null) {
     data class Snapshot(val key: String, val files: List<File>)
-    data class Pending(val action: AdasAction, val before: String, val after: String)
+    data class Pending(val action: AdasAction, val before: String, val after: String,
+                       val incomingRevision: Int? = null)
     private val original = File(root, "original")
     private val journal = File(root, "pending")
     val staged = File(root, "incoming.apk")
@@ -149,8 +150,13 @@ internal class AdasStore(private val root: File, val target: AdasManifest? = nul
 
     fun pending(): Pending {
         val props = Properties().apply { journal.inputStream().use { load(it) } }
-        return Pending(AdasAction.valueOf(props.getProperty("action")), props.getProperty("before"),
-            props.getProperty("after"))
+        val after = props.getProperty("after")
+        val revision = when {
+            after != INCOMING -> null
+            listOf("revision", "bytes", "digest").none { props.containsKey(it) } -> 1
+            else -> props.getProperty("revision")?.toIntOrNull()?.takeIf { it > 0 }
+        }
+        return Pending(AdasAction.valueOf(props.getProperty("action")), props.getProperty("before"), after, revision)
     }
 
     // Recovery only checks the installed APK. Never install a file based on journal metadata.

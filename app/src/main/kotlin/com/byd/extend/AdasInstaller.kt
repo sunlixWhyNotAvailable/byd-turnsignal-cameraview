@@ -7,6 +7,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.IOException
 import java.util.UUID
 
@@ -43,6 +44,14 @@ internal object AdasInstaller {
 
     fun refresh(context: Context, retry: Boolean = false) = submit(context, null, retry)
     fun cancelDownload(context: Context) = AdasDownload(context.applicationContext, ui).cancel()
+
+    @JvmStatic fun shutdown(context: Context) {
+        val transfer = AdasDownload(context.applicationContext, ui)
+        if (transfer.cancelOnShutdown()) {
+            // The observer may be gone. Only its serialized owner may clear the receipt.
+            scope.launch { lock.withLock { transfer.consumeCancellation() } }
+        }
+    }
 
     @JvmStatic fun downloadCompleted(context: Context, id: Long) {
         if (AdasDownload(context, ui).ownsCompletion(id) && !GuardRecovery.isUserShutdownActive(context))
@@ -96,6 +105,20 @@ internal object AdasInstaller {
         }
     }
 
+    internal fun nextAction(pending: Boolean, actual: AdasIdentity, inspected: AdasIdentity,
+                            requested: AdasAction?, saved: AdasAction?): AdasAction? {
+        if (!pending) return saved ?: requested
+        if (inspected != actual)
+            throw AdasFailure(AdasProblem.Changed, "ADAS changed during pending operation inspection")
+        if (inspected.kind == AdasKind.Unknown)
+            throw AdasFailure(AdasProblem.Unknown, "Cannot reconcile ADAS: ${inspected.blockReason}")
+        if (inspected.protected)
+            throw AdasFailure(AdasProblem.Protected, "Cannot reconcile ADAS: ${inspected.blockReason}")
+        if (requested != AdasAction.Recover && saved == null && !inspected.compatible)
+            throw AdasFailure(AdasProblem.Interrupted, "Pending ADAS transaction requires recovery")
+        return AdasAction.Recover
+    }
+
     private suspend fun run(context: Context, requested: AdasAction?, expected: AdasIdentity?, retry: Boolean,
                             confirmed: AdasManifest?) {
         val prefs = context.getSharedPreferences(AdasDownload.PREFS, 0)
@@ -115,9 +138,6 @@ internal object AdasInstaller {
         val inspected = readInstalled(context)
         ui.value = state.value.copy(backup = result.backup, pending = result.pending, cachedDigest = transfer.cachedDigest,
             installed = inspected)
-        if (result.pending && requested != AdasAction.Recover && saved == null) {
-            throw AdasFailure(AdasProblem.Interrupted, "Pending ADAS transaction requires recovery")
-        }
         val handedOff = prefs.getString("apply", null)
         if (handedOff != null && !result.pending) {
             // The guard may have completed while the app was gone. Never send Apply twice.
@@ -130,7 +150,7 @@ internal object AdasInstaller {
             ui.value = state.value.copy(step = AdasStep.Done, action = saved, problem = AdasProblem.None, cachedDigest = transfer.cachedDigest)
             return
         }
-        val action = if (result.pending) AdasAction.Recover else saved ?: requested
+        val action = nextAction(result.pending, actual, inspected, requested, saved)
         if (action == null || action == AdasAction.Recover && !result.pending) {
             // Reopening the screen must not erase a result delivered in the background.
             if (retry || state.value.busy)

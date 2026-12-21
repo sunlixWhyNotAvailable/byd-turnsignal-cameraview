@@ -53,7 +53,8 @@ final class TpmsHost {
             checkState.send(reply);
         } else if (ref.equals(owner)) {
             state.send(reply);
-        } else if (state != null && state.phase != Phase.DONE) {
+        } else if (state != null && state.phase != Phase.DONE
+                || code == TX_TPMS_STATUS && checkState != null && checkState.phase != Phase.DONE) {
             Result.progress(Phase.BUSY, -1).send(reply);
         } else if (code == TX_TPMS_STATUS) {
             interrupted().send(reply);
@@ -143,11 +144,6 @@ final class TpmsHost {
     // Never interrupt a diagnostic session between writes, default-session exit and readback.
     void awaitStopped() {
         stop();
-        boolean interrupted = false;
-        while (!worker.isTerminated()) {
-            try { worker.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS); }
-            catch (InterruptedException ignored) { interrupted = true; }
-        }
-        if (interrupted) Thread.currentThread().interrupt();
+        TurnSignalShellMain.awaitTermination(worker);
     }
 }

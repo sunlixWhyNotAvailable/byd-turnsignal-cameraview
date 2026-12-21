@@ -25,6 +25,7 @@ final class ReverseSteeringRuntime {
     private HandlerThread workerThread;
     private Handler worker;
     private boolean startRequested;
+    private boolean stopPosted;
     private boolean startedOnWorker;
     private boolean warned;
 
@@ -91,11 +92,11 @@ final class ReverseSteeringRuntime {
         }
     }
 
-    void stop() {
+    Thread stop() {
         synchronized (lifecycleLock) {
-            if (!startRequested) return;
             startRequested = false;
-            if (worker != null) worker.post(this::stopOnWorker);
+            if (worker != null && !stopPosted) stopPosted = worker.post(this::stopOnWorker);
+            return workerThread;
         }
     }
 
@@ -187,6 +188,7 @@ final class ReverseSteeringRuntime {
         HandlerThread finishedThread = null;
         boolean restart;
         synchronized (lifecycleLock) {
+            stopPosted = false;
             restart = startRequested;
             if (!restart) {
                 finishedThread = workerThread;

@@ -1,5 +1,5 @@
 (() => {
-  const WEB_REVISION = 24;
+  const WEB_REVISION = 25;
   const REVISION_HEADER = 'X-Byd-Viewer-Revision';
   const app = document.getElementById('app');
   // Keep the video on page composition only for desktop Firefox; mobile keeps its existing path.
@@ -1050,7 +1050,7 @@
         state.mainKey = '';
       }
       state.liveRequest = result.request;
-      if (provider === 'zrok' && !streamChanged && state.selectionPending && !currentSelectionWait()) {
+      if (!streamChanged && state.selectionPending && !currentSelectionWait()) {
         selectionWait = { stream: result.streamId, revision: selectionRevision, since: performance.now() };
       }
       state.status = result.status === 'ready' || !result.status ? 'preparing' : result.status;
@@ -1065,6 +1065,11 @@
       else if (!newLive) {
         console.warn('Could not switch live camera view', failure);
         if (currentSelectionWait() || livePlayer?.revision === selectionRevision) return;
+        if (!failure.statusCode && state.liveStreamId && state.firstLiveFrame) {
+          // The request may have reached the server. Let /status confirm it or the selection time out.
+          selectionWait = { stream: state.liveStreamId, revision: selectionRevision, since: performance.now() };
+          return;
+        }
         state.view = previousView;
         state.status = previousStatus;
         state.liveFailed = previousLiveFailed;
@@ -1611,6 +1616,10 @@
     const view = state.view;
     if (!force && pendingLivePlayer?.revision === revision && pendingLivePlayer.stream === stream) return;
     if (!force && !pendingLivePlayer && livePlayer?.stream === stream) {
+      if (livePlayer.switchFailure && currentSelectionWait() && state.selectionPending) {
+        checkSelection(livePlayer.switchFailure);
+        return;
+      }
       if (livePlayer.revision !== revision) {
         livePlayer.revision = revision;
         livePlayer.view = view;
@@ -1698,7 +1707,13 @@
     const fail = (cause, category = 'play') => {
       if (!current()) return;
       console.warn('Live playback failed', category, cause);
-      if (player.revision !== state.liveSelectionRevision || state.selectionFailed) return;
+      if (state.selectionFailed) return;
+      if (player.revision !== state.liveSelectionRevision) {
+        // The retained loader has stopped, but the new playlist may not yet be available.
+        if (player === livePlayer && player.stream === state.liveStreamId && state.selectionPending && !player.switchFailure)
+          player.switchFailure = cause || new Error(category);
+        return;
+      }
       if (currentSelectionWait() && state.selectionPending) {
         checkSelection(cause || new Error(category));
         return;
@@ -1720,7 +1735,8 @@
 
     video.onerror = () => {
       const cause = video.error;
-      if (player.nativeRecovery && cause?.code !== 3) {
+      const switching = state.selectionPending && (currentSelectionWait() || player.revision !== state.liveSelectionRevision);
+      if (player.nativeRecovery && !switching && cause?.code !== 3) {
         player.nativeRecovery(cause).then((recovered) => { if (!recovered && current()) fail(cause, 'load'); })
           .catch((error) => { console.warn('Native HLS recovery failed', error, cause); if (current()) fail(cause, 'load'); });
       } else fail(cause, cause?.code === 3 ? 'decode' : 'load');
@@ -1753,7 +1769,7 @@
           if (BydLiveRecovery.bufferedAt(nativeTarget, ranges)) {
             video.currentTime = nativeTarget;
             nativeTarget = null; player.nativeStarted = true;
-          } else if (player.nativeStarted && !pendingLivePlayer && !recoveryPending &&
+          } else if (player.nativeStarted && !state.selectionPending && !pendingLivePlayer && !recoveryPending &&
               !ranges.some((range) => range.start <= nativeTarget && range.end > nativeTarget)) {
             // Native HLS cannot request a fragment independently. Keep the old picture until
             // a fresh browser player is ready, without releasing the server/OEM camera lease.
@@ -1771,6 +1787,8 @@
             const oldestMs = firstDate ? Date.parse(firstDate[1]) : NaN;
             const presented = presentedProgramTime(player, video.currentTime);
             if (!current()) return true;
+            if (state.selectionPending && (currentSelectionWait() || player.revision !== state.liveSelectionRevision))
+              return false;
             if (!Number.isFinite(oldestMs) || !Number.isFinite(presented) || presented >= oldestMs) return false;
             console.warn('Native HLS expired media; staging current playlist', cause);
             reportSnapshot('expired', cause);
@@ -2021,7 +2039,7 @@
         state.selectionFailed = data.selectionFailed === true || currentSelectionWait()?.failed === true;
         if (state.selectionFailed) state.selectionPending = false;
         // Status can confirm a retained selection even if the /live response was lost.
-        if (provider === 'zrok' && streamId && state.firstLiveFrame && state.selectionPending && !currentSelectionWait())
+        if (streamId && state.firstLiveFrame && state.selectionPending && !currentSelectionWait())
           selectionWait = { stream: streamId, revision: selectionRevision, since: performance.now() };
         if (livePlayer && (state.selectionFailed || state.selectionPending &&
             (!Number.isFinite(state.selectionProgramTimeMs) || state.selectionSegment == null)))

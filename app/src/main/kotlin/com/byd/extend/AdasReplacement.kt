@@ -23,10 +23,13 @@ internal interface AdasDevice {
 internal class AdasReplacement(
     private val device: AdasDevice, private val store: AdasStore, private val stage: (AdasStep) -> Unit
 ) {
+    var acceptedExternalRevision: Int? = null
+        private set
+
     fun run(action: AdasAction, expected: AdasIdentity, prepareCandidate: () -> Unit) {
         if (action == AdasAction.Recover) {
             if (!store.interrupted) return
-            paused { recover(store.pending()) }
+            paused { recover(store.pending(), expected) }
             return
         }
         check(!store.interrupted) { "Previous ADAS transaction not reconciled" }
@@ -82,7 +85,10 @@ internal class AdasReplacement(
     private fun paused(work: () -> Unit) {
         var failure: Throwable? = null
         try {
-            device.pause()
+            try { device.pause() }
+            catch (error: Exception) {
+                throw AdasFailure(AdasProblem.ScenePause, "Could not pause SR before ADAS replacement", error)
+            }
             work()
         } catch (primary: Throwable) {
             failure = primary
@@ -118,9 +124,12 @@ internal class AdasReplacement(
             throw IOException("Package Manager readback mismatch: expected=$target actual=$current")
     }
 
-    private fun recover(entry: AdasStore.Pending) {
+    private fun recover(entry: AdasStore.Pending, inspected: AdasIdentity? = null) {
         stage(AdasStep.Rollback)
         val actual = device.current()
+        if (inspected != null && actual != inspected)
+            throw AdasFailure(AdasProblem.Changed, "ADAS changed before transaction recovery")
+        var external = false
         if (actual.kind != AdasKind.Missing) {
             // A late success or a rejected removal/update can already be safe. Never delete
             // an installed package on replay, even if its package name looks familiar.
@@ -129,9 +138,23 @@ internal class AdasReplacement(
             val previous = entry.before.takeIf { it.isNotEmpty() }?.let(store::open)
             when {
                 previous != null && store.matches(previous, hashes) -> requireInstalled(previous, hashes)
+                // Only on a later inspection. A different signed revision may have been installed
+                // manually. Never waive the exact byte check for either side of the transaction.
+                inspected != null && actual.compatible && !actual.protected &&
+                    (entry.incomingRevision != null && actual.revision != entry.incomingRevision ||
+                        entry.action == AdasAction.Restore && entry.after.startsWith("stock-") &&
+                            requireSnapshot(store.open(entry.after)).kind == AdasKind.Original) &&
+                    (previous == null || actual.revision != requireSnapshot(previous).revision) -> {
+                    device.preflight(actual, AdasAction.Recover)
+                    val archive = device.inspect(files.single())
+                    if (!archive.compatible || archive.version != actual.version || archive.revision != actual.revision)
+                        throw AdasFailure(AdasProblem.Verification, "External SR archive differs from installed revision")
+                    external = true
+                }
                 entry.after == AdasStore.INCOMING -> store.verifyCompletedInstall(actual, files.singleOrNull(), hashes)
                 else -> requireInstalled(store.open(entry.after), hashes)
             }
+            checkIdentity(actual)
         } else if (entry.before.isNotEmpty()) {
             val rollback = store.open(entry.before)
             requireSnapshot(rollback)
@@ -141,5 +164,6 @@ internal class AdasReplacement(
             requireInstalled(rollback)
         }
         store.finish()
+        if (external) acceptedExternalRevision = actual.revision
     }
 }

@@ -116,7 +116,7 @@ final class MusicMetadataRuntime {
     private boolean forcePending;
     private boolean published;
     private boolean writeInFlight;
-    private boolean terminalStop;
+    private volatile boolean terminalStop;
     private int lifecycleGeneration;
     private int progressGeneration;
     private SessionBinding progressSession;
@@ -738,13 +738,17 @@ final class MusicMetadataRuntime {
                 "error", error));
     }
 
+    // Called by the visualizer on the service loop or after that thread has exited.
     void stop() {
-        runOnHandler(() -> {
-            terminalStop = true;
-            enabled = false;
-            stopObservers("shutdown", awake);
-            if (!writeInFlight && queuedWrite == null) writerExecutor.shutdown();
-        });
+        if (terminalStop) return;
+        terminalStop = true;
+        enabled = false;
+        stopObservers("shutdown", awake);
+        writerExecutor.shutdown();
+    }
+
+    void awaitStopped() {
+        TurnSignalShellMain.awaitTermination(writerExecutor);
     }
 
     private void startObservers(String reason) {
@@ -989,7 +993,8 @@ final class MusicMetadataRuntime {
     }
 
     private void startNextWrite() {
-        if (writeInFlight || queuedWrite == null) return;
+        // Queue terminal cleanup behind the current write without waiting for a dying Looper.
+        if (queuedWrite == null || (writeInFlight && !terminalStop)) return;
         WriteRequest request = queuedWrite;
         queuedWrite = null;
         if (request.progressOnly) {
@@ -1045,12 +1050,16 @@ final class MusicMetadataRuntime {
             }
             String result = failure;
             ProgressWriteResult resultProgress = progressResult;
-            handler.post(() -> finishWrite(requestToRun, result, resultProgress));
+            if (!terminalStop && !handler.post(() -> finishWrite(requestToRun, result, resultProgress))) {
+                emit("music_operation_error", "operation", "metadata_write_completion",
+                        "reason", "service_handler_rejected_callback");
+            }
         });
     }
 
     void finishWrite(
             WriteRequest request, String failure, ProgressWriteResult progressResult) {
+        if (terminalStop) return;
         writeInFlight = false;
         boolean requestOwner = request.token == null
                 || request.token.equals(selectedToken) && sessions.get(request.token) != null
@@ -1081,7 +1090,6 @@ final class MusicMetadataRuntime {
             }
             if (queuedWrite != null) startNextWrite();
             else if (current) scheduleProgressRefresh(progressSession);
-            else if (terminalStop) writerExecutor.shutdown();
             return;
         }
         if (failure.isEmpty()) {
@@ -1122,8 +1130,6 @@ final class MusicMetadataRuntime {
         }
         if (queuedWrite != null) {
             startNextWrite();
-        } else if (terminalStop) {
-            writerExecutor.shutdown();
         } else if (failure.isEmpty() && current && !request.cleanup && request.snapshot.playing
                 && request.token != null) {
             SessionBinding binding = sessions.get(request.token);
