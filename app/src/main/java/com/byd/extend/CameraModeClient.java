@@ -181,7 +181,7 @@ public final class CameraModeClient implements AutoCloseable {
     }
 
     /** One temporary external-provider reference. It is never cached or replayed after failure. */
-    private static final class ExternalProvider implements AutoCloseable {
+    static final class ExternalProvider implements AutoCloseable {
         private final Object provider;
         private final Object attribution;
         private final boolean tagged;

@@ -41,17 +41,8 @@ final class HelperStartupDiagnostics {
             return null;
         }
 
-        // Called immediately after '&'. Preserve the service check result even if sleep succeeded.
         String registrationCheck() {
-            String intervals = this == GUARD ? "1 2 3" : "1 2 3 4 5 6";
-            return "child=$!; echo child_pid=$child; "
-                    + "for i in " + intervals + "; do service list 2>/dev/null | grep -Fq '" + service
-                    + ":' && break; sleep " + (this == GUARD ? "1" : "0.5") + "; done; "
-                    + "services=$(service list); list_rc=$?; echo service_list_exit=$list_rc; "
-                    + "if [ \"$list_rc\" = 0 ] && printf '%s\\n' \"$services\" | grep -Fq '" + service
-                    + ":'; then echo service_visible; else "
-                    + "if [ ! -d /proc/$child ]; then wait \"$child\"; echo child_exit=$?; fi; "
-                    + "echo service_unconfirmed; false; fi";
+            return HelperRegistration.valueOf(name()).registrationCheck();
         }
 
         String snapshotCommand(String apkPath) {

@@ -14,7 +14,6 @@ import android.view.Surface;
 import org.json.JSONObject;
 
 import java.io.RandomAccessFile;
-import java.lang.reflect.Method;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.text.SimpleDateFormat;
@@ -90,9 +89,7 @@ public final class StockAvmShellMain {
         CameraShellMain.startupStage("avm_windows_ready_binder_begin");
         binder.attachInterface(null, StockAvmShellProtocol.DESCRIPTOR);
         try {
-            Class<?> serviceManager = Class.forName("android.os.ServiceManager");
-            Method addService = serviceManager.getMethod("addService", String.class, IBinder.class);
-            addService.invoke(null, StockAvmShellProtocol.SERVICE_NAME, binder);
+            HelperLinks.publish(HelperRegistration.AVM, context, appUid, binder);
             CameraShellMain.startupStage("avm_binder_registered");
             System.out.println("READY pid=" + Process.myPid()
                     + " protocol=" + StockAvmShellProtocol.VERSION

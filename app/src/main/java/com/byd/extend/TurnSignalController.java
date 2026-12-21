@@ -16,7 +16,6 @@ import android.view.Surface;
 
 import org.json.JSONObject;
 
-import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
@@ -2243,9 +2242,10 @@ final class TurnSignalController {
             HelperStartupDiagnostics startup = new HelperStartupDiagnostics(
                     HelperStartupDiagnostics.Helper.GUARD, null);
             LocalAdbClient.Result launch = LocalAdbClient.executeAuthorized(
-                    context, launchCommand(context.getApplicationInfo().sourceDir,
-                            Process.myUid(), BuildConfig.VERSION_CODE, owner),
+                    context, HelperLinks.protect(HelperRegistration.GUARD, launchCommand(context.getApplicationInfo().sourceDir,
+                            Process.myUid(), BuildConfig.VERSION_CODE, owner)),
                     cancellationToken, this::emit);
+            HelperLinks.launched(HelperRegistration.GUARD, launch);
             if (launch.superseded) {
                 emit("authorization_superseded", "mode", mode.name(),
                         "next_mode", modeName(requestedForegroundMode()),
@@ -3248,8 +3248,7 @@ final class TurnSignalController {
     }
 
     static Ping probeGuard() throws Exception {
-        IBinder binder = (IBinder) Class.forName("android.os.ServiceManager")
-                .getMethod("getService", String.class).invoke(null, TurnSignalShellProtocol.SERVICE_NAME);
+        IBinder binder = HelperLinks.find(HelperRegistration.GUARD);
         return ping(binder);
     }
 
@@ -3283,9 +3282,7 @@ final class TurnSignalController {
         IBinder cached = helper;
         if (cached != null && cached.isBinderAlive()) return cached;
         try {
-            Class<?> manager = Class.forName("android.os.ServiceManager");
-            Method getService = manager.getMethod("getService", String.class);
-            return (IBinder) getService.invoke(null, TurnSignalShellProtocol.SERVICE_NAME);
+            return HelperLinks.find(HelperRegistration.GUARD);
         } catch (Throwable error) {
             primaryError = "service_manager_error: " + summary(error);
             return null;
@@ -3409,9 +3406,7 @@ final class TurnSignalController {
 
     private IBinder resolveCameraHelper() {
         try {
-            Class<?> manager = Class.forName("android.os.ServiceManager");
-            Method getService = manager.getMethod("getService", String.class);
-            return (IBinder) getService.invoke(null, CameraShellProtocol.SERVICE_NAME);
+            return HelperLinks.find(HelperRegistration.CAMERA);
         } catch (Throwable error) {
             emit("camera_shell_resolve_error", "error", summary(error));
             return null;
@@ -3465,9 +3460,7 @@ final class TurnSignalController {
 
     private IBinder resolveAvmShell() {
         try {
-            Class<?> manager = Class.forName("android.os.ServiceManager");
-            Method getService = manager.getMethod("getService", String.class);
-            return (IBinder) getService.invoke(null, StockAvmShellProtocol.SERVICE_NAME);
+            return HelperLinks.find(HelperRegistration.AVM);
         } catch (Throwable error) {
             emit("stock_avm_shell_resolve_error", "error", StockAvmShellProtocol.diagnostic(error));
             return null;
@@ -3574,8 +3567,12 @@ final class TurnSignalController {
         String command = avm ? avmLaunchCommand(apk, owner, BuildConfig.VERSION_CODE)
                 : cameraLaunchCommand(apk, owner, BuildConfig.VERSION_CODE,
                         previous == null ? 0 : previous.pid, previous == null ? 0 : previous.startTicks);
-        if (!cameraRuntimeHost) return LocalAdbClient.executeAuthorized(context, command, this::emit);
-        return launchShellProcess(command, avm);
+        HelperRegistration role = avm ? HelperRegistration.AVM : HelperRegistration.CAMERA;
+        command = HelperLinks.protect(role, command);
+        LocalAdbClient.Result result = cameraRuntimeHost ? launchShellProcess(command, avm)
+                : LocalAdbClient.executeAuthorized(context, command, this::emit);
+        HelperLinks.launched(role, result);
+        return result;
     }
 
     private synchronized java.util.concurrent.CompletableFuture<LocalAdbClient.Result> launchCameraAsync(
@@ -4801,10 +4798,7 @@ final class TurnSignalController {
                 + "CLASSPATH=" + apk + " setsid app_process /system/bin --nice-name=" + process + " "
                 + StockAvmShellProtocol.HELPER_CLASS + " " + appUid + " " + versionCode
                 + " </dev/null >>" + StockAvmShellProtocol.LOG_PATH + " 2>&1 & "
-                + "byd_launch_pid=$!; byd_launch_start=$(awk '{print $22}' /proc/$byd_launch_pid/stat); "
-                + "echo byd_launch_identity=$byd_launch_pid:$byd_launch_start; "
-                + "for i in 1 2 3; do service list 2>/dev/null | grep -q "
-                + StockAvmShellProtocol.SERVICE_NAME + " && break; sleep 1; done; fi";
+                + HelperRegistration.RECEIPT_COMMAND + HelperRegistration.AVM.cameraWait() + "; fi";
     }
 
     private synchronized void installHelper(IBinder value, int pid) throws Exception {

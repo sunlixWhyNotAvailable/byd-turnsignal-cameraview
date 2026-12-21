@@ -69,9 +69,10 @@ public final class CameraViewingShellClient implements AutoCloseable {
                     stopObsoleteHelper(identity.pid);
                 }
                 LocalAdbClient.Result launched = LocalAdbClient.executeAuthorized(context,
-                        launchCommand(context, ownerUid, apkIdentity), (kind, fields) ->
+                        HelperLinks.protect(HelperRegistration.VIEWING, launchCommand(context, ownerUid, apkIdentity)), (kind, fields) ->
                                 CameraViewingDiagnostics.detail("helper_launch_transport", "shared",
                                         java.util.Arrays.toString(AdbRecoveryDiagnostics.transportFields(kind, fields))));
+                HelperLinks.launched(HelperRegistration.VIEWING, launched);
                 String launchDetail = launched == null ? "missing_result" :
                         "ok=" + launched.ok + " command_read_timeout=" + launched.commandReadTimeout
                                 + " authorization_required=" + launched.authorizationRequired
@@ -79,7 +80,7 @@ public final class CameraViewingShellClient implements AutoCloseable {
                                 + " error=" + launched.error + " output=" + launched.output;
                 CameraViewingDiagnostics.detail("helper_launch_result", "shared", launchDetail);
                 if (launched == null || launched.authorizationRequired || launched.superseded
-                        || (!launched.ok && !launched.commandReadTimeout))
+                        || (!launched.ok && !launched.commandReadTimeout && !HelperRegistration.started(launched)))
                     throw new IllegalStateException("viewing helper launch not confirmed: " + launchDetail);
                 // The detached process can become ready even when the shell reply times out.
                 try {
@@ -325,9 +326,7 @@ public final class CameraViewingShellClient implements AutoCloseable {
     }
 
     private void registerCameraViewingHelper(IBinder candidate, int pid) throws Exception {
-        IBinder cameraHost = (IBinder) Class.forName("android.os.ServiceManager")
-                .getMethod("getService", String.class)
-                .invoke(null, TurnSignalShellProtocol.SERVICE_NAME);
+        IBinder cameraHost = HelperLinks.find(HelperRegistration.GUARD);
         if (!TurnSignalController.ping(cameraHost).healthy())
             throw new IllegalStateException("camera helper unavailable for viewing registration");
         Parcel data = Parcel.obtain(), reply = Parcel.obtain();
@@ -355,9 +354,7 @@ public final class CameraViewingShellClient implements AutoCloseable {
                 + " setsid app_process /system/bin --nice-name=" + CameraViewingShellProtocol.PROCESS_NAME
                 + " " + CameraViewingShellProtocol.MAIN_CLASS + " " + appUid + " "
                 + shellQuote(identity) + " </dev/null >>" + CameraViewingShellProtocol.LOG_PATH
-                + " 2>&1 & for i in 1 2 3 4 5 6; do service list 2>/dev/null | grep -q '"
-                + CameraViewingShellProtocol.SERVICE_NAME + "' && break; sleep 0.5; done; service list 2>/dev/null | grep -q '"
-                + CameraViewingShellProtocol.SERVICE_NAME + "'";
+                + " 2>&1 & " + HelperRegistration.VIEWING.registrationCheck();
     }
 
     static String stopObsoleteHelperCommand(int pid) {
@@ -375,9 +372,7 @@ public final class CameraViewingShellClient implements AutoCloseable {
     }
 
     private static IBinder resolve() throws Exception {
-        return (IBinder) Class.forName("android.os.ServiceManager")
-                .getMethod("getService", String.class)
-                .invoke(null, CameraViewingShellProtocol.SERVICE_NAME);
+        return HelperLinks.find(HelperRegistration.VIEWING);
     }
 
     private static void observe(IBinder target, IBinder callback) throws Exception {

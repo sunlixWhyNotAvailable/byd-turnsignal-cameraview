@@ -203,6 +203,7 @@ public final class MotionDetectorShellMain {
     private boolean warningWindowPending;
     private volatile boolean warningWindowDrawn;
     private boolean shuttingDown;
+    private boolean retiringWorker;
     private volatile boolean workerBound;
     private volatile boolean workerBinding;
     private volatile IBinder telemetryHost;
@@ -616,9 +617,12 @@ public final class MotionDetectorShellMain {
     }
 
     private void publish() throws Exception {
-        Class<?> serviceManager = Class.forName("android.os.ServiceManager");
-        serviceManager.getMethod("addService", String.class, IBinder.class)
-                .invoke(null, MotionDetectorProtocol.SERVICE_NAME, binder);
+        HelperLinks.publish(HelperRegistration.MOTION, systemContext, appUid, binder, () -> {},
+                reason -> control.post(() -> {
+                    retiringWorker = true;
+                    if (sessionId == null) System.exit(0);
+                    else suspendForExplicitShutdown(sessionId, reason);
+                }));
         System.out.println("motion_worker_ready uid=" + Process.myUid() + " pid=" + Process.myPid()
                 + " protocol=" + MotionDetectorProtocol.VERSION);
         System.out.flush();
@@ -697,12 +701,14 @@ public final class MotionDetectorShellMain {
                         if (json == null || json.length() > 8192 || data.dataAvail() != 0)
                             throw new IllegalArgumentException("invalid storage payload");
                         MotionConfig desired = MotionConfig.parse(json);
+                        HelperLinks.motionSuspended(false);
                         callControl(() -> { ensureOemRetention(); oemRetention.configure(desired); return true; });
                         reply.writeNoException();
                         return true;
                     }
                     case MotionDetectorProtocol.TX_SUSPEND_STORAGE: {
                         if (data.dataAvail() != 0) throw new IllegalArgumentException("unexpected suspend payload");
+                        HelperLinks.motionSuspended(true);
                         callControl(() -> { ensureOemRetention(); oemRetention.suspend(); return true; });
                         reply.writeNoException();
                         return true;
@@ -775,6 +781,7 @@ public final class MotionDetectorShellMain {
                                 || configureCallback == null || !configureCallback.isBinderAlive()
                                 || data.dataAvail() != 0)
                             throw new IllegalArgumentException("invalid Motion config request");
+                        HelperLinks.motionSuspended(false);
                         ConfigureResult configured = callControl(
                                 () -> configureOnControl(configJson, configureCallback, requestToken));
                         reply.writeNoException();
@@ -898,6 +905,7 @@ public final class MotionDetectorShellMain {
                         if (!MotionDetectorProtocol.validSession(id) || !validReason(reason)
                                 || data.dataAvail() != 0)
                             throw new IllegalArgumentException("invalid Motion shutdown request");
+                        HelperLinks.motionSuspended(true);
                         int accepted = callControl(() -> suspendForExplicitShutdown(id, reason));
                         reply.writeNoException();
                         reply.writeInt(accepted);
@@ -2438,7 +2446,7 @@ public final class MotionDetectorShellMain {
     }
 
     private void setMotionTelemetryDemand(String id, boolean enabled) throws Exception {
-        IBinder guard = serviceBinder(TurnSignalShellProtocol.SERVICE_NAME);
+        IBinder guard = HelperLinks.find(HelperRegistration.GUARD);
         if (guard == null) throw new IllegalStateException("Motion telemetry helper is unavailable");
         Parcel data = Parcel.obtain(), reply = Parcel.obtain();
         try {
@@ -3241,7 +3249,7 @@ public final class MotionDetectorShellMain {
     private boolean cameraOperation(int operation, String id, Surface detector,
             Surface[] recording, int requestId) throws Exception {
         if (Process.myUid() != 2000) throw new SecurityException("camera Surface routing requires shell UID");
-        IBinder cameraHost = serviceBinder(TurnSignalShellProtocol.SERVICE_NAME);
+        IBinder cameraHost = HelperLinks.find(HelperRegistration.GUARD);
         if (cameraHost == null) throw new IllegalStateException("existing camera owner service is unavailable");
         Parcel data = Parcel.obtain(), reply = Parcel.obtain();
         try {
@@ -4742,6 +4750,10 @@ public final class MotionDetectorShellMain {
         wakeRecoveryTailGeneration = 0;
         recordingTailDeadlineElapsedMs = 0L;
         sessionId = null;
+        if (retiringWorker) {
+            System.exit(0);
+            return;
+        }
         completeModeChange();
         state = finishedState;
         ManualCheck teardownCheck = manualCheck;
@@ -5311,10 +5323,6 @@ public final class MotionDetectorShellMain {
                 && reason.matches("[A-Za-z0-9_.-]*");
     }
 
-    private static IBinder serviceBinder(String name) throws Exception {
-        return (IBinder) Class.forName("android.os.ServiceManager")
-                .getMethod("getService", String.class).invoke(null, name);
-    }
 
     private static String summary(Throwable error) {
         Throwable cause = error;

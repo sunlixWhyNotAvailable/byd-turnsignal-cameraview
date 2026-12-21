@@ -170,6 +170,7 @@ final class GuardRecovery {
         context.getSharedPreferences("settings", Context.MODE_PRIVATE).edit()
                 .putBoolean(KEY_USER_SHUTDOWN, active).commit();
         setSessionActive(sessionPreferences(context), bootCount(context), !active);
+        HelperBroker.shutdownChanged(active);
         schedule(context);
     }
 

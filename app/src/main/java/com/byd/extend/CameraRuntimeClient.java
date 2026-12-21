@@ -251,8 +251,7 @@ final class CameraRuntimeClient {
         if (detached) return unavailable("camera runtime client detached");
         if (camera != null && camera.isBinderAlive() && (!reconcilePackage || packageRefreshDeferred)) return true;
         try {
-            IBinder candidate = (IBinder) Class.forName("android.os.ServiceManager")
-                    .getMethod("getService", String.class).invoke(null, TurnSignalShellProtocol.SERVICE_NAME);
+            IBinder candidate = HelperLinks.find(HelperRegistration.GUARD);
             // A retained host may belong to the previous APK. The existing launcher replaces it.
             TurnSignalController.Ping ping = TurnSignalController.ping(candidate);
             if (!ping.healthy()) {

@@ -5,7 +5,6 @@ import android.os.IBinder;
 import android.os.Parcel;
 import android.os.SystemClock;
 
-import java.lang.reflect.Method;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.BiConsumer;
@@ -139,8 +138,9 @@ final class AvasRecoveryDaemonController implements AutoCloseable {
         HelperStartupDiagnostics startup = new HelperStartupDiagnostics(
                 HelperStartupDiagnostics.Helper.KEEPALIVE, request.id);
         LocalAdbClient.Result launch = LocalAdbClient.executeAuthorized(
-                context, launchCommand(context.getApplicationInfo().sourceDir,
-                        android.os.Process.myUid(), apkIdentity, recovery, recording, keepWifi, request), this::emit);
+                context, HelperLinks.protect(HelperRegistration.KEEPALIVE, launchCommand(context.getApplicationInfo().sourceDir,
+                        android.os.Process.myUid(), apkIdentity, recovery, recording, keepWifi, request)), this::emit);
+        HelperLinks.launched(HelperRegistration.KEEPALIVE, launch);
         if (!isCurrent(true, generation)) {
             DaemonPing staleLaunch = ping(resolve());
             if (staleLaunch.binder != null) control(staleLaunch.binder, false, true, false, false,
@@ -211,7 +211,7 @@ final class AvasRecoveryDaemonController implements AutoCloseable {
     }
 
     static boolean shouldAwaitReadiness(LocalAdbClient.Result launch) {
-        return launch.ok || launch.commandReadTimeout;
+        return launch.ok || launch.commandReadTimeout || HelperRegistration.started(launch);
     }
 
     static DaemonPing awaitReadiness(LocalAdbClient.Result launch, String expectedIdentity,
@@ -373,9 +373,7 @@ final class AvasRecoveryDaemonController implements AutoCloseable {
     }
 
     private static IBinder lookupDaemon() throws Exception {
-        Method getService = Class.forName("android.os.ServiceManager")
-                .getMethod("getService", String.class);
-        return (IBinder) getService.invoke(null, AvasRecoveryDaemonProtocol.SERVICE_NAME);
+        return HelperLinks.find(HelperRegistration.KEEPALIVE);
     }
 
     private static IBinder resolve() {

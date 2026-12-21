@@ -211,8 +211,7 @@ public final class RemoteCameraSource implements AutoCloseable {
     public synchronized boolean isCabinMirrored() { return mirrorCabin; }
 
     private IBinder findHost() throws Exception {
-        IBinder candidate = (IBinder) Class.forName("android.os.ServiceManager")
-                .getMethod("getService", String.class).invoke(null, TurnSignalShellProtocol.SERVICE_NAME);
+        IBinder candidate = HelperLinks.find(HelperRegistration.GUARD);
         TurnSignalController.Ping ping = TurnSignalController.ping(candidate);
         if (!ping.healthy()) throw new IllegalStateException("camera helper compatibility check failed: " + ping.error);
         return candidate;

@@ -36,6 +36,15 @@ public class MotionDetectorClientTest {
         assertFalse(MotionDetectorClient.validConfiguredSession("", disabled, 2));
     }
 
+    @Test public void disabledLaunchChecksProcessAndBothStoresBeforeAcknowledgingIdle() {
+        String command = MotionDetectorClient.unlessMotionIdle("start_worker", 10112);
+        assertTrue(command.contains("\"ownerUid\":10112,\"enabled\":false"));
+        assertTrue(command.contains("! -e " + MotionDetectorProtocol.CONFIG_PATH));
+        assertTrue(command.contains("! -e " + MotionDetectorProtocol.STATE_ROOT + "/oem-retention.json"));
+        assertTrue(command.contains("! pidof " + MotionDetectorProtocol.PROCESS_NAME));
+        assertTrue(command.endsWith("then echo motion_idle; else start_worker; fi"));
+    }
+
     @Test public void enabledCompletionStillRequiresAnAuthenticatedSession() throws Exception {
         String enabled = MotionConfig.parse("{\"warning\":true,\"warningWithRecording\":false}").toJson();
         String session = java.util.UUID.randomUUID().toString().replace("-", "");

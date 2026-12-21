@@ -106,10 +106,8 @@ public final class AvasRecoveryShellMain {
                 }
             }, "diagnostic-logcat-stop"));
             settings.putInt(AvasRecoveryDaemonProtocol.ENABLED_SETTING, 1);
-            Method addService = Class.forName("android.os.ServiceManager")
-                    .getMethod("addService", String.class, IBinder.class);
             System.err.println("helper_register_begin");
-            addService.invoke(null, AvasRecoveryDaemonProtocol.SERVICE_NAME, binder);
+            HelperLinks.publish(HelperRegistration.KEEPALIVE, context, appUid, binder);
             System.err.println("helper_register_returned");
             journal("daemon_start", "app_uid", appUid, "apk_identity", apkIdentity,
                     "keep_wifi_car_off", keepWifiCarOff, "recording_requested", recording,

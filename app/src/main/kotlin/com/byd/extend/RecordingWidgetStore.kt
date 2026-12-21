@@ -44,8 +44,7 @@ internal object RecordingWidgetStore {
         val data = android.os.Parcel.obtain()
         val reply = android.os.Parcel.obtain()
         try {
-            val helper = Class.forName("android.os.ServiceManager").getMethod("getService", String::class.java)
-                .invoke(null, TurnSignalShellProtocol.SERVICE_NAME) as? android.os.IBinder ?: return
+            val helper = HelperLinks.find(HelperRegistration.GUARD) ?: return
             data.writeInterfaceToken(TurnSignalShellProtocol.DESCRIPTOR)
             data.writeBundle(provider(context, null))
             check(helper.transact(TurnSignalShellProtocol.TX_RECORDING_WIDGET_REFRESH, data, reply, 0)) { "Widget update rejected" }

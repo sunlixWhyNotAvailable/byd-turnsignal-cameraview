@@ -90,10 +90,8 @@ public final class CameraViewingShellMain implements AutoCloseable {
     }
 
     private void publish() throws Exception {
-        Class.forName("android.os.ServiceManager")
-                .getMethod("addService", String.class, IBinder.class)
-                .invoke(null, CameraViewingShellProtocol.SERVICE_NAME, binder);
-        runtime.setListener(this::publishSnapshot);
+        HelperLinks.publish(HelperRegistration.VIEWING, shellContext.systemContext(), ownerUid, binder,
+                () -> runtime.setListener(this::publishSnapshot), reason -> binder.scheduleStop());
         System.out.println("camera_viewing_worker_ready uid=" + Process.myUid() + " pid=" + Process.myPid()
                 + " protocol=" + CameraViewingShellProtocol.VERSION);
         System.out.flush();

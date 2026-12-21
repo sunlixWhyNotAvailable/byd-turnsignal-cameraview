@@ -88,12 +88,10 @@ public final class TurnSignalShellMain {
         binder.attachInterface(null, TurnSignalShellProtocol.DESCRIPTOR);
         Throwable primary = null;
         try {
-            Class<?> serviceManager = Class.forName("android.os.ServiceManager");
-            Method addService = serviceManager.getMethod("addService", String.class, IBinder.class);
             System.err.println("helper_register_begin");
-            addService.invoke(null, TurnSignalShellProtocol.SERVICE_NAME, binder);
+            HelperLinks.publish(HelperRegistration.GUARD, context, appUid, binder, binder::start,
+                    binder::requestShutdown);
             System.err.println("helper_register_returned");
-            binder.start();
             System.out.println("READY pid=" + Process.myPid()
                     + " protocol=" + TurnSignalShellProtocol.VERSION
                     + " build=" + versionCode);
@@ -257,6 +255,23 @@ public final class TurnSignalShellMain {
             } else {
                 emit("avas_error", "stage", "initialize", "error", avasInitializationError);
             }
+        }
+
+        private void requestShutdown(String reason) {
+            tpms.stop();
+            rescueButtons.configure(false);
+            guardEnabled = false;
+            recoveryEnabled = false;
+            handler.post(() -> {
+                CameraRuntimeHost cameras = cameraRuntime;
+                if (cameras != null) cameras.shutdown();
+                cameraRuntime = null;
+                musicRuntime.stop();
+                reverseGearRuntime.stop();
+                reverseSteeringRuntime.stop();
+                warningRuntime.stop();
+                shutdownGuardForProcess(reason);
+            });
         }
 
         void stop() {
@@ -750,21 +765,8 @@ public final class TurnSignalShellMain {
                     return true;
                 }
                 if (code == TurnSignalShellProtocol.TX_SHUTDOWN) {
-                    tpms.stop();
-                    rescueButtons.configure(false);
-                    guardEnabled = false;
-                    recoveryEnabled = false;
+                    requestShutdown("controller_request");
                     reply.writeNoException();
-                    handler.post(() -> {
-                        CameraRuntimeHost cameras = cameraRuntime;
-                        if (cameras != null) cameras.shutdown();
-                        cameraRuntime = null;
-                        musicRuntime.stop();
-                        reverseGearRuntime.stop();
-                        reverseSteeringRuntime.stop();
-                        warningRuntime.stop();
-                        shutdownGuardForProcess("controller_request");
-                    });
                     return true;
                 }
                 if (code == TurnSignalShellProtocol.TX_SHUTDOWN_KEEPING_AVAS) {

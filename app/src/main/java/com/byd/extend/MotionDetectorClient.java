@@ -364,7 +364,7 @@ public final class MotionDetectorClient implements AutoCloseable, MotionMediaLib
                                 + "check-up cannot interrupt it; reopen the application to complete normal worker recovery");
                     retireObsoleteWorker(requestGeneration, candidate, identity);
                 }
-                candidate = resolveOrLaunchWorker(replaceObsolete ? "media" : "check");
+                candidate = resolveOrLaunchWorker(replaceObsolete ? "media" : "check", false);
                 worker = candidate;
                 return candidate;
             }
@@ -423,7 +423,15 @@ public final class MotionDetectorClient implements AutoCloseable, MotionMediaLib
                 if (!matchesCurrentApk(identity)) {
                     retireObsoleteWorker(generation, candidate, identity);
                     if (!isCurrentRequest(generation)) return;
-                    candidate = resolveOrLaunchWorker("configure:" + requestToken);
+                    MotionConfig requested = MotionConfig.parse(requestedConfig);
+                    boolean off = !requested.requiresHelper() && !requested.oemCleanup;
+                    candidate = resolveOrLaunchWorker("configure:" + requestToken, off);
+                    if (off && candidate == null) {
+                        reportRequestStatus(generation, "configured_disabled",
+                                "no worker or saved Motion/storage work", SystemClock.elapsedRealtime());
+                        reportRequestConfigured(generation, requestToken, false);
+                        return;
+                    }
                     identity = readIdentity(candidate);
                 }
             }
@@ -821,7 +829,7 @@ public final class MotionDetectorClient implements AutoCloseable, MotionMediaLib
         return target;
     }
 
-    private IBinder resolveOrLaunchWorker(String operation) throws Exception {
+    private IBinder resolveOrLaunchWorker(String operation, boolean off) throws Exception {
         // Retirement may race another client restoring the service; resolve the endpoint again.
         IBinder candidate = resolveWorker();
         WorkerIdentity identity = readIdentity(candidate);
@@ -837,10 +845,22 @@ public final class MotionDetectorClient implements AutoCloseable, MotionMediaLib
             throw new IllegalStateException("Motion endpoint still responds without current APK identity: "
                     + detail);
         }
-        return launchWorker(operation);
+        return launchWorker(operation, off);
     }
 
-    private IBinder launchWorker(String operation) throws IOException {
+    // The shell owns persisted state. Absence from the service list alone cannot acknowledge OFF.
+    static String unlessMotionIdle(String launch, int uid) {
+        String file = MotionDetectorProtocol.STATE_ROOT + "/oem-retention.json";
+        // Only the exact disabled snapshot written by this installation can count as idle.
+        String disabled = "grep -Eq '^\\{\"version\":1,\"ownerUid\":" + uid
+                + ",\"enabled\":false,\"sd\":(true|false),\"limitGb\":[0-9]+,\"suspended\":(true|false)\\}$' " + file;
+        return "if [ ! -e " + MotionDetectorProtocol.CONFIG_PATH + " ] && { [ ! -e "
+                + file + " ] || " + disabled + "; } && ! pidof "
+                + MotionDetectorProtocol.PROCESS_NAME + " >/dev/null; then echo motion_idle; else "
+                + launch + "; fi";
+    }
+
+    private IBinder launchWorker(String operation, boolean off) throws IOException {
         String reference = "motion-launch-" + UUID.randomUUID();
         java.util.function.BiConsumer<String, Object[]> diagnostics = (event, fields) -> {
             Object[] safe = AdbRecoveryDiagnostics.transportFields(event, fields);
@@ -855,14 +875,19 @@ public final class MotionDetectorClient implements AutoCloseable, MotionMediaLib
                 HelperStartupDiagnostics.Helper.MOTION, reference);
         LocalAdbClient.Result launched = null;
         try {
-            launched = LocalAdbClient.executeAuthorized(context, launchCommand(context), diagnostics);
+            String command = launchCommand(context);
+            launched = LocalAdbClient.executeAuthorized(context,
+                    HelperLinks.protect(HelperRegistration.MOTION, off
+                            ? unlessMotionIdle(command, android.os.Process.myUid()) : command), diagnostics);
+            if (off && launched.ok && "motion_idle".equals(launched.output.trim())) return null;
+            HelperLinks.launched(HelperRegistration.MOTION, launched);
             IOException launchFailure = launched.ok ? null : new IOException(
                     "ADB launch: " + AdbRecoveryDiagnostics.safeText(launched.error)
                             + "; exit_code=" + launched.exitCode
                             + "; transport_unavailable=" + launched.transportUnavailable
                             + "; command_read_timeout=" + launched.commandReadTimeout
                             + "; output=" + AdbRecoveryDiagnostics.safeText(launched.output), launched.cause);
-            if (launchFailure != null && !launched.commandReadTimeout) {
+            if (launchFailure != null && !launched.commandReadTimeout && !HelperRegistration.started(launched)) {
                 try { inspectWorker(startup); }
                 catch (Exception lookup) { launchFailure.addSuppressed(lookup); }
                 throw launchFailure;
@@ -1069,12 +1094,7 @@ public final class MotionDetectorClient implements AutoCloseable, MotionMediaLib
     }
 
     private static IBinder resolveWorker() throws Exception {
-        return service(MotionDetectorProtocol.SERVICE_NAME);
-    }
-
-    private static IBinder service(String name) throws Exception {
-        return (IBinder) Class.forName("android.os.ServiceManager")
-                .getMethod("getService", String.class).invoke(null, name);
+        return HelperLinks.find(HelperRegistration.MOTION);
     }
 
     private boolean isCurrent(String id) {

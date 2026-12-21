@@ -68,10 +68,7 @@ public final class CameraShellMain {
                 startupStage("windows_ready_binder_begin");
                 binder.attachInterface(null, CameraShellProtocol.DESCRIPTOR);
                 try {
-                    Class<?> serviceManager = Class.forName("android.os.ServiceManager");
-                    Method addService = serviceManager.getMethod(
-                            "addService", String.class, IBinder.class);
-                    addService.invoke(null, CameraShellProtocol.SERVICE_NAME, binder);
+                    HelperLinks.publish(HelperRegistration.CAMERA, context, appUid, binder);
                     startupStage("binder_registered");
                     System.out.println("READY pid=" + Process.myPid()
                             + " protocol=" + CameraShellProtocol.VERSION

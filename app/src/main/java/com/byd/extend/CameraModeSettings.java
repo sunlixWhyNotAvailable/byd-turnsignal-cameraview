@@ -44,6 +44,8 @@ public final class CameraModeSettings extends ContentProvider {
     @Override public boolean onCreate() { return true; }
 
     @Override public Bundle call(String method, String arg, Bundle extras) {
+        if (HelperBroker.METHOD.equals(method))
+            return HelperBroker.call(getContext(), getCallingPackage(), arg, extras);
         if (METHOD_BLIND_WINDOWS.equals(method))
             return connectBlindWindows(extras);
         if (METHOD_COMPLETE_RECORDING.equals(method)) verifyMotionCaller();
@@ -243,8 +245,7 @@ public final class CameraModeSettings extends ContentProvider {
         if (events == null) throw new IllegalArgumentException("missing blind-window callback");
         // Authenticate against the current camera shell before constructing any app-owned window.
         try {
-            IBinder shell = (IBinder) Class.forName("android.os.ServiceManager")
-                    .getMethod("getService", String.class).invoke(null, CameraShellProtocol.SERVICE_NAME);
+            IBinder shell = HelperLinks.find(HelperRegistration.CAMERA);
             if (shell == null || TurnSignalController.readCameraHelperPid(shell) != pid)
                 throw new SecurityException("caller is not the registered camera shell");
             Bundle result = new Bundle();
@@ -256,16 +257,13 @@ public final class CameraModeSettings extends ContentProvider {
         }
     }
 
-    private IBinder registered(String service) throws Exception {
-        return (IBinder) Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, service);
-    }
 
     private void verifyRuntimeCaller() {
         getContext().enforceCallingPermission(Manifest.permission.DUMP, "widget requires DUMP");
         Parcel data = Parcel.obtain(), reply = Parcel.obtain();
         try {
             if (Binder.getCallingUid() != 2000) throw new SecurityException("widget requires shell UID");
-            IBinder helper = registered(TurnSignalShellProtocol.SERVICE_NAME);
+            IBinder helper = HelperLinks.find(HelperRegistration.GUARD);
             if (helper == null) throw new SecurityException("registered runtime missing");
             data.writeInterfaceToken(TurnSignalShellProtocol.DESCRIPTOR);
             if (!helper.transact(TurnSignalShellProtocol.TX_PING, data, reply, 0))
@@ -290,7 +288,7 @@ public final class CameraModeSettings extends ContentProvider {
         getContext().enforceCallingPermission(Manifest.permission.DUMP, "recording completion requires DUMP");
         try {
             if (Binder.getCallingUid() != 2000) throw new SecurityException("recording completion requires shell UID");
-            IBinder worker = registered(MotionDetectorProtocol.SERVICE_NAME);
+            IBinder worker = HelperLinks.find(HelperRegistration.MOTION);
             if (MotionDetectorClient.verifiedWorkerPid(worker,
                     CameraViewingShellProtocol.currentApkIdentity(getContext())) != Binder.getCallingPid())
                 throw new SecurityException("recording completion worker mismatch");
@@ -316,9 +314,7 @@ public final class CameraModeSettings extends ContentProvider {
             if (app.uid != Process.myUid())
                 throw new SecurityException("Extend provider process UID does not match its package");
             String apkIdentity = CameraViewingShellProtocol.currentApkIdentity(context);
-            IBinder current = (IBinder) Class.forName("android.os.ServiceManager")
-                    .getMethod("getService", String.class)
-                    .invoke(null, CameraViewingShellProtocol.SERVICE_NAME);
+            IBinder current = HelperLinks.find(HelperRegistration.VIEWING);
             CameraViewingShellProtocol.Identity identity = readCurrentHelperIdentity(current);
             if (!identity.matches(identity.pid, apkIdentity)
                     || identity.pid != callingPid)

@@ -7,6 +7,7 @@ public final class TurnSignalGuardApplication extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
+        HelperBroker.open(this);
         CompatibilityExportArtifacts.checkAsync(this);
         SharedPreferences preferences = getSharedPreferences("settings", MODE_PRIVATE);
         DiagnosticLogPolicy.configure(preferences.getBoolean(
