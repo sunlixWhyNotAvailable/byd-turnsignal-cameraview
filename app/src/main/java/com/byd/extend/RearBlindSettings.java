@@ -6,7 +6,7 @@ public final class RearBlindSettings {
     public static final int OFF = 0, ALWAYS = 1, WITH_OBJECT = 2;
     static final String AUTO = "camera_rear_bsd_auto_enabled";
     static final String HOLD = "camera_rear_bsd_hold_seconds";
-    public static final int DEFAULT_HOLD = 2, MAX_HOLD = 5;
+    public static final int DEFAULT_HOLD = 1, MAX_HOLD = 5;
 
     private RearBlindSettings() {}
 

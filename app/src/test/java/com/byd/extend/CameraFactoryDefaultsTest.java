@@ -40,7 +40,7 @@ public final class CameraFactoryDefaultsTest {
                     .putBoolean("camera_rear_bsd_only", (flags & 1) != 0).apply();
             assertEquals(expected[flags], RearBlindSettings.turnMode(settings));
             assertFalse(RearBlindSettings.autoShow(settings));
-            assertEquals(2, RearBlindSettings.holdSeconds(settings));
+            assertEquals(1, RearBlindSettings.holdSeconds(settings));
         }
         RearBlindSettings.setAutoShow(settings, true);
         assertFalse(RearBlindSettings.autoShow(settings));
@@ -69,6 +69,7 @@ public final class CameraFactoryDefaultsTest {
         RearBlindSettings.setAutoShow(settings, true);
         helper.reconcile(CameraRuntimePreferences.snapshot(settings), true);
         assertTrue(RearBlindSettings.autoShow(helper));
+        assertEquals(1, RearBlindSettings.holdSeconds(helper));
         assertEquals(CameraSourceDemand.bit(2) | CameraSourceDemand.bit(3),
                 CameraSourceDemand.blindStandby(RearBlindSettings.enabled(helper), false));
         assertEquals(2, ClusterFullscreenController.clusterTargetMask(RearBlindSettings.enabled(helper),
@@ -87,12 +88,14 @@ public final class CameraFactoryDefaultsTest {
         assertEquals(9, new JSONObject(old).getInt("version"));
         RearBlindSettings.setTurnMode(settings, RearBlindSettings.ALWAYS);
         RearBlindSettings.setAutoShow(settings, true);
+        settings.edit().putInt(RearBlindSettings.HOLD, 2).apply();
         SteeringKeyTraining.save(settings, new SteeringKeyTraining(293, -1, 309, "Mute"));
         String current = CameraSettingsTransfer.exportCameraPreset(settings, geometry);
         assertEquals(10, new JSONObject(current).getInt("version"));
         SharedPreferences destination = preferences("rear-transfer");
         CameraSettingsTransfer.applyCameraPreset(destination, CameraSettingsTransfer.parseCameraPreset(current));
         assertTrue(RearBlindSettings.autoShow(destination));
+        assertEquals(2, RearBlindSettings.holdSeconds(destination));
         assertEquals(309, SteeringKeyTraining.load(destination).get(0).holdCode);
         destination.edit().putInt(RearBlindSettings.HOLD, 0).apply();
         RearBlindSettings.setAutoShow(destination, false);
@@ -104,7 +107,7 @@ public final class CameraFactoryDefaultsTest {
         RearBlindSettings.setAutoShow(settings, true);
         CameraSettingsTransfer.applyCameraPreset(settings, CameraSettingsTransfer.parseCameraPreset(old));
         assertFalse(settings.getBoolean(RearBlindSettings.AUTO, false));
-        assertEquals(2, RearBlindSettings.holdSeconds(settings));
+        assertEquals(1, RearBlindSettings.holdSeconds(settings));
         assertEquals(RearBlindSettings.WITH_OBJECT, RearBlindSettings.turnMode(settings));
         assertEquals(9, new JSONObject(CameraSettingsTransfer.exportCameraPreset(settings, geometry)).getInt("version"));
         Map<String, ?> before = settings.getAll();
