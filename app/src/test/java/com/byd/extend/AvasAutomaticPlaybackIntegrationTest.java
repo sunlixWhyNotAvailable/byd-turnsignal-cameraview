@@ -83,6 +83,29 @@ public final class AvasAutomaticPlaybackIntegrationTest {
         assertEquals(START, ready.manualStart());
     }
 
+    @Test public void refusedTestDefersOnlyTheIdenticalLiveRoute() {
+        AvasEngineSessionPolicy ready = new AvasEngineSessionPolicy();
+        ready.configure(true, true);
+        ready.observePower(2, true);
+        assertEquals(START, ready.observeReady(true));
+        assertEquals(START, ready.manualStart());
+        assertEquals(NONE, ready.playbackFailed(true));
+        assertFalse(ready.testActive());
+        assertTrue(ready.liveRequested());
+        assertEquals(NONE, ready.observeReady(true));
+        assertEquals(NONE, ready.observePower(2, false));
+        assertEquals(START, ready.manualStart());
+        assertEquals(RESTORE, ready.playbackFailed(false));
+
+        AvasEngineSessionPolicy gear = gearEngine();
+        assertEquals(START, gear.observeGear(4));
+        assertEquals(START, gear.manualStart());
+        assertEquals(NONE, gear.playbackFailed(true));
+        assertEquals(NONE, gear.observeGear(4));
+        assertEquals(NONE, gear.observeGear(1));
+        assertEquals(START, gear.observeGear(4));
+    }
+
     @Test public void consecutiveExteriorPlaybackDoesNotSkipAnInteriorOrManualRequest() throws Exception {
         AvasPlaybackQueue queue = new AvasPlaybackQueue();
         AvasConfig config = AvasConfig.empty();

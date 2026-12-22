@@ -750,7 +750,9 @@ final class AvasRuntime implements AutoCloseable {
                 auditionError(request.profile, request.asset, request.session, failure.toString());
             } else if (request.manual) {
                 event("avas_error", "stage", "manual_playback", "profile_id", request.profile,
-                        "asset_id", assetId(file), "error", failure.toString());
+                        "asset_id", assetId(file), "error", failure instanceof AvasExteriorRoute.Rejected
+                                && ((AvasExteriorRoute.Rejected) failure).status == AvasExteriorRoute.UNAVAILABLE
+                                ? "exterior_unavailable" : failure.toString());
             }
         } finally {
             clearActiveAsset(assetId(file));

@@ -134,6 +134,8 @@ final class AvasExteriorRoute {
                 "read_duration_ms", finished - started);
     }
 
+    static final int UNAVAILABLE = -10011;
+
     static final class Rejected extends IllegalStateException {
         final int status;
         boolean restored;

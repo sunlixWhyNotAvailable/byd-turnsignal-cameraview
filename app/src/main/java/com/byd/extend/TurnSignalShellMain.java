@@ -473,6 +473,7 @@ public final class TurnSignalShellMain {
                     int enabled = data.readInt();
                     if (enabled != 0 && enabled != 1) throw new IllegalArgumentException("invalid logging flag");
                     DiagnosticLogPolicy.configure(enabled == 1);
+                    runtime.resetTelemetryDiagnostics();
                     CameraRuntimeHost cameras = cameraRuntime;
                     if (cameras != null) cameras.loggingChanged();
                     reply.writeNoException();

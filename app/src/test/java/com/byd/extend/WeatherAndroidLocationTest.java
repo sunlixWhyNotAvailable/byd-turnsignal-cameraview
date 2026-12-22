@@ -25,6 +25,24 @@ import static org.robolectric.Shadows.shadowOf;
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest = Config.NONE, sdk = 33)
 public final class WeatherAndroidLocationTest {
+    @Test @Config(sdk = 29)
+    public void missingOemProviderIsReportedBeforeNetworkWork() {
+        Context app = RuntimeEnvironment.getApplication();
+        java.util.List<String> reasons = new java.util.ArrayList<>();
+        WeatherRuntime weather = new WeatherRuntime(app, app.getSharedPreferences("weather-test", 0),
+                (event, fields) -> {
+                    if ("weather_provider_check_failed".equals(event))
+                        for (int i = 0; i < fields.length; i += 2)
+                            if ("reason".equals(fields[i])) reasons.add((String) fields[i + 1]);
+                });
+        try {
+            org.junit.Assert.assertThrows(IllegalStateException.class, weather::checkWeatherProvider);
+            assertEquals(List.of("provider_not_resolved"), reasons);
+        } finally {
+            weather.shutdown();
+        }
+    }
+
     @Test public void gpsMockGpsImmediatelyRechecksWeatherEvenWhenWaitingForNetwork() throws Exception {
         Context context = RuntimeEnvironment.getApplication();
         LocationManager manager = context.getSystemService(LocationManager.class);

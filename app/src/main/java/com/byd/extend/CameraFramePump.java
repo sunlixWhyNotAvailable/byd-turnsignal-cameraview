@@ -28,6 +28,8 @@ final class CameraFramePump {
         void failed(Throwable error);
         void acquired(Acquisition sample);
         default void priority(Object... fields) {}
+        default boolean measureTexture() { return false; }
+        default void textureSize(int requestedW, int requestedH, int w, int h, Throwable failure) {}
     }
 
     static final class Acquisition {
@@ -72,6 +74,8 @@ final class CameraFramePump {
     private SurfaceTexture input;
     Surface surface;
     private int externalTexture, program, positionLocation, coordsLocation, matrixLocation, textureLocation;
+    private int sizeProgram;
+    private int measuredRequestWidth, measuredRequestHeight;
     private FloatBuffer positions, coords;
     private final float[] matrix = new float[16];
     private final Runnable capture = this::capture;
@@ -155,14 +159,22 @@ final class CameraFramePump {
                 "error", com.byd.extend.remote.CameraViewingDiagnostics.describe(failure)});
     }
 
-    void setSourceSize(int width, int height) {
+    private void updateGeometry(int width, int height) {
         synchronized (outputSizeLock) {
             sourceWidth = width;
             sourceHeight = height;
             setOutputSize(requestedWidth, requestedHeight);
         }
+    }
+
+    void setSourceSize(int width, int height) {
+        updateGeometry(width, height);
         handler.post(() -> {
-            if (!closed && input != null) input.setDefaultBufferSize(width, height);
+            if (!closed && input != null) {
+                input.setDefaultBufferSize(width, height);
+                if (listener.measureTexture() && (measuredRequestWidth != width || measuredRequestHeight != height))
+                    prepareSizeMeasurement(width, height);
+            }
         });
     }
 
@@ -204,6 +216,7 @@ final class CameraFramePump {
         input = new SurfaceTexture(externalTexture);
         if (sourceWidth > 0) input.setDefaultBufferSize(sourceWidth, sourceHeight);
         surface = new Surface(input);
+        if (listener.measureTexture()) prepareSizeMeasurement(sourceWidth, sourceHeight);
         input.setOnFrameAvailableListener(ignored -> {
             if (closed || failed) return;
             boolean collectMetrics = DiagnosticLogPolicy.extended();
@@ -275,6 +288,67 @@ final class CameraFramePump {
 
     private final DiagnosticTimingWindow phaseTiming = new DiagnosticTimingWindow("cycle_us", "update_us", "update_cpu_us",
             "copy_us", "copy_cpu_us", "fence_us", "fence_cpu_us", "release_us", "release_cpu_us");
+    // Only ambiguous Android 10 directional streams. Query the imported image, not
+    // SurfaceTexture's requested default or the horizontally subsampled byte callback.
+    private void prepareSizeMeasurement(int width, int height) {
+        measuredRequestWidth = width;
+        measuredRequestHeight = height;
+        if (sizeProgram != 0) return;
+        try {
+            String extensions = GLES20.glGetString(GLES20.GL_EXTENSIONS);
+            if (glVersion < 3 || extensions == null || !extensions.contains("GL_OES_EGL_image_external_essl3"))
+                throw new UnsupportedOperationException("external textureSize requires ESSL 3");
+            sizeProgram = CameraDewarpRenderer.linkProgram(
+                    "#version 300 es\nvoid main(){gl_Position=vec4(0.,0.,0.,1.);gl_PointSize=1.;}",
+                    "#version 300 es\n#extension GL_OES_EGL_image_external_essl3 : require\n"
+                            + "precision highp float; uniform highp samplerExternalOES imageTex; out vec4 result;"
+                            + "void main(){ivec2 s=textureSize(imageTex,0);"
+                            + "result=vec4(s.x & 255,s.x >> 8,s.y & 255,s.y >> 8)/255.;}");
+        } catch (RuntimeException failure) {
+            listener.textureSize(width, height, 0, 0, failure);
+        }
+    }
+
+    private void drawTextureSize() {
+        // The acquisition context owns a 1x1 RGBA8 pbuffer. Never read pixels from the camera.
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+        GLES20.glViewport(0, 0, 1, 1);
+        GLES20.glUseProgram(sizeProgram);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, externalTexture);
+        GLES20.glDrawArrays(GLES20.GL_POINTS, 0, 1);
+        GLES20.glUseProgram(program);
+    }
+
+    private void finishSizeMeasurement(RuntimeException error) {
+        int width = 0, height = 0;
+        try {
+            if (error != null) throw error;
+            java.nio.ByteBuffer pixel = java.nio.ByteBuffer.allocateDirect(4)
+                    .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            GLES20.glReadPixels(0, 0, 1, 1, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixel);
+            int result = GLES20.glGetError();
+            if (result != GLES20.GL_NO_ERROR)
+                throw new IllegalStateException("textureSize GL error 0x" + Integer.toHexString(result));
+            width = pixel.getShort(0) & 0xffff;
+            height = pixel.getShort(2) & 0xffff;
+            if (width < 2 || height < 2) throw new IllegalStateException("Invalid textureSize " + width + "x" + height);
+        } catch (RuntimeException failure) {
+            error = failure;
+        } finally {
+            GLES20.glDeleteProgram(sizeProgram);
+            sizeProgram = 0;
+        }
+        int requestedW = measuredRequestWidth, requestedH = measuredRequestHeight;
+        if (error == null && PanoramaSource.confirmedDirectionalSize(width, height)) {
+            // Apply locally before preparing a snapshot, without waiting on the helper's handler.
+            measuredRequestWidth = width;
+            measuredRequestHeight = height;
+            updateGeometry(width, height);
+        }
+        listener.textureSize(requestedW, requestedH, width, height, error);
+    }
+
     private void capture() {
         CriticalOperationTrace trace = CriticalOperationTrace.begin("camera_acquire", DiagnosticEvent::camera,
                 "source_index", index, "surface_identity", surface == null ? 0 : System.identityHashCode(surface));
@@ -315,7 +389,7 @@ final class CameraFramePump {
             try {
                 long size = outputSize;
                 int width = (int) (size >>> 32), height = (int) size;
-                if (width > 0 && height > 0) {
+                if (sizeProgram == 0 && width > 0 && height > 0) {
                     for (int offset = 0; offset < CameraFrameMailbox.SLOT_COUNT; offset++) {
                         int candidate = (nextPreparationSlot + offset) % CameraFrameMailbox.SLOT_COUNT;
                         if (mailbox.reserveFree(candidate) < 0) continue;
@@ -355,6 +429,7 @@ final class CameraFramePump {
         boolean publish = false;
         boolean published = false;
         boolean reportMatrix = false;
+        RuntimeException measurementError = null;
         int slot = -1;
         int copyWidth = 0, copyHeight = 0;
         try {
@@ -390,7 +465,13 @@ final class CameraFramePump {
                         failure = appendFailure(failure, "read camera SurfaceTexture transform", error);
                     }
 
-                    if (failure == null) {
+                    if (failure == null && sizeProgram != 0) {
+                        try {
+                            drawTextureSize();
+                        } catch (RuntimeException error) {
+                            measurementError = error;
+                        }
+                    } else if (failure == null) {
                         long size = outputSize;
                         int width = (int) (size >>> 32), height = (int) size;
                         if (width > 0 && height > 0) {
@@ -492,6 +573,8 @@ final class CameraFramePump {
             }
         }
 
+        // Never wait for the measurement while holding an OEM frame.
+        if (sizeProgram != 0 && reportMatrix && failure == null) finishSizeMeasurement(measurementError);
         if (publish && failure == null) {
             synchronized (outputSizeLock) {
                 long size = outputSize;
@@ -738,6 +821,7 @@ final class CameraFramePump {
                     GLES20.glDeleteFramebuffers(1, new int[]{frame.framebuffer}, 0);
                 }
                 GLES20.glDeleteTextures(1, new int[]{externalTexture}, 0);
+                if (sizeProgram != 0) GLES20.glDeleteProgram(sizeProgram);
                 GLES20.glDeleteProgram(program);
             }
         } finally {

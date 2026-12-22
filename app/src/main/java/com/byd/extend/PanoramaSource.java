@@ -28,6 +28,16 @@ final class PanoramaSource {
         return lowStrip(tag, width, height) ? width / 4 : 0;
     }
 
+    static boolean confirmedDirectionalSize(int width, int height) {
+        return width == 1280 && height == 960;
+    }
+
+    static boolean needsSurfaceMeasurement(int sdk, String tag, int width, int height) {
+        // Some Android 10 producers expose a 960p strip under the high-resolution name.
+        return sdk == 29 && HIGH.equals(tag)
+                && (width <= 0 || width == 5120) && (height <= 0 || height == 960);
+    }
+
     static boolean lowStrip(String tag, int width, int height) {
         return LOW.equals(tag) && width == 5120 && height == 960;
     }

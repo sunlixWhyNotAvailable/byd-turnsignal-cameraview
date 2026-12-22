@@ -4,6 +4,16 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class AvasAudioDiagnosticsTest {
+    @Test public void explicitExteriorRefusalHasItsOwnMessageUntilRetry() {
+        AvasTestFeedback feedback = new AvasTestFeedback();
+        feedback.failure("lock", "manual_playback", "exterior_unavailable");
+        assertEquals(R.string.avas_exterior_unavailable, feedback.message("lock"));
+        feedback.start("lock");
+        assertEquals(0, feedback.message("lock"));
+        feedback.failure("lock", "manual_playback", "timeout");
+        assertEquals(R.string.avas_test_failed, feedback.message("lock"));
+    }
+
     @Test public void manualErrorsAreIndependentAndSurviveAutomaticEvents() {
         AvasTestFeedback feedback = new AvasTestFeedback();
         feedback.failure("lock", "manual_start", "helper_unavailable");

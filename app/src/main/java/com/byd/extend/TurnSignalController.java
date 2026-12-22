@@ -3963,8 +3963,13 @@ final class TurnSignalController {
                 if (rejectedRequest != requestId || rejectedAttempt != attempt || uid != 2000
                         || pid <= 0 || diagnostic == null || diagnostic.isEmpty() || reply.dataAvail() != 0)
                     throw new IllegalStateException("invalid PI configuration rejection reply");
-                throw new StockAvmShellProtocol.PiConfigurationException(
-                        "pi_config:" + pid + ":" + requestId + ":" + attempt, diagnostic);
+                String reference = "pi_config:" + pid + ":" + requestId + ":" + attempt;
+                int end = diagnostic.indexOf('\n');
+                if (end > 0 && end < 96 && diagnostic.startsWith(reference + ":")) {
+                    reference = diagnostic.substring(0, end);
+                    diagnostic = diagnostic.substring(end + 1);
+                }
+                throw new StockAvmShellProtocol.PiConfigurationException(reference, diagnostic);
             }
             if (result == StockAvmShellProtocol.OPEN_RESULT_BYD_CONFIG_EACCES) {
                 int deniedRequestId = reply.readInt();

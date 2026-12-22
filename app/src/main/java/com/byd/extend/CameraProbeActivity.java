@@ -469,6 +469,8 @@ public final class CameraProbeActivity extends ComponentActivity
     private final ExecutorService avasImportExecutor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final CameraTransition cameraTransition = new CameraTransition();
+    private long tabRequestedNs;
+    private long transitionStartedNs;
     private final StartupOverlayPermissionFlow startupOverlayPermissionFlow =
             new StartupOverlayPermissionFlow();
     private final PreviewFreshnessGate productionPreviewFreshness =
@@ -490,6 +492,7 @@ public final class CameraProbeActivity extends ComponentActivity
     private String avasEngineState = "stopped";
     private final AvasTestFeedback avasTestFeedback = new AvasTestFeedback();
     private String avasEngineError = "";
+    private boolean avasExteriorUnavailable;
     private boolean avasEngineTestActive;
     private String lastStoppedAvasSession = "";
     private final Map<String, Long> avasDurations = new HashMap<>();
@@ -1042,6 +1045,7 @@ public final class CameraProbeActivity extends ComponentActivity
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        tabRequestedNs = SystemClock.elapsedRealtimeNanos();
         super.onCreate(savedInstanceState);
         if (savedInstanceState != null) {
             updateCheckDialogRequested = savedInstanceState.getBoolean(
@@ -3181,7 +3185,8 @@ public final class CameraProbeActivity extends ComponentActivity
                         avasEngineState, avasEngineError, avasEngineTestActive,
                         CameraButtonBindings.load(preferences, CameraButtonBindings.Action.AvasEngine),
                         config.engine.navigationPriority, config.engine.buttonOnly, config.engine.soundInPark,
-                        avasTestFeedback.message("engine")));
+                        config.engine.exteriorEnabled && avasExteriorUnavailable
+                                ? R.string.avas_exterior_unavailable : avasTestFeedback.message("engine")));
     }
 
     @Override
@@ -3333,6 +3338,7 @@ public final class CameraProbeActivity extends ComponentActivity
             if (kind == AvasActionKind.StartManual) {
                 if (engine.enabled && (engine.exteriorEnabled || engine.interiorEnabled)
                         && !avasEngineTestActive && !"stopping".equals(avasEngineState)) {
+                    avasExteriorUnavailable = false;
                     avasTestFeedback.start("engine");
                     if (productionUi != null) productionUi.refreshAvasState();
                     CameraHelperService.startAvasEngine(this);
@@ -4651,6 +4657,14 @@ public final class CameraProbeActivity extends ComponentActivity
         return CameraDisplayTarget.resolve(this, CameraDisplayTarget.CLUSTER) != null;
     }
 
+    @Override public void onProductionTabFrame(int tab, long composeNs, long appliedNs, long frameNs, int dropped) {
+        if (tab != selectedTab || activityDestroyed) return;
+        record("ui_tab_first_frame", "tab", tab, "requested_ns", tabRequestedNs,
+                "compose_started_ns", composeNs, "composition_applied_ns", appliedNs,
+                "frame_duration_ns", frameNs, "metrics_dropped", dropped,
+                "reported_ns", SystemClock.elapsedRealtimeNanos());
+    }
+
     private void selectProductionTab(int tab) {
         if ((settingsTransferInProgress || settingsReloadPending
                 || logExportInProgress || compatibilityExportInProgress)
@@ -4658,6 +4672,7 @@ public final class CameraProbeActivity extends ComponentActivity
         if (!isValidTab(tab)) tab = TAB_GUARD;
         int previous = selectedTab;
         if (previous == tab) return;
+        tabRequestedNs = SystemClock.elapsedRealtimeNanos();
         cancelCalibrationCropInput();
         cancelReverseCropInput();
         boolean transitionStarted = false;
@@ -9461,6 +9476,11 @@ public final class CameraProbeActivity extends ComponentActivity
             record("continuous_logcat_clear_failed", "error", failure.toString());
         }
         record("logs_cleared", "deleted", result.deleted, "failed", result.failed);
+        try {
+            CameraHelperService.refreshLoggingAfterClear();
+        } catch (RuntimeException failure) {
+            record("logs_refresh_failed", "error", android.util.Log.getStackTraceString(failure));
+        }
         mainHandler.post(() -> {
             if (activityDestroyed || isFinishing()) return;
             String message = runtimeText(result.messageResource(), result.deleted, result.failed);
@@ -10050,8 +10070,7 @@ public final class CameraProbeActivity extends ComponentActivity
                 record("close_requested", "reason", reason,
                         "camera_owner", CameraHelperMain.CAMERA_OWNER_ACTIVITY,
                         "request_id", dormantRequestId, "dormant", true);
-                ipcExecutor.execute(() -> transactClose(
-                        current, reason, dormantRequestId));
+                enqueueCameraClose(current, reason, dormantRequestId);
             }
             return false;
         }
@@ -10084,8 +10103,7 @@ public final class CameraProbeActivity extends ComponentActivity
                 "consumer_generation", closingConsumerGeneration,
                 "input_generations", java.util.Arrays.toString(activeActivityInputGenerations));
         if (wasOpen && current != null) {
-            ipcExecutor.execute(() -> transactClose(
-                    current, reason, exactClosingRequestId));
+            enqueueCameraClose(current, reason, exactClosingRequestId);
         }
         activePreview = null;
         activePreviewCover = null;
@@ -10175,6 +10193,7 @@ public final class CameraProbeActivity extends ComponentActivity
         }
         captureCameraTransitionTarget();
         boolean openWithoutHelper = requestedOpen && helper == null;
+        transitionStartedNs = SystemClock.elapsedRealtimeNanos();
         String token = cameraTransition.begin(reason);
         boolean waiting = closeCamera(token);
         if (!waiting) {
@@ -10193,6 +10212,7 @@ public final class CameraProbeActivity extends ComponentActivity
             record("camera_transition_ignored", "token", token, "source", source);
             return;
         }
+        long startedNs = transitionStartedNs;
         int targetTab = transitionTargetTab;
         boolean targetInputReady = transitionTargetInputReady;
         transitionTargetTab = -1;
@@ -10209,6 +10229,8 @@ public final class CameraProbeActivity extends ComponentActivity
         }
         resumeSelectedCameraPreview();
         updateControls();
+        if (DiagnosticLogPolicy.extended()) record("camera_transition_ui_done", "token", token,
+                "started_ns", startedNs, "finished_ns", SystemClock.elapsedRealtimeNanos());
     }
 
     private void failCameraTransition(String token, String failure) {
@@ -10997,7 +11019,13 @@ public final class CameraProbeActivity extends ComponentActivity
         return debug && enabled;
     }
 
-    private void transactClose(IBinder current, String reason, int requestId) {
+    private void enqueueCameraClose(IBinder current, String reason, int requestId) {
+        long queued = DiagnosticLogPolicy.extended() ? SystemClock.elapsedRealtimeNanos() : 0;
+        ipcExecutor.execute(() -> transactClose(current, reason, requestId, queued));
+    }
+
+    private void transactClose(IBinder current, String reason, int requestId, long queued) {
+        long started = queued == 0 ? 0 : SystemClock.elapsedRealtimeNanos();
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();
         try {
@@ -11008,15 +11036,26 @@ public final class CameraProbeActivity extends ComponentActivity
             String result = reply.readString();
             record("ipc_reply", "operation", "close",
                     "request_id", requestId, "reply", result);
-            runOnUiThread(() -> handleCloseReply(reason, requestId, result, null));
+            deliverCloseReply(reason, requestId, result, null, queued, started);
         } catch (Throwable error) {
             record("ipc_error", "operation", "close",
-                    "request_id", requestId, "error", error.toString());
-            runOnUiThread(() -> handleCloseReply(reason, requestId, null, error));
+                    "request_id", requestId, "error", Log.getStackTraceString(error));
+            deliverCloseReply(reason, requestId, null, error, queued, started);
         } finally {
             reply.recycle();
             data.recycle();
         }
+    }
+
+    private void deliverCloseReply(String reason, int requestId, String result, Throwable error,
+            long queued, long started) {
+        long replied = queued == 0 ? 0 : SystemClock.elapsedRealtimeNanos();
+        runOnUiThread(() -> {
+            if (queued != 0 && DiagnosticLogPolicy.extended()) record("camera_close_timing",
+                    "reason", reason, "request_id", requestId, "queued_ns", queued, "started_ns", started,
+                    "reply_ns", replied, "ui_ns", SystemClock.elapsedRealtimeNanos());
+            handleCloseReply(reason, requestId, result, error);
+        });
     }
 
     private void handleCloseReply(
@@ -11672,6 +11711,13 @@ public final class CameraProbeActivity extends ComponentActivity
                     acceptAvasStatus(json);
                     return;
                 }
+                if ("avas_engine_exterior_rejected".equals(kind)) {
+                    if (!json.optBoolean("cancelled") && json.optInt("status") == AvasExteriorRoute.UNAVAILABLE) {
+                        avasExteriorUnavailable = true;
+                        if (productionUi != null) productionUi.refreshAvasState();
+                    }
+                    return;
+                }
                 if ("avas_error".equals(kind)) {
                     acceptAvasError(json);
                     return;
@@ -12184,6 +12230,7 @@ public final class CameraProbeActivity extends ComponentActivity
             avasEngineState = "starting".equals(state) || "active".equals(state)
                     || "stopping".equals(state) || "error".equals(state)
                     ? state : "stopped";
+            if ("starting".equals(state)) avasExteriorUnavailable = false;
             avasEngineError = engine.optString("error", "");
             avasEngineTestActive = engine.optBoolean("testActive", false);
         }

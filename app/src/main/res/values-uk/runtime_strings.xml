@@ -206,4 +206,5 @@
     <string name="camera_channel_right">Права</string>
     <string name="avas_test_unavailable">Служба відтворення недоступна</string>
     <string name="avas_test_failed">Не вдалося відтворити звук</string>
+    <string name="avas_exterior_unavailable">Зовнішнє відтворення звуку недоступне на цій версії системи. Ви можете використовувати відтворення в салоні.</string>
 </resources>

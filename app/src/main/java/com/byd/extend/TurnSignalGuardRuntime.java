@@ -157,6 +157,10 @@ final class TurnSignalGuardRuntime {
         assumedLatchState = LATCH_UNKNOWN;
     }
 
+    void resetTelemetryDiagnostics() {
+        runOnHandler(telemetryController::resetDiagnostics, "reset_telemetry_diagnostics");
+    }
+
     void start() {
         runOnHandler(this::startOnHandler, "start");
     }

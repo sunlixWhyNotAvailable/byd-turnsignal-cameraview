@@ -25,6 +25,7 @@ import com.byd.extend.R
 /** Activity-owned effects. Compose never receives Binder, Surface, Bitmap or preferences. */
 interface ProductionUiBackend {
     fun onProductionUiAction(action: BydExtendUiAction)
+    fun onProductionTabFrame(tab: Int, composeNs: Long, appliedNs: Long, frameNs: Long, dropped: Int)
 
     fun productionAdbRecoveryState(): AdbRecoveryUiState = AdbRecoveryUiState()
     fun onProductionAdbRecoveryAction(action: AdbRecoveryUiAction) = Unit
@@ -1392,6 +1393,11 @@ object ProductionUiInstaller {
     @JvmStatic
     fun install(activity: ComponentActivity, controller: ProductionUiController) {
         activity.setContent {
+            val tab = controller.state.activeTab
+            // Enabling logs on an already visible tab is not its first frame.
+            val composeNs = androidx.compose.runtime.remember(tab) {
+                if (controller.state.settings.extendedLogs) android.os.SystemClock.elapsedRealtimeNanos() else 0L
+            }
             // Keep the host lambda explicitly composable; otherwise Kotlin may infer a regular
             // lambda and reject the ProductionCameraHost invocation during composition.
             val host: @Composable (CameraHostSlot) -> Unit = { slot ->
@@ -1406,6 +1412,35 @@ object ProductionUiInstaller {
                         controller.preview(target, value, sessionId)
                     },
                 )
+            }
+            if (composeNs != 0L) androidx.compose.runtime.DisposableEffect(tab) {
+                val appliedNs = android.os.SystemClock.elapsedRealtimeNanos()
+                val window = activity.window
+                var listening = false
+                fun detach(listener: android.view.Window.OnFrameMetricsAvailableListener) {
+                    if (!listening) return
+                    listening = false
+                    try {
+                        window.removeOnFrameMetricsAvailableListener(listener)
+                    } catch (failure: RuntimeException) {
+                        com.byd.extend.remote.CameraViewingDiagnostics.failure("ui_frame_detach", "graphics", failure)
+                    }
+                }
+                val listener = object : android.view.Window.OnFrameMetricsAvailableListener {
+                    override fun onFrameMetricsAvailable(w: android.view.Window, metrics: android.view.FrameMetrics, dropped: Int) {
+                        if (!listening) return
+                        detach(this)
+                        controller.backend.onProductionTabFrame(tab.legacyTab(), composeNs, appliedNs,
+                            metrics.getMetric(android.view.FrameMetrics.TOTAL_DURATION), dropped)
+                    }
+                }
+                try {
+                    window.addOnFrameMetricsAvailableListener(listener, android.os.Handler(activity.mainLooper))
+                    listening = true
+                } catch (failure: RuntimeException) {
+                    com.byd.extend.remote.CameraViewingDiagnostics.failure("ui_frame_attach", "graphics", failure)
+                }
+                onDispose { detach(listener) }
             }
         }
     }

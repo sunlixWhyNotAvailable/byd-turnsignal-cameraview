@@ -131,13 +131,21 @@ final class TurnSignalTelemetryController implements AutoCloseable {
         readAndApply(subscribed ? Source.INITIAL : Source.FALLBACK);
     }
 
+    synchronized void resetDiagnostics() {
+        lastDiagnostics.clear();
+    }
+
     void tick() {
         if (!active) return;
         long now = clock.now();
         expireReconciliation(now);
         if (!subscribed && elapsed(now, lastSubscribeAttempt) >= SUBSCRIBE_RETRY_MS) {
             trySubscribe("retry");
-            if (subscribed) readAndApply(Source.RECOVERY_SEED);
+            if (subscribed) {
+                readAndApply(Source.RECOVERY_SEED);
+                // A rejected seed can switch us back to fallback with a newer attempt time.
+                return;
+            }
         }
         if (subscribed ? now >= nextCallbackReadAt : elapsed(now, lastReadAttemptAt)
                 >= (fallbackReadsWorking ? FALLBACK_GET_MS : SUBSCRIBE_RETRY_MS)) {
@@ -564,6 +572,9 @@ final class TurnSignalTelemetryController implements AutoCloseable {
     private void reportInvalidSignal(
             String event, String operation, int device, int fid, int rawValue, long dispatchAge) {
         reportDiagnostic(event, "operation", operation, "device", device, "fid", fid,
+                "field", fid == STALK_FID ? "stalk" : fid == STEERING_FID ? "steering"
+                        : fid == BLINK_FID ? "blink" : fid == SPEED_FID ? "speed" : "unknown",
+                "reason", invalidReason(fid, rawValue),
                 "raw_value", rawValue, "value", decodedValue(device, fid, rawValue),
                 "callback_dispatch_age_ms", dispatchAge,
                 "diagnostic_snapshot", history.snapshot(clock.now(), metrics(clock.now()).getAgeMs));
@@ -574,6 +585,7 @@ final class TurnSignalTelemetryController implements AutoCloseable {
             boolean applied, long previousGetAge) {
         reportDiagnostic("turn_telemetry_invalid_get",
                 "operation", "GET", "field", field, "device", device, "fid", fid,
+                "reason", invalidReason(fid, rawValue),
                 "raw_value", rawValue, "value", decodedValue(device, fid, rawValue),
                 "applied", applied, "last_successful_get_age_ms", previousGetAge,
                 "read_duration_ms", lastReadDurationMs,
@@ -668,10 +680,17 @@ final class TurnSignalTelemetryController implements AutoCloseable {
         return index + 2;
     }
 
+    private static String invalidReason(int fid, int rawValue) {
+        if (rawValue == MISSING) return "missing_or_nan";
+        if (fid == STALK_FID || fid == BLINK_FID) return "invalid_enum";
+        return Float.isFinite(Float.intBitsToFloat(rawValue)) ? "out_of_range" : "non_finite";
+    }
+
     private static Object decodedValue(int device, int fid, int rawValue) {
         if (device == STEERING_DEVICE && fid == STEERING_FID
                 || device == SPEED_DEVICE && fid == SPEED_FID) {
-            return Float.intBitsToFloat(rawValue);
+            float decoded = Float.intBitsToFloat(rawValue);
+            return Float.isFinite(decoded) ? decoded : Float.toString(decoded);
         }
         return rawValue;
     }

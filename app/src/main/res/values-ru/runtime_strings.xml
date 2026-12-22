@@ -206,4 +206,5 @@
     <string name="camera_channel_right">Правая</string>
     <string name="avas_test_unavailable">Служба воспроизведения недоступна</string>
     <string name="avas_test_failed">Не удалось воспроизвести звук</string>
+    <string name="avas_exterior_unavailable">Внешнее воспроизведение звука недоступно в этой версии системы. Вы можете использовать воспроизведение в салоне.</string>
 </resources>

@@ -7,6 +7,19 @@ import java.util.Set;
 import static org.junit.Assert.*;
 
 public final class PanoramaSourceTest {
+    @Test public void measureOnlyAmbiguousHighInputsOnAndroid10() {
+        assertTrue(PanoramaSource.needsSurfaceMeasurement(29, "pano_h", -1, -1));
+        assertTrue(PanoramaSource.needsSurfaceMeasurement(29, "pano_h", 5120, 960));
+        assertFalse(PanoramaSource.needsSurfaceMeasurement(29, "pano_h", 7680, 1300));
+        assertFalse(PanoramaSource.needsSurfaceMeasurement(29, "pano_l", 5120, 960));
+        assertFalse(PanoramaSource.needsSurfaceMeasurement(29, "unknown", -1, -1));
+        assertFalse(PanoramaSource.needsSurfaceMeasurement(32, "pano_h", -1, -1));
+        assertTrue(PanoramaSource.confirmedDirectionalSize(1280, 960));
+        assertFalse(PanoramaSource.confirmedDirectionalSize(640, 960));
+        assertFalse(PanoramaSource.confirmedDirectionalSize(1920, 1300));
+        assertFalse(PanoramaSource.confirmedDirectionalSize(0, 0));
+    }
+
     @Test public void confirmedStripKeepsRealDirectionalWidth() {
         assertEquals(1280, PanoramaSource.directionalWidth("pano_l", 5120, 960));
         assertEquals(1920, PanoramaSource.directionalWidth("pano_h", 7680, 1300));

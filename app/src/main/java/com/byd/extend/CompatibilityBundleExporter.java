@@ -459,10 +459,8 @@ final class CompatibilityBundleExporter {
                 boolean dolphin = "dolphin_oem".equals(spec.type);
                 if (sentry || dolphin) {
                     CommandResult resolved;
-                    String quoted = shellQuote(spec.path);
-                    String check = dolphin ? "if [ ! -e " + quoted + " ]; then exit 44; "
-                            + "elif [ ! -r " + quoted + " ]; then exit 13; fi; " : "";
-                    try { resolved = textRunner.run(check + "readlink -f " + quoted, MAX_TEXT_BYTES); }
+                    String resolve = dolphin ? readableCommand(spec.path, true) : "readlink -f " + shellQuote(spec.path);
+                    try { resolved = textRunner.run(resolve, MAX_TEXT_BYTES); }
                     catch (Exception failure) { resolved = CommandResult.failure(
                             com.byd.extend.remote.CameraViewingDiagnostics.describe(failure), -1); }
                     checkCancelled(control);
@@ -498,7 +496,7 @@ final class CompatibilityBundleExporter {
                             output, control, progress, spec.path, remoteIndex + 1,
                             remote.size(), total);
                     result = streamRunner.run(sentry || dolphin ? SentryExportEvidence.STREAM_PREFIX
-                            + "cat " + shellQuote(dolphin ? record.resolvedPath : spec.path) : catCommand(spec.path), monitored,
+                            + "cat " + shellQuote(dolphin ? record.resolvedPath : spec.path) : readableCommand(spec.path, false), monitored,
                             Math.min(MAX_FILE_BYTES, remaining));
                     output.rethrowFailure();
                 } catch (Throwable error) {
@@ -1071,11 +1069,12 @@ final class CompatibilityBundleExporter {
         remote.add(new RemoteSpec(path, type));
     }
 
-    private static String catCommand(String path) {
+    private static String readableCommand(String path, boolean resolve) {
         String quoted = shellQuote(path);
+        String action = resolve ? "readlink -f " + quoted : "cat " + quoted + " 2>/dev/null";
+        // Keep exit inside the subshell so the ADB transport can append its status marker.
         return "(if [ ! -e " + quoted + " ]; then exit 44; "
-                + "elif [ ! -r " + quoted + " ]; then exit 13; "
-                + "else cat " + quoted + " 2>/dev/null; fi)";
+                + "elif [ ! -r " + quoted + " ]; then exit 13; else " + action + "; fi)";
     }
 
     private static String shellQuote(String value) {

@@ -749,6 +749,12 @@ public final class CameraHelperService extends Service {
         requestForegroundStart(context, intent);
     }
 
+    static void refreshLoggingAfterClear() {
+        CameraHelperService service = activeInstance;
+        CameraHelperMain.HelperBinder current = service == null ? null : service.helper;
+        if (current != null) current.configureLogging();
+    }
+
     static void diagnosticSettingsChanged(Context context, String reason, boolean value) {
         Intent intent = new Intent(context, CameraHelperService.class).setAction(ACTION_DIAGNOSTICS_CHANGED)
                 .putExtra(EXTRA_REASON, reason).putExtra(EXTRA_ENABLED, value);

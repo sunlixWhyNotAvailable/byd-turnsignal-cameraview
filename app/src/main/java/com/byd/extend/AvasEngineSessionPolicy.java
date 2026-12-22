@@ -260,13 +260,21 @@ public final class AvasEngineSessionPolicy {
     }
 
     /** A failed test releases its override; a failed live output retains the existing retry policy. */
-    public Action playbackFailed() {
+    public Action playbackFailed() { return playbackFailed(false); }
+
+    Action playbackFailed(boolean exteriorRefused) {
         boolean wasTesting = testing;
         boolean wasTailing = tailing;
         boolean wasActive = active;
         testing = false;
         active = false;
         tailing = false;
+        if (wasTesting && exteriorRefused) {
+            // Keep live demand, but do not immediately reacquire the same rejected route.
+            recoveryPending = liveRequested;
+            ignitionPending = false;
+            return Action.NONE;
+        }
         if (wasTailing) return startAfterTail();
         if (wasTesting) {
             recoveryPending = false;

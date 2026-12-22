@@ -243,6 +243,7 @@ final class AvasEngineRuntime implements AutoCloseable {
         AvasAudioPlayer.EngineOutput exterior = null;
         AvasAudioPlayer.EngineOutput interior = null;
         String failure = "";
+        boolean exteriorRefused = false;
         boolean startCueStarted = false;
         boolean startCueEnded = false;
         boolean stopCueStarted = false;
@@ -268,11 +269,12 @@ final class AvasEngineRuntime implements AutoCloseable {
                     exterior = output.openEngineOutput(true, cancelled,
                             () -> config.exteriorVolume, session.exteriorVolume);
                 } catch (AvasExteriorRoute.Rejected refusal) {
+                    log("avas_engine_exterior_rejected", "session", session.id, "status", refusal.status,
+                            "cancelled", cancelled.getAsBoolean() || session.tail,
+                            "error", com.byd.extend.remote.CameraViewingDiagnostics.describe(refusal));
                     if (!canContinueInterior(session.interior, refusal.restored && refusal.getSuppressed().length == 0,
                             cancelled.getAsBoolean() || session.tail || Thread.currentThread().isInterrupted())) throw refusal;
                     session.exterior = false;
-                    log("avas_engine_exterior_rejected", "session", session.id, "status", refusal.status,
-                            "error", com.byd.extend.remote.CameraViewingDiagnostics.describe(refusal));
                 }
             }
             if (cancelled.getAsBoolean()) return;
@@ -433,6 +435,8 @@ final class AvasEngineRuntime implements AutoCloseable {
             }
         } catch (Exception problem) {
             if (!session.cancelled && !closed) {
+                exteriorRefused = problem instanceof AvasExteriorRoute.Rejected
+                        && ((AvasExteriorRoute.Rejected) problem).status == AvasExteriorRoute.UNAVAILABLE;
                 failure = com.byd.extend.remote.CameraViewingDiagnostics.safeText(problem.toString());
                 log("avas_engine_error", "session", session.id, "pack", session.pack, "phase", state,
                         "error", com.byd.extend.remote.CameraViewingDiagnostics.describe(problem));
@@ -462,7 +466,8 @@ final class AvasEngineRuntime implements AutoCloseable {
                         if (!config.enabled || !hasOutput(config)) failure = "";
                         AvasEngineSessionPolicy.Action recovery = AvasEngineSessionPolicy.Action.NONE;
                         if (!failure.isEmpty()) {
-                            recovery = policy.playbackFailed();
+                            recovery = policy.playbackFailed(exteriorRefused && config.exteriorEnabled
+                                    && config.interiorEnabled == session.interior);
                             logPolicy("playback_failed", policy.rawPower(), false, recovery);
                         } else if (session.tail) {
                             recovery = policy.playbackTailFinished();

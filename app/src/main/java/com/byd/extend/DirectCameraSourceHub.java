@@ -37,6 +37,9 @@ final class DirectCameraSourceHub
         void onStats(int index, Stats stats);
 
         default void onWorkerPriority(Object... fields) {}
+        default boolean measureDirectionalTextures() { return false; }
+        default void onTextureSize(int slot, int requestedWidth, int requestedHeight,
+                int width, int height, Throwable failure) {}
 
         default void onCommandStats(CameraCommandMetrics.Report report) {
         }
@@ -762,12 +765,18 @@ final class DirectCameraSourceHub
             }
             makeCurrent(idleSurface);
             // Detach is the teardown barrier; do not drain GPU work on the frame path.
+            long retireNs = DiagnosticLogPolicy.extended() ? SystemClock.elapsedRealtimeNanos() : 0;
             GLES20.glFinish();
             require(EGL14.eglDestroySurface(display, target.eglSurface), "downstream EGL release failed");
             if (target.alternateEglSurface != EGL14.EGL_NO_SURFACE)
                 require(EGL14.eglDestroySurface(display, target.alternateEglSurface),
                         "alternate downstream EGL release failed");
             if (target.mapping != null) target.mapping.close();
+            if (retireNs != 0) DiagnosticEvent.camera("camera_target_retired", "source_index", index,
+                    "request_id", target.requestId, "producer_epoch", target.producerEpoch,
+                    "surface_identity", System.identityHashCode(target.surface),
+                    "last_swap_ns", target.lastSwapNs, "retire_ns", retireNs,
+                    "released_ns", SystemClock.elapsedRealtimeNanos());
         }
 
         void setTargetActive(Target target, boolean active) throws Exception {
@@ -859,9 +868,15 @@ final class DirectCameraSourceHub
         private void createSource() {
             long measured = sizes.get(index);
             pump = new CameraFramePump(display, config, context, glVersion, index,
-                    legacySize ? 1920 : (int) (measured >>> 32),
-                    legacySize ? (index == 0 ? 990 : 1300) : (int) measured,
+                    legacySize && measured == 0 ? 1920 : (int) (measured >>> 32),
+                    legacySize && measured == 0 ? (index == 0 ? 990 : 1300) : (int) measured,
                     new CameraFramePump.Listener() {
+                        @Override public boolean measureTexture() {
+                            return index >= 1 && index <= 4 && listener.measureDirectionalTextures();
+                        }
+                        @Override public void textureSize(int w, int h, int actualW, int actualH, Throwable failure) {
+                            listener.onTextureSize(index, w, h, actualW, actualH, failure);
+                        }
                         @Override public void available() { signalFrame(); }
                         @Override public void failed(Throwable error) {
                             reportSourceFailure(error);
@@ -1404,7 +1419,8 @@ final class DirectCameraSourceHub
                         + " request=" + target.requestId + " epoch=" + target.producerEpoch
                         + " retiring=" + target.retiring + " egl=" + eglError);
             }
-            long swapWaitNs = SystemClock.elapsedRealtimeNanos() - swapStartedNs;
+            target.lastSwapNs = SystemClock.elapsedRealtimeNanos();
+            long swapWaitNs = target.lastSwapNs - swapStartedNs;
             if (collectStats) {
                 long end = SystemClock.elapsedRealtimeNanos(), cpuEnd = android.os.Debug.threadCpuTimeNanos();
                 Object[] report = drawPhases.recordContext(SystemClock.elapsedRealtime(), new Object[]{
@@ -2286,7 +2302,7 @@ final class DirectCameraSourceHub
         EGLSurface alternateEglSurface = EGL14.EGL_NO_SURFACE;
         final int requestId;
         final int producerEpoch;
-        long lastStallReportNs;
+        long lastStallReportNs, lastSwapNs;
         int width;
         int height;
         int reportedWidth = -1;

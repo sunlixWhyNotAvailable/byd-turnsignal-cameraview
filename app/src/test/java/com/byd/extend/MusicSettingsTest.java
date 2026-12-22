@@ -14,6 +14,20 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35, application = Application.class)
 public class MusicSettingsTest {
+    @Test @Config(sdk = 29)
+    public void android10SessionServiceWorksWithoutModularMediaInitializer() throws Exception {
+        MusicMetadataRuntime.ensureMediaFrameworkInitialized();
+        android.media.session.MediaSessionManager manager = RuntimeEnvironment.getApplication()
+                .getSystemService(android.media.session.MediaSessionManager.class);
+        android.media.session.MediaSessionManager.OnActiveSessionsChangedListener listener = sessions -> {};
+        manager.addOnActiveSessionsChangedListener(listener, null, new android.os.Handler(android.os.Looper.getMainLooper()));
+        try {
+            assertNotNull(manager.getActiveSessions(null));
+        } finally {
+            manager.removeOnActiveSessionsChangedListener(listener);
+        }
+    }
+
     @Test public void onlyExcludedPlayingSessionsSuppressTheCommonMix() {
         Set<String> excluded = Set.of("com.player.one", "com.player.two");
         assertTrue(MusicSettings.excludesPlaying(Set.of("com.player.one"), excluded));

@@ -14,7 +14,7 @@ final class AvasTestFeedback {
         if ("engine".equals(profile) ? !"engine_start".equals(stage)
                 : !AvasConfig.PROFILE_IDS.contains(profile)
                         || !("manual_start".equals(stage) || "manual_playback".equals(stage))) return;
-        errors.put(profile, "helper_unavailable".equals(reason)
-                ? R.string.avas_test_unavailable : R.string.avas_test_failed);
+        errors.put(profile, "exterior_unavailable".equals(reason) ? R.string.avas_exterior_unavailable
+                : "helper_unavailable".equals(reason) ? R.string.avas_test_unavailable : R.string.avas_test_failed);
     }
 }

@@ -111,11 +111,12 @@ public final class LegacyStockAvm {
             resources = prepareAssets(stock, cache, carModel, carModel + "/resource").toString();
             panorama = prepareAssets(stock, cache, graphics, graphicsTarget).toString();
             parameters = prepareParameters(stock, cache, resolution, snapshot.profile != null);
-            optics = prepareOptics(cache);
+            optics = loggingOnlyOptics(stock, config) ? null : prepareOptics(cache);
             if (snapshot.profile != null) {
                 com.byd.extend.remote.CameraViewingDiagnostics.detail("legacy_pi_profile", "shared",
                         config.detail() + ";parameters=" + parameters + ";optics="
-                                + (optics.startsWith("/collect2/") ? optics : "/proc/camera_vehicle/optics"));
+                                + (optics == null ? "logging_only" : optics.startsWith("/collect2/")
+                                        ? optics : "/proc/camera_vehicle/optics"));
             }
             color = readColor(new File("/collect2/autovideo/carbody_color_record.json"),
                     config.modelValue, snapshot.colors);
@@ -131,7 +132,7 @@ public final class LegacyStockAvm {
                 profile != null ? profile.cameraType : cameraType(property("vehicle.config.pano_cam", "SONY_19")),
                 profile != null ? profile.parameterType : cameraParameterType(property("vehicle.config.pano_l_cam", "OV_480P_01")));
         applyCountryCode(Class.forName(STATUS, true, loader), api);
-        invoke("setAutomaticCalibrationStr", new Class<?>[]{String.class}, optics);
+        if (optics != null) invoke("setAutomaticCalibrationStr", new Class<?>[]{String.class}, optics);
         invoke("setCarResources", new Class<?>[]{String.class, String.class, String.class, String.class},
                 config.carType, config.subCarType, color, panorama);
         if (!Boolean.TRUE.equals(invoke("initDisplay", new Class<?>[]{Context.class, Surface.class}, null, output)))
@@ -168,10 +169,14 @@ public final class LegacyStockAvm {
         MotionMediaProvider.invoke(set, pano, MotionMediaProvider.invoke(get, null));
     }
 
-    private static Path resourceCache(String identity) throws Exception {
-        byte[] digest = MessageDigest.getInstance("SHA-256").digest(identity.getBytes(StandardCharsets.UTF_8));
+    private static String hex(byte[] digest) {
         StringBuilder key = new StringBuilder();
         for (byte value : digest) key.append(String.format(java.util.Locale.ROOT, "%02x", value & 255));
+        return key.toString();
+    }
+
+    private static Path resourceCache(String identity) throws Exception {
+        String key = hex(MessageDigest.getInstance("SHA-256").digest(identity.getBytes(StandardCharsets.UTF_8)));
         Path directory = new File("/data/local/tmp/bydextend_avm/legacy-pi-" + key).toPath();
         Files.createDirectories(directory);
         if (!Files.isDirectory(directory, java.nio.file.LinkOption.NOFOLLOW_LINKS)
@@ -229,6 +234,38 @@ public final class LegacyStockAvm {
                 if (in.read() == -1) throw new IOException("empty PI parameter: " + path + "/" + name);
             }
         }
+    }
+
+    // This particular VehiclePano setter only prints the supplied path. Other PI versions
+    // may consume real calibration data, so a model or firmware name alone is insufficient.
+    private static boolean loggingOnlyOptics(Context stock, StockAvmPreview.Config config) {
+        LegacyPiProfile profile = config.legacyPi.profile;
+        if (profile == null || !LegacyPiProfile.target(config.panoramaState, config.carType, config.subCarType)
+                || config.panoWidth != 1280 || config.panoHeight != 960 || profile.height != 960
+                || profile.cameraType != 4 || profile.parameterType != 0) return false;
+        try {
+            ClassLoader owner = Class.forName("com.pi.vehiclepano.PanoAPI", false,
+                    stock.getClassLoader()).getClassLoader();
+            if (!(owner instanceof dalvik.system.BaseDexClassLoader))
+                throw new IllegalStateException("PI class loader does not expose library resolution: " + owner);
+            String path = ((dalvik.system.BaseDexClassLoader) owner).findLibrary("VehiclePano");
+            if (path == null) throw new IOException("VehiclePano library not resolved");
+            return loggingOnlyLibrary(new File(path).toPath());
+        } catch (Exception | LinkageError failure) {
+            com.byd.extend.remote.CameraViewingDiagnostics.failure(
+                    "legacy_pi_library_identity", "shared", failure);
+            return false;
+        }
+    }
+
+    static boolean loggingOnlyLibrary(Path library) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        try (InputStream input = Files.newInputStream(library)) {
+            byte[] buffer = new byte[32 * 1024];
+            for (int count; (count = input.read(buffer)) != -1;) digest.update(buffer, 0, count);
+        }
+        return "8c1d275c98df9af72922c12fac3ba58b1609a6198d2b261e0906fddce5ecda72"
+                .equals(hex(digest.digest()));
     }
 
     private static String prepareOptics(Path cache) throws Exception {

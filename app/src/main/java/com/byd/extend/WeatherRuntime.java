@@ -301,6 +301,10 @@ public final class WeatherRuntime {
                     "candidate_age_ms", location.ageMs);
             if (!isCurrent(requestGeneration)) throw new InterruptedException("weather disabled");
             emitLocationDetail(location);
+            error = "provider_write_failed";
+            checkWeatherProvider();
+            error = "";
+            if (!isCurrent(requestGeneration)) throw new InterruptedException("weather cancelled");
             City city = geocode(location.value);
             if (!isCurrent(requestGeneration)) throw new InterruptedException("weather cancelled");
             if (!hasValidatedDefaultNetwork() || WeatherLocationSelection.rejectionReason(
@@ -389,6 +393,58 @@ public final class WeatherRuntime {
             }
             if (deliverCallback) deliver(callback, success, error);
         }
+    }
+
+    void checkWeatherProvider() {
+        android.net.Uri uri = android.net.Uri.parse(WEATHER_URI);
+        String reason = "provider_unavailable";
+        try {
+            // Package visibility alone cannot tell us whether the provider is accessible.
+            try (android.content.ContentProviderClient client =
+                         context.getContentResolver().acquireUnstableContentProviderClient(uri)) {
+                android.content.pm.ProviderInfo info = context.getPackageManager()
+                        .resolveContentProvider(uri.getAuthority(), 0);
+                if (client == null) {
+                    if (info == null) reason = "provider_not_resolved";
+                    throw new IllegalStateException(reason + ": " + uri.getAuthority());
+                }
+                if (info != null && info.applicationInfo.uid != android.os.Process.myUid()
+                        && (info.pathPermissions == null || info.pathPermissions.length == 0)) {
+                    checkProviderAccess(uri, info.readPermission, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    checkProviderAccess(uri, info.writePermission, android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                }
+            }
+        } catch (RuntimeException failure) {
+            emit("weather_provider_check_failed", "authority", uri.getAuthority(),
+                    "reason", failure instanceof SecurityException ? "access_denied" : reason,
+                    "uid", android.os.Process.myUid(), "stack", android.util.Log.getStackTraceString(failure));
+            if ("provider_not_resolved".equals(reason) && android.os.Build.VERSION.SDK_INT == 29)
+                reportExternalWeatherProvider();
+            throw failure;
+        }
+    }
+
+    // A component name in ActivityManager is not a provider authority or a writable schema.
+    private void reportExternalWeatherProvider() {
+        android.content.ComponentName component = new android.content.ComponentName(
+                "com.icoolme.android.weather.bydauto", "com.icoolme.android.weather.provider.ExternalProvider");
+        try {
+            android.content.pm.ProviderInfo info = context.getPackageManager().getProviderInfo(component, 0);
+            emit("weather_external_provider", "component", component.flattenToShortString(),
+                    "authority", info.authority, "exported", info.exported, "enabled", info.enabled,
+                    "read_permission", info.readPermission, "write_permission", info.writePermission,
+                    "path_permissions", info.pathPermissions == null ? 0 : info.pathPermissions.length);
+        } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException secondary) {
+            emit("weather_external_provider_lookup_failed", "component", component.flattenToShortString(),
+                    "stack", android.util.Log.getStackTraceString(secondary));
+        }
+    }
+
+    private void checkProviderAccess(android.net.Uri uri, String permission, int flag) {
+        if (permission != null && context.checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                && context.checkUriPermission(uri, android.os.Process.myPid(), android.os.Process.myUid(), flag)
+                        != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            throw new SecurityException("Weather provider requires " + permission + " for grant flag " + flag);
     }
 
     private boolean writeProvider(String payload, long requestGeneration) {

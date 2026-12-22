@@ -2547,11 +2547,16 @@ final class CameraHelperMain {
                 openedPort = new ReflectivePersistentCameraPort(opened);
                 int openedHubGeneration = ++sourceHubGeneration;
                 int stripWidth = defaultPanoramaWidth, stripHeight = defaultPanoramaHeight;
+                boolean openedDimensions = false;
                 if (PanoramaSource.HIGH.equals(cameraTag) || PanoramaSource.LOW.equals(cameraTag)) {
                     try {
                         int width = (int) avm.getMethod("getPreviewWidth").invoke(opened);
                         int height = (int) avm.getMethod("getPreviewHeight").invoke(opened);
-                        if (width > 0 && height > 0) { stripWidth = width; stripHeight = height; }
+                        if (width > 0 && height > 0) {
+                            stripWidth = width;
+                            stripHeight = height;
+                            openedDimensions = true;
+                        }
                     } catch (ReflectiveOperationException failure) {
                         emit("camera_source_metadata_unavailable", "operation", "read_open_dimensions",
                                 "camera_tag", cameraTag, "camera_id", requestedCameraId,
@@ -2560,7 +2565,43 @@ final class CameraHelperMain {
                 }
                 int directionalWidth = PanoramaSource.directionalWidth(cameraTag, stripWidth, stripHeight);
                 boolean legacySize = directionalWidth == 1920;
+                final int declaredWidth = stripWidth, declaredHeight = stripHeight;
+                final String dimensionSource = openedDimensions ? "getPreviewWidth/Height"
+                        : stripWidth > 0 && stripHeight > 0 ? "getDefaultPreviewWidth/Height" : "unknown";
+                final String openedTag = cameraTag;
+                final boolean measureTexture = PanoramaSource.needsSurfaceMeasurement(
+                        android.os.Build.VERSION.SDK_INT, openedTag, stripWidth, stripHeight);
+                final boolean[] measuredTextures = new boolean[5];
                 openedHub = DirectCameraSourceHub.create(renderingContext, legacySize, new DirectCameraSourceHub.Listener() {
+                    @Override public boolean measureDirectionalTextures() { return measureTexture; }
+
+                    @Override public void onTextureSize(int slot, int requestedWidth, int requestedHeight,
+                            int width, int height, Throwable failure) {
+                        callbackHandler.post(() -> {
+                            synchronized (HelperBinder.this) {
+                                if (openedHubGeneration != sourceHubGeneration || rawSourceHub == null
+                                        || producerEpoch != openedProducerEpoch) return;
+                                int physical = persistentSession.channels.physical(slot);
+                                boolean confirmed = failure == null && PanoramaSource.confirmedDirectionalSize(width, height);
+                                emit("camera_surface_geometry", "camera_tag", openedTag, "camera_id", requestedCameraId,
+                                        "producer_epoch", openedProducerEpoch, "preview_index", physical, "slot", slot,
+                                        "declared_strip_width", declaredWidth, "declared_strip_height", declaredHeight,
+                                        "declared_source", dimensionSource, "requested_source",
+                                        requestedWidth > 0 ? "setDefaultBufferSize" : "unspecified",
+                                        "requested_width", requestedWidth, "requested_height", requestedHeight,
+                                        "measured_width", width, "measured_height", height, "method", "oes_textureSize",
+                                        "confirmed_960p", confirmed, "error", failure == null ? "" : Log.getStackTraceString(failure));
+                                if (!confirmed) return;
+                                measuredTextures[physical] = true;
+                                long packed = ((long) width << 32) | height;
+                                if (physicalSizes[physical] == packed) return;
+                                physicalSizes[physical] = packed;
+                                rawSourceHub.setSourceSize(slot, width, height);
+                                reportSize(slot, width, height, openedTag, requestedCameraId, openedProducerEpoch);
+                            }
+                        });
+                    }
+
                     @Override
                     public void onWorkerPriority(Object... fields) {
                         callbackHandler.post(() -> emit("camera_worker_priority", fields));
@@ -2900,7 +2941,8 @@ final class CameraHelperMain {
                             // the helper lock there: producer teardown holds them in reverse order.
                             if (!callbackHandler.post(() -> {
                                 synchronized (HelperBinder.this) {
-                                    if (rawSourceHub != hubForStart || producerEpoch != openedProducerEpoch) return;
+                                    if (rawSourceHub != hubForStart || producerEpoch != openedProducerEpoch
+                                            || measuredTextures[index]) return;
                                     physicalSizes[index] = ((long) width << 32) | (height & 0xffffffffL);
                                     int slot = persistentSession.channels.direction(index);
                                     hubForStart.setSourceSize(slot, width, height);
@@ -3766,7 +3808,9 @@ final class CameraHelperMain {
                 PersistentCameraPort port, Surface[] activeSurfaces,
                 int[] activeIndexes, boolean[] attached,
                 ActivityPreviewState.Snapshot<Surface> activityPreview) {
+            long stopStart = DiagnosticLogPolicy.extended() ? SystemClock.elapsedRealtimeNanos() : 0;
             Throwable first = stopPersistentProducer(port);
+            long stopEnd = stopStart != 0 ? SystemClock.elapsedRealtimeNanos() : 0;
             if (first == null) {
                 for (int i = 0; i < activeSurfaces.length; i++) {
                     boolean shouldRemove = attached == null
@@ -3797,11 +3841,15 @@ final class CameraHelperMain {
                     }
                 }
             }
+            long closeStart = stopStart != 0 ? SystemClock.elapsedRealtimeNanos() : 0;
             try {
                 port.close();
             } catch (Throwable error) {
                 first = mergeFailure(first, error);
             }
+            if (stopStart != 0) DiagnosticEvent.camera("camera_oem_close_timing", "reason", "one_shot",
+                    "stop_preview_start_ns", stopStart, "stop_preview_end_ns", stopEnd,
+                    "close_start_ns", closeStart, "close_end_ns", SystemClock.elapsedRealtimeNanos());
             return first;
         }
 
@@ -4564,6 +4612,8 @@ final class CameraHelperMain {
                     PersistentEventSink events, int epoch,
                     ActivityPreviewState.Snapshot<Surface> activityPreview,
                     Surface[] pendingReverseSurfaces) {
+                long teardownStart = DiagnosticLogPolicy.extended() ? SystemClock.elapsedRealtimeNanos() : 0;
+                long stopStart = 0, stopEnd = 0, closeStart = 0, closeEnd = 0;
                 clearDetachedConsumerIdentities();
                 Throwable first = failure;
                 ConsumerGroup.Snapshot[] abandoned = activeSnapshots();
@@ -4581,18 +4631,22 @@ final class CameraHelperMain {
                     }
                 }
                 if (port != null) {
+                    if (teardownStart != 0) stopStart = SystemClock.elapsedRealtimeNanos();
                     Throwable stopError = stopPersistentProducer(port);
+                    if (teardownStart != 0) stopEnd = SystemClock.elapsedRealtimeNanos();
                     first = mergeFailure(first, stopError);
                     if (stopError == null) {
                         first = mergeFailure(first, detachDirectInputs(port));
                         first = mergeFailure(first, detachActivityPreview(port, activityPreview));
                         first = mergeFailure(first, detachSources(port));
                     }
+                    if (teardownStart != 0) closeStart = SystemClock.elapsedRealtimeNanos();
                     try {
                         port.close();
                     } catch (Throwable error) {
                         first = mergeFailure(first, error);
                     }
+                    if (teardownStart != 0) closeEnd = SystemClock.elapsedRealtimeNanos();
                 }
                 if (fanout != null) {
                     try {
@@ -4642,6 +4696,12 @@ final class CameraHelperMain {
                     events.emit("camera_producer_closed", "reason", reason, "camera_id", boundCameraId,
                             "camera_tag", cameraTag, "producer_epoch", epoch,
                             "error", error);
+                    if (teardownStart != 0 && DiagnosticLogPolicy.extended())
+                        events.emit("camera_oem_close_timing", "reason", reason, "producer_epoch", epoch,
+                                "camera_id", boundCameraId, "start_ns", teardownStart,
+                                "stop_preview_start_ns", stopStart, "stop_preview_end_ns", stopEnd,
+                                "close_start_ns", closeStart, "close_end_ns", closeEnd,
+                                "teardown_end_ns", SystemClock.elapsedRealtimeNanos());
                 } catch (Throwable emitError) {
                     first = mergeFailure(first, emitError);
                 }

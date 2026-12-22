@@ -107,6 +107,8 @@ public final class StockAvmShellMain {
     }
 
     static final class ShellBinder extends Binder {
+        private static final java.util.concurrent.atomic.AtomicLong piOpens =
+                new java.util.concurrent.atomic.AtomicLong();
         private final Handler handler;
         private final int appUid;
         private final int versionCode;
@@ -191,6 +193,7 @@ public final class StockAvmShellMain {
                         if (!StockAvmPreview.isAllowedViewpoint(viewpoint)) {
                             throw new IllegalArgumentException("viewpoint not whitelisted");
                         }
+                        long openSequence = piOpens.incrementAndGet();
                         FutureTask<Surface> task = new FutureTask<>(() -> openPreview(
                                 surface, viewpoint, config, horizontal, stockDewarp,
                                 requestId, attempt, () -> checkCancellation(cancellation)));
@@ -204,9 +207,11 @@ public final class StockAvmShellMain {
                         } catch (Throwable error) {
                             releaseBeforeTransfer(surfaceTransferred, surface::release);
                             if (StockAvmShellProtocol.isPiConfigurationFailure(error)) {
-                                String reference = "pi_config:" + Process.myPid() + ":" + requestId + ":" + attempt;
-                                String diagnostic = StockAvmShellProtocol.diagnostic(error);
-                                emit("stock_pi_config_rejected", "error_ref", reference, "error", diagnostic);
+                                String reference = "pi_config:" + Process.myPid() + ":" + requestId + ":" + attempt
+                                        + ":" + openSequence;
+                                String diagnostic = reference + "\n" + StockAvmShellProtocol.diagnostic(error);
+                                emit("stock_pi_config_rejected", "error_ref", reference,
+                                        "avm_open", openSequence, "error", diagnostic);
                                 reply.writeNoException();
                                 reply.writeInt(StockAvmShellProtocol.OPEN_RESULT_PI_CONFIG);
                                 reply.writeInt(requestId); reply.writeInt(attempt);

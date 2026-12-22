@@ -1410,7 +1410,9 @@ final class MusicMetadataRuntime {
         return "";
     }
 
-    private static synchronized void ensureMediaFrameworkInitialized() throws Exception {
+    static synchronized void ensureMediaFrameworkInitialized() throws Exception {
+        // Android 10 registers MEDIA_SESSION_SERVICE without the modular media initializer.
+        if (android.os.Build.VERSION.SDK_INT == 29) return;
         Class<?> managerType = Class.forName("android.media.MediaServiceManager");
         Object manager = managerType.getConstructor().newInstance();
         for (String name : new String[]{

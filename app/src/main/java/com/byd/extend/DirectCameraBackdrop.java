@@ -19,6 +19,7 @@ final class DirectCameraBackdrop extends View {
     private Method setPosition;
     private Method setCrop;
     private Method setRelativeLayer;
+    private static volatile boolean rootControlMissing;
     private Method getRootSurfaceControl;
     private Method getViewRoot;
     private boolean failed;
@@ -35,8 +36,17 @@ final class DirectCameraBackdrop extends View {
             if (getViewRoot == null) getViewRoot = View.class.getMethod("getViewRootImpl");
             Object viewRoot = getViewRoot.invoke(this);
             if (viewRoot == null) return;
-            if (getRootSurfaceControl == null)
-                getRootSurfaceControl = viewRoot.getClass().getMethod("getSurfaceControl");
+            if (getRootSurfaceControl == null) {
+                try {
+                    getRootSurfaceControl = viewRoot.getClass().getMethod("getSurfaceControl");
+                } catch (NoSuchMethodException missing) {
+                    // The black View remains in the layout even without the extra native layer.
+                    rootControlMissing = true;
+                    getViewTreeObserver().removeOnPreDrawListener(sync);
+                    CameraViewingDiagnostics.failure("reverse_backdrop_view_only", "graphics", missing);
+                    return;
+                }
+            }
             SurfaceControl parent = (SurfaceControl) getRootSurfaceControl.invoke(viewRoot);
             if (parent == null || !parent.isValid()) return;
             if (layer == null) {
@@ -107,7 +117,8 @@ final class DirectCameraBackdrop extends View {
         super.onAttachedToWindow();
         if (android.os.Process.myUid() != 2000) CameraViewingDiagnostics.initializeApp(getContext());
         failed = false;
-        getViewTreeObserver().addOnPreDrawListener(sync);
+        if (Build.VERSION.SDK_INT >= 29 && !rootControlMissing)
+            getViewTreeObserver().addOnPreDrawListener(sync);
     }
 
     @Override protected void onDetachedFromWindow() {

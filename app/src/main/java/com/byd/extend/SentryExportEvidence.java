@@ -60,19 +60,26 @@ final class SentryExportEvidence {
                 LocalAdbClient.EXPORT_READ_TIMEOUT_MS, control, (kind, fields) -> {});
         // Legacy ADB merges stderr with binary stdout. Retain it separately, then remove our own file.
         LocalAdbClient.Result diagnostic = LocalAdbClient.executeDedicatedText(context,
-                "if [ -e " + quote(errors) + " ]; then cat " + quote(errors)
-                        + "; rc=$?; rm -f " + quote(errors) + "; exit $rc; fi",
+                collectErrorsCommand(errors),
                 64 * 1024, 5_000, null, (kind, fields) -> {});
         String detail = (result.error == null ? "" : result.error)
                 + (result.cause == null ? "" : "\n" + CameraViewingDiagnostics.describe(result.cause))
                 + (diagnostic.output.isEmpty() ? "" : "\n" + diagnostic.output);
         if (!diagnostic.ok) {
-            detail += "\nstderr collection/cleanup: " + diagnostic.error;
+            detail += "\nstderr collection/cleanup exit=" + diagnostic.exitCode + ": " + diagnostic.error;
             if (diagnostic.cause != null) detail += "\n" + CameraViewingDiagnostics.describe(diagnostic.cause);
         }
         return result.ok && diagnostic.ok && diagnostic.output.isEmpty()
                 ? CompatibilityBundleExporter.StreamResult.success(result.exitCode, 0)
                 : CompatibilityBundleExporter.StreamResult.failure(detail, result.exitCode, 0);
+    }
+
+    private static String collectErrorsCommand(String errors) {
+        String path = quote(errors);
+        return "(if [ -e " + path + " ]; then cat " + path
+                + "; rc=$?; rm -f " + path + "; cleanup=$?; "
+                + "if [ $cleanup -ne 0 ]; then echo cleanup_exit=$cleanup; fi; "
+                + "if [ $rc -ne 0 ]; then exit $rc; fi; exit $cleanup; fi)";
     }
 
     static String quote(String text) { return "'" + text.replace("'", "'\\''") + "'"; }

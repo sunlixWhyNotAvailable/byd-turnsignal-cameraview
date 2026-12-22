@@ -350,11 +350,9 @@ public final class CameraChargeTelemetry {
                                     "soc_sample_elapsed_ms", socSampleAt, "voltage_sample_elapsed_ms", voltageSampleAt,
                                     "supply_voltage_sample_elapsed_ms", supplySampleAt});
                             CameraChargePolicy.State state = policy.snapshot();
-                            if (applySocRead) reportUnusableSample("soc_sample", socValue, state.socPercent() == null);
-                            if (applyVoltageRead)
-                                reportUnusableSample("voltage_sample", voltageValue, state.batteryVolts() == null);
-                            if (applySupplyRead)
-                                reportUnusableSample("supply_voltage_sample", supplyValue, state.supplyVolts() == null);
+                            if (applySocRead) reportUnusableSample("soc_sample", socValue, state);
+                            if (applyVoltageRead) reportUnusableSample("voltage_sample", voltageValue, state);
+                            if (applySupplyRead) reportUnusableSample("supply_voltage_sample", supplyValue, state);
                             boolean initial = initialReadPending;
                             initialReadPending = false;
                             publishDiagnostics(state, initial);
@@ -444,10 +442,9 @@ public final class CameraChargeTelemetry {
                     "value", device == VOLTAGE_DEVICE ? diagnosticFloat(Float.intBitsToFloat(raw)) : raw,
                     "sample_elapsed_ms", receivedMs});
             CameraChargePolicy.State state = policy.snapshot();
-            if (device == SOC_DEVICE) reportUnusableSample("soc_sample", raw, state.socPercent() == null);
-            else if (fid == VOLTAGE_FID)
-                reportUnusableSample("voltage_sample", Float.intBitsToFloat(raw), state.batteryVolts() == null);
-            else reportUnusableSample("supply_voltage_sample", Float.intBitsToFloat(raw), state.supplyVolts() == null);
+            if (device == SOC_DEVICE) reportUnusableSample("soc_sample", raw, state);
+            else if (fid == VOLTAGE_FID) reportUnusableSample("voltage_sample", Float.intBitsToFloat(raw), state);
+            else reportUnusableSample("supply_voltage_sample", Float.intBitsToFloat(raw), state);
             publishDiagnostics(state, false);
             sink.onState(state);
         }
@@ -520,14 +517,24 @@ public final class CameraChargeTelemetry {
             journal.snapshot(state, initial, SystemClock.elapsedRealtime());
         }
 
-        private void reportUnusableSample(String stage, Object raw, boolean unavailable) {
+        private void reportUnusableSample(String stage, Object raw, CameraChargePolicy.State state) {
             if (raw == null) return; // A failed read is not evidence of recovery from an invalid value.
-            if (!unavailable) {
-                reportFailure(stage, null);
-                return;
-            }
-            String diagnostic = "charge sample is an OEM service code; raw=" + raw;
-            if (!diagnostic.equals(failures.put(stage, diagnostic))) logFailure(stage, diagnostic);
+            boolean soc = "soc_sample".equals(stage);
+            boolean supply = "supply_voltage_sample".equals(stage);
+            boolean unavailable = soc ? state.socPercent() == null
+                    : supply ? state.supplyVolts() == null : state.batteryVolts() == null;
+            if (!unavailable && failures.remove(stage) == null) return;
+            String signal = soc ? "soc" : supply ? "supply" : "battery";
+            String selected = CameraChargeJournal.voltageSourceName(state.voltageSource());
+            String diagnostic = !unavailable ? "" : (soc ? "invalid OEM SOC" : "OEM voltage service code")
+                    + "; raw=" + raw + "; source=" + selected;
+            if (unavailable && diagnostic.equals(failures.put(stage, diagnostic))) return;
+            events.accept(unavailable ? "camera_charge_error" : "camera_charge_recovered", new Object[]{
+                    "operation", stage, "signal", signal, "voltage_source", selected,
+                    "device", soc ? SOC_DEVICE : VOLTAGE_DEVICE,
+                    "fid", soc ? SOC_FID : supply ? SUPPLY_VOLTAGE_FID : VOLTAGE_FID,
+                    "raw", raw instanceof Float ? diagnosticFloat((Float) raw) : raw,
+                    "failure", diagnostic});
         }
 
         private void logFailure(String stage, String diagnostic) {
