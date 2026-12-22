@@ -208,7 +208,6 @@ final class AvasAudioPlayer implements AutoCloseable {
             BooleanSupplier queued) throws Exception {
         int navStream = nav.require();
         long startedMs = SystemClock.elapsedRealtime();
-        boolean consecutive = heldEvent != null;
         AvasWav.Header header = AvasWav.read(wav);
         int initialVolume = clamp(volume);
         long ticket = generation.incrementAndGet();
@@ -250,10 +249,18 @@ final class AvasAudioPlayer implements AutoCloseable {
                             new Handler(Looper.getMainLooper())).build();
 
             long routeStartMs = SystemClock.elapsedRealtime();
+            boolean consecutive = heldEvent != null && navGate.refreshForHandoff();
+            if (cancelled(ticket, cancelled)) return;
             if (consecutive) {
                 event(diagnostics, "avas_route_shared", "reason", "consecutive_event");
                 heldEvent = null;
             } else {
+                if (heldEvent != null) {
+                    event(diagnostics, "avas_route_reacquire", "reason", "nav_source_not_ready",
+                            "evidence", navGate.evidence());
+                    finishEventRoute();
+                    if (cancelled(ticket, cancelled)) return;
+                }
                 acquireExteriorSession(focus, diagnostics);
             }
             exteriorLease = true;

@@ -1242,6 +1242,7 @@ final class CameraRuntimeHost {
     }
 
     void acceptTelemetry(String line) {
+        long received = DiagnosticLogPolicy.extended() ? android.os.SystemClock.elapsedRealtime() : 0;
         if (line != null && DiagnosticLogPolicy.diagnosticOnly(DiagnosticLogPolicy.kind(line))) return;
         JSONObject parsed = parseEvent(line);
         if (parsed != null && "camera_vehicle_power_state".equals(parsed.optString("kind"))) {
@@ -1283,7 +1284,7 @@ final class CameraRuntimeHost {
                     else if (screenEpoch >= 0) recoverCameraSourceAfterWake(screenEpoch);
                 }
             }
-            if (lifetime.started()) dispatch(line, event);
+            if (lifetime.started()) dispatch(line, event, received);
         });
     }
 
@@ -1502,15 +1503,15 @@ final class CameraRuntimeHost {
     }
 
     private void dispatch(String line) {
-        dispatch(line, parseEvent(line));
+        dispatch(line, parseEvent(line), 0);
     }
 
-    private void dispatch(String line, JSONObject event) {
+    private void dispatch(String line, JSONObject event, long received) {
         if (event == null) {
             blind.acceptEvent(line); reverse.acceptEvent(line); parking.acceptEvent(line);
             mirror.acceptEvent(line);
         } else {
-            blind.acceptEvent(event); reverse.acceptEvent(event); parking.acceptEvent(event);
+            blind.acceptEvent(event, received); reverse.acceptEvent(event); parking.acceptEvent(event);
             mirror.acceptEvent(event);
         }
     }

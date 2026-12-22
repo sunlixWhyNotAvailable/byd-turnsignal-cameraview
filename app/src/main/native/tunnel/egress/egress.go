@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"sync"
 	"syscall"
 	"time"
@@ -60,9 +61,18 @@ func prepareAddress(probe context.Context, address string) error {
 	if err == nil {
 		address = host
 	}
-	ip := net.ParseIP(address)
-	if ip == nil || ip.IsLoopback() || ip.IsUnspecified() {
+	ip, err := netip.ParseAddr(address)
+	ip = ip.Unmap()
+	if err != nil || ip.IsLoopback() || ip.IsUnspecified() {
 		return nil
+	}
+	// APN3 only owns IPv4 routes. Reject this candidate before consulting the
+	// per-address cache or asking the Java route owner to install it.
+	if ip.Is6() && (probe != nil || Source != nil && Source() != "") {
+		return &net.AddrError{Err: "APN3 requires IPv4", Addr: address}
+	}
+	if ip.Zone() != "" {
+		return nil // Interface-scoped addresses stay with the ordinary socket's interface.
 	}
 	mu.Lock()
 	f := prepare
@@ -73,9 +83,6 @@ func prepareAddress(probe context.Context, address string) error {
 		return nil
 	}
 	if probe != nil {
-		if ip.To4() == nil {
-			return &net.AddrError{Err: "APN3 netcheck requires IPv4", Addr: address}
-		}
 		select {
 		case <-probe.Done():
 			return probe.Err()
@@ -126,9 +133,26 @@ func Resolver() *net.Resolver {
 func LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, error) {
 	r := Resolver()
 	if r == nil {
-		r = net.DefaultResolver
+		return net.DefaultResolver.LookupIPAddr(ctx, host)
 	}
-	return r.LookupIPAddr(ctx, host)
+	addresses, err := r.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	return ipv4Candidates(host, addresses)
+}
+
+func ipv4Candidates(host string, addresses []net.IPAddr) ([]net.IPAddr, error) {
+	out := addresses[:0]
+	for _, addr := range addresses {
+		if addr.IP.To4() != nil {
+			out = append(out, addr)
+		}
+	}
+	if len(out) == 0 {
+		return nil, &net.AddrError{Err: "APN3 requires IPv4", Addr: host}
+	}
+	return out, nil
 }
 
 func DialContext(ctx context.Context, network, address string) (net.Conn, error) {

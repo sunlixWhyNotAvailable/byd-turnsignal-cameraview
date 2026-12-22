@@ -17,7 +17,8 @@ public final class DiagnosticLogPolicy {
     private static volatile long revision;
     private static final Set<String> DETAIL = new HashSet<>(Arrays.asList(
             "adb_short_command_metrics", "telemetry_sample", "listener_event", "vehicle_state", "bsd_read", "reverse_steering_state", "log_state_repeated",
-            "bsd_event_ignored", "parking_radar_snapshot", "parking_radar_state",
+            "bsd_event_ignored", "bsd_decision_slow", "bsd_visibility_slow", "bsd_warning_slow",
+            "parking_radar_snapshot", "parking_radar_state",
             "parking_radar_event_ignored", "parking_radar_recovery", "reverse_gear_read", "camera_source_hub_stats",
             "camera_dewarp_stats", "camera_overlay_frame", "reverse_overlay_frame",
             "camera_config_read", "camera_config_received", "camera_config_applied",

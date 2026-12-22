@@ -7,6 +7,7 @@ import android.view.Surface
 import com.byd.extend.sr.SrWire
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import java.util.function.BiConsumer
 
 /** Called on the distance handler. Provider acquisition, renderer changes and mesh projection
  * run on a separate queue, with at most one pending measurement. */
@@ -16,9 +17,10 @@ internal class SrSession(
     private val state: (Long, Int, String) -> Unit,
     private val report: (String, Exception) -> Unit,
     private val reconcile: () -> Unit = {},
+    private val event: BiConsumer<String, Array<Any>>? = null,
 ) {
     data class Target(val id: Long, val surface: Surface, val settings: SrSceneSettings,
-        private val widget: SrWidgetSurface? = null) {
+        private val widget: SrWidgetSurface? = null, val displayId: Int? = null) {
         val viewport = widget?.viewport
 
         // Called by the SR worker after capability negotiation. Only the worker waits.
@@ -59,6 +61,7 @@ internal class SrSession(
     @Volatile private var projectedEpoch = -1L
     val projected: Boolean get() = projectedEpoch == epoch
     private var firstBuffer = 0L
+    private var presentationConfirmed = false
     private var sample: Sample? = null
     private val queue = LatestValueDispatcher<Sample>(worker::post) { value, _ ->
         sample = value
@@ -81,6 +84,7 @@ internal class SrSession(
 
     private fun start(next: Target) {
         // A direct display switch keeps the renderer, but ends the old texture's frame watch.
+        reportCancelledStart("target_changed")
         target?.let { state(it.id, SrWire.HIDDEN, "") }
         target = next
         suspended = false
@@ -89,6 +93,7 @@ internal class SrSession(
         stage = SrWire.LOADING
         startedAt = SystemClock.elapsedRealtime()
         firstBuffer = 0L
+        presentationConfirmed = false
         val appearance = next.settings.model to next.settings.paint
         if (readyModel != appearance) readyModel = null
         budgetMs = if (readyModel == null) SrWire.START_MS else SrWire.RESUME_MS
@@ -268,6 +273,7 @@ internal class SrSession(
         if (active.id != id || token != epoch || stamp <= 0 || count <= 0 || stage == SrWire.ERROR) return false
         if (count == 1L) firstBuffer = stamp
         if (count < 2 || stage != SrWire.READY) return false
+        presentationConfirmed = true
         handler.removeCallbacks(timeout)
         recovery.presented()
         readyModel = active.settings.model to active.settings.paint
@@ -328,12 +334,24 @@ internal class SrSession(
         }
     }
 
-    fun hide(release: Boolean, restarting: Boolean = false, onRelease: ((Exception?) -> Unit)? = null) {
+    private fun reportCancelledStart(reason: String) {
+        val active = target ?: return
+        if (presentationConfirmed || stage == SrWire.ERROR || stage == SrWire.HIDDEN) return
+        event?.accept("distance_sr_start_cancelled", arrayOf(
+            "target", active.id, "display_id", active.displayId ?: "editor", "epoch", epoch,
+            "reason", reason, "elapsed_ms", SystemClock.elapsedRealtime() - startedAt,
+            "stage", if (stage == SrWire.READY) "model_ready" else "loading",
+            "frames", if (firstBuffer > 0) 1 else 0))
+    }
+
+    fun hide(release: Boolean, restarting: Boolean = false, reason: String = "hidden",
+             onRelease: ((Exception?) -> Unit)? = null) {
         if (!restarting) recovery.hidden()
         if (target == null && (!release || suspended) && onRelease == null) return
         handler.removeCallbacks(timeout)
         if (release) readyModel = null
         val hidden = target
+        if (!restarting) reportCancelledStart(reason)
         target = null
         epoch = ++sequence
         suspended = release
@@ -357,7 +375,7 @@ internal class SrSession(
     }
 
     fun shutdown() {
-        hide(true)
+        hide(true, reason = "shutdown")
         worker.post { retire(); thread.quitSafely() }
     }
 }

@@ -7,6 +7,15 @@ import static com.byd.extend.AvasEngineSessionPolicy.Action.*;
 
 /** Exercises the real event policy and queue together, without Android or audio. */
 public final class AvasAutomaticPlaybackIntegrationTest {
+    @Test public void consecutiveAudioRequiresFreshSuccessfulNavZero() {
+        AvasNavSourceGate.Snapshot ready = new AvasNavSourceGate.Snapshot(0, 0);
+        assertTrue(ready.permitsHandoff(false));
+        assertFalse(ready.permitsHandoff(true));
+        assertFalse(new AvasNavSourceGate.Snapshot(0, 1).permitsHandoff(false));
+        assertFalse(new AvasNavSourceGate.Snapshot(0, -1).permitsHandoff(false));
+        assertFalse(new AvasNavSourceGate.Snapshot(-10011, 0).permitsHandoff(false));
+    }
+
     @Test public void definiteRejectionLeavesOnlyNavCleanupAndRetainsTheOemStatus() throws Exception {
         java.util.List<Integer> writes = new java.util.ArrayList<>();
         AvasExteriorRoute.Rejected failure = assertThrows(AvasExteriorRoute.Rejected.class,

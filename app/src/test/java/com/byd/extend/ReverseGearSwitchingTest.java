@@ -18,6 +18,29 @@ import static org.robolectric.Shadows.shadowOf;
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest = Config.NONE, sdk = 33)
 public final class ReverseGearSwitchingTest {
+    @Test public void runtimeLooperAppliesGearBeforeFollowingBlindSpotDecision() throws Exception {
+        Context app = RuntimeEnvironment.getApplication();
+        Handler handler = new Handler(Looper.getMainLooper());
+        java.util.List<String> decisions = new java.util.ArrayList<>();
+        ReverseCameraController reverse = new ReverseCameraController(app, handler,
+                (kind, fields) -> { if ("reverse_camera_decision".equals(kind)) decisions.add(kind); },
+                ignored -> {});
+        BlindSpotOverlayController blind = new BlindSpotOverlayController(app, handler,
+                (kind, fields) -> { if ("bsd_auto_decision".equals(kind)) decisions.add(kind); });
+        try {
+            reverse.acceptEvent(new JSONObject().put("kind", "reverse_gear_state")
+                    .put("valid", true).put("listener_ok", true).put("raw", RAW_REVERSE));
+            blind.acceptEvent(new JSONObject().put("kind", "bsd_state").put("listener_ok", true)
+                    .put("left_valid", true).put("left_raw", 2)
+                    .put("right_valid", true).put("right_raw", 1), 0);
+            assertEquals(java.util.Arrays.asList("reverse_camera_decision",
+                    "bsd_auto_decision", "bsd_auto_decision"), decisions);
+        } finally {
+            blind.shutdown();
+            reverse.shutdown();
+        }
+    }
+
     @Test public void retainedManualFrontFallsBackOnceEvenAfterRepeatedRetries() {
         ReverseCameraController.DirectionState state = new ReverseCameraController.DirectionState();
         state.accept(MODE_FRONT, false, false); // both a tap and the bound button report this selector event

@@ -723,7 +723,7 @@ final class BlindSpotOverlayController {
     }
 
     void oemVisibility(boolean known, boolean visible) {
-        handler.post(() -> {
+        runOnHandler(() -> {
             oemPanoramaKnown = known;
             oemPanoramaVisible = known && visible;
             evaluate();
@@ -750,14 +750,19 @@ final class BlindSpotOverlayController {
     void acceptEvent(String line) {
         if (line == null) return;
         try {
-            acceptEvent(new JSONObject(line));
+            acceptEvent(new JSONObject(line), 0);
         } catch (Throwable error) {
             emit("overlay_event_parse_error", "error", summary(error));
         }
     }
 
-    void acceptEvent(JSONObject event) {
+    void acceptEvent(JSONObject event, long received) {
         if (event == null) return;
+        // Keep telemetry, surface loss and frame acknowledgements in runtime dispatch order.
+        if (android.os.Looper.myLooper() != handler.getLooper()) {
+            handler.post(() -> acceptEvent(event, received));
+            return;
+        }
         try {
             String kind = event.optString("kind");
             if ("vehicle_state".equals(kind)) {
@@ -771,31 +776,32 @@ final class BlindSpotOverlayController {
                 float nextAngle = valid ? (float) angleValue : Float.NaN;
                 long shortTurnEnd = event.optLong("short_turn_end_ms", 0);
                 int shortTurnDirection = event.optInt("short_turn_end_direction", 0);
-                handler.post(() -> acceptVehicleState(
-                        valid, nextBlink, nextSpeed, nextAngle, shortTurnEnd, shortTurnDirection));
+                acceptVehicleState(valid, nextBlink, nextSpeed, nextAngle, shortTurnEnd, shortTurnDirection);
             } else if ("telemetry_stopped".equals(kind)) {
-                handler.post(() -> {
-                    stateValid = false;
-                    leftBsdValid = rightBsdValid = false;
-                    handler.removeCallbacks(staleState);
-                    evaluate();
-                });
+                stateValid = false;
+                leftBsdValid = rightBsdValid = false;
+                handler.removeCallbacks(staleState);
+                evaluate();
             } else if ("bsd_state".equals(kind)) {
                 boolean listenerOk = event.optBoolean("listener_ok");
                 boolean nextLeftValid = listenerOk && event.optBoolean("left_valid");
                 boolean nextRightValid = listenerOk && event.optBoolean("right_valid");
                 int nextLeftRaw = nextLeftValid ? event.optInt("left_raw", -1) : -1;
                 int nextRightRaw = nextRightValid ? event.optInt("right_raw", -1) : -1;
-                handler.post(() -> acceptBsdState(
-                        nextLeftValid, nextLeftRaw, nextRightValid, nextRightRaw));
+                long started = received == 0 ? 0 : SystemClock.elapsedRealtime();
+                acceptBsdState(nextLeftValid, nextLeftRaw, nextRightValid, nextRightRaw);
+                if (received == 0) return;
+                long decided = SystemClock.elapsedRealtime();
+                if (decided - received >= 100 && DiagnosticLogPolicy.extended()) {
+                    emit("bsd_decision_slow", "received_ms", received,
+                            "handler_ms", started - received, "decision_ms", decided - started,
+                            "left_raw", nextLeftRaw, "right_raw", nextRightRaw);
+                }
             } else if ("camera_discovery".equals(kind) && event.optBoolean("ok")) {
                 panoramaTag = event.optString("camera_tag");
-                handler.post(() -> {
-                    if (!isHardBlocked()
-                            && shouldRebuildAfterCameraDiscovery(hasPreparedOverlay())) {
-                        applySettingsOnMain();
-                    }
-                });
+                if (!isHardBlocked() && shouldRebuildAfterCameraDiscovery(hasPreparedOverlay())) {
+                    applySettingsOnMain();
+                }
             } else if ("camera_opened".equals(kind)
                     && "helper".equals(event.optString("source"))
                     && CameraHelperMain.CAMERA_OWNER_OVERLAY.equals(
@@ -803,65 +809,56 @@ final class BlindSpotOverlayController {
                     && (event.optBoolean("panoramic_source") || event.optString("camera_tag").equals(panoramaTag))) {
                 int requestId = event.optInt("request_id", -1);
                 int producer = event.optInt("producer_epoch", -1);
-                handler.post(() -> cameraOpened(requestId, producer));
+                cameraOpened(requestId, producer);
             } else if ("camera_error".equals(kind)
                     && "helper".equals(event.optString("source"))
                     && CameraHelperMain.CAMERA_OWNER_OVERLAY.equals(
                             event.optString("camera_owner"))) {
                 String stage = event.optString("stage", kind);
                 int requestId = event.optInt("request_id", -1);
-                handler.post(() -> {
-                    if (matchesCameraOpenEvent(
-                            cameraOpenPending || cameraSessionOpen,
-                            cameraOpenRequestId, requestId)) {
-                        cameraUnavailable(stage);
-                    }
-                });
+                if (matchesCameraOpenEvent(cameraOpenPending || cameraSessionOpen,
+                        cameraOpenRequestId, requestId)) cameraUnavailable(stage);
             } else if ("camera_overlay_first_frame".equals(kind)) {
                 OverlayFrameArm arm = OverlayFrameArm.fromEvent(event);
-                handler.post(() -> firstFrameAvailable(arm));
+                firstFrameAvailable(arm);
             } else if ("camera_overlay_surface".equals(kind)
                     && "destroyed".equals(event.optString("state"))) {
                 int cameraId = event.optInt("camera_id", -1);
                 int requestId = event.optInt("request_id", -1);
-                handler.post(() -> paneSurfaceDestroyed(cameraId, requestId));
+                paneSurfaceDestroyed(cameraId, requestId);
             } else if (ClusterDisplayLifecycle.isUnavailableError(event)) {
                 int cameraId = event.optInt("camera_id", -1);
                 int requestId = event.optInt("request_id", -1);
                 int generation = event.optInt("surface_generation", -1);
-                handler.post(() -> clusterDestinationUnavailable(
-                        event, cameraId, requestId, generation));
+                clusterDestinationUnavailable(event, cameraId, requestId, generation);
             } else if ("camera_overlay_error".equals(kind)) {
                 String stage = event.optString("stage", kind);
                 if ("arm_first_frame".equals(stage)) {
                     OverlayFrameArm arm = OverlayFrameArm.fromEvent(event);
-                    handler.post(() -> {
-                        PaneState pane = pane(arm.cameraId);
-                        if (pane == null || pane.requestId != arm.requestId
-                                || pane.generation != arm.surfaceGeneration
-                                || !pane.freshness.current(arm.frameArmEpoch)) return;
-                        paneUnavailable(arm.cameraId, arm.requestId, stage);
-                    });
+                    PaneState pane = pane(arm.cameraId);
+                    if (pane == null || pane.requestId != arm.requestId
+                            || pane.generation != arm.surfaceGeneration
+                            || !pane.freshness.current(arm.frameArmEpoch)) return;
+                    paneUnavailable(arm.cameraId, arm.requestId, stage);
                 } else {
                     int cameraId = event.optInt("camera_id", -1);
                     int requestId = event.optInt("request_id", -1);
-                    handler.post(() -> paneUnavailable(cameraId, requestId, stage));
+                    paneUnavailable(cameraId, requestId, stage);
                 }
             } else if ("camera_shell_attached".equals(kind)) {
                 long epoch = event.optLong("camera_shell_epoch", 0);
-                handler.post(() -> cameraShellAttached(epoch));
+                cameraShellAttached(epoch);
             } else if ("camera_shell_died".equals(kind)) {
                 long epoch = event.optLong("camera_shell_epoch", 0);
-                handler.post(() -> cameraShellDied(epoch));
+                cameraShellDied(epoch);
             } else if ("camera_shell_recovery_failed".equals(kind)) {
-                handler.post(() -> {
-                    if (!shellRecovery.pending()) return;
-                    shellRecovery.clear();
-                    emit("overlay_camera_epoch_recovery", "state", "failed");
-                });
+                if (!shellRecovery.pending()) return;
+                shellRecovery.clear();
+                emit("overlay_camera_epoch_recovery", "state", "failed");
             }
         } catch (Throwable error) {
-            emit("overlay_event_parse_error", "error", summary(error));
+            emit("overlay_event_error", "event_kind", event.optString("kind"),
+                    "error", com.byd.extend.remote.CameraViewingDiagnostics.describe(error));
         }
     }
 
@@ -1068,10 +1065,7 @@ final class BlindSpotOverlayController {
             shortTurnHold.cancel(pane.profile.id);
             pane.objectHold.clear();
             normalVisibleMask &= ~pane.profile.bit();
-            pane.visibilityToken++;
-            pane.visibilityPending = false;
-            pane.activationPending = false;
-            pane.requestedVisible = false;
+            pane.invalidateVisibilityRequest();
             pane.visible = false;
             pane.targetActive = false;
             pane.freshness.invalidate();
@@ -1101,10 +1095,7 @@ final class BlindSpotOverlayController {
             if (!pane.expected || pane.target != target
                     || !displayBindingChanged(pane.displayId, selectedId)) continue;
             invalidated = true;
-            pane.visibilityToken++;
-            pane.visibilityPending = false;
-            pane.activationPending = false;
-            pane.requestedVisible = false;
+            pane.invalidateVisibilityRequest();
             pane.visible = false;
             pane.targetActive = false;
             pane.freshness.invalidate();
@@ -1197,6 +1188,13 @@ final class BlindSpotOverlayController {
         }
         releaseSurface(pane.pendingSurface);
         pane.pendingSurface = value.surface;
+        if (pane.generation != value.surfaceGeneration) {
+            pane.invalidateVisibilityRequest();
+            pane.freshness.invalidate();
+            pane.visible = false;
+            pane.warningEdge = CameraShellProtocol.WARNING_EDGE_NONE;
+            pane.warningMode = CameraShellProtocol.WARNING_MODE_OFF;
+        }
         pane.generation = value.surfaceGeneration;
         pane.resolved = true;
         maybeOpenCamera();
@@ -1443,12 +1441,7 @@ final class BlindSpotOverlayController {
 
     private void cameraUnavailable(String reason) {
         clearHolds();
-        for (PaneState pane : panes) {
-            pane.visibilityToken++;
-            pane.visibilityPending = false;
-            pane.activationPending = false;
-            pane.requestedVisible = false;
-        }
+        for (PaneState pane : panes) pane.invalidateVisibilityRequest();
         hideAll(reason);
         if (helper != null) helper.closeOverlayCamera(reason, cameraOpenRequestId);
         cameraOpenPending = false;
@@ -1621,7 +1614,10 @@ final class BlindSpotOverlayController {
         if (deadline != Long.MAX_VALUE) handler.postDelayed(holdExpired, deadline - now);
         for (PaneState pane : panes) {
             boolean requested = (desired & pane.profile.bit()) != 0;
-            setVisible(pane, requested,
+            boolean canHandOff = pane.profile.rear() && autoEligible
+                    && (availableMask & pane.profile.bit()) != 0
+                    && (pane.profile.right() ? rightBsdValid : leftBsdValid);
+            setVisible(pane, requested, canHandOff,
                     (objectMask & pane.profile.bit()) != 0 ? "bsd_auto"
                             : (retained & pane.profile.bit()) != 0 ? "short_turn_hold"
                             : requested ? "trigger_active" : "trigger_inactive");
@@ -1647,7 +1643,22 @@ final class BlindSpotOverlayController {
         return displayWaiting[pane.target] ? "display_wait" : "panorama";
     }
 
-    private void setVisible(PaneState pane, boolean visible, String reason) {
+    private void setVisible(PaneState pane, boolean visible, boolean canHandOff, String reason) {
+        if (pane.pendingHide != null) {
+            // Keep the confirmed frame only while this same rear window can stay on screen.
+            pane.requestedVisible = visible;
+            if (!canHandOff) {
+                pane.pendingHide = null;
+                pane.freshness.invalidate();
+            } else if (visible && cameraSessionOpen && pane.targetActive && pane.freshness.ready()
+                    && pane.pendingHide.cancel(
+                    pane.profile.id, pane.requestId, pane.generation)) {
+                pane.pendingHide = null;
+                pane.visibilityPending = false;
+                pane.visibilityToken++;
+            }
+            return; // A hide already in Binder must finish before rearming the surface.
+        }
         if (pane.requestedVisible == visible && pane.visibilityPending) return;
         pane.requestedVisible = visible;
         if (visible) {
@@ -1681,7 +1692,13 @@ final class BlindSpotOverlayController {
         }
 
         pane.activationPending = false;
-        pane.freshness.invalidate();
+        if (canHandOff && pane.visible && pane.targetActive && pane.freshness.ready()
+                && cameraSessionOpen && helper != null && pane.requestId > 0 && pane.generation > 0) {
+            pane.pendingHide = new TurnSignalController.BlindHide(
+                    pane.profile.id, pane.requestId, pane.generation);
+        } else {
+            pane.freshness.invalidate();
+        }
         if (!pane.targetActive && !pane.visible) return;
         requestVisibility(pane, false, reason);
     }
@@ -1716,6 +1733,11 @@ final class BlindSpotOverlayController {
         if (helper == null || pane.requestId <= 0 || pane.generation <= 0) return;
         long token = ++pane.visibilityToken;
         pane.visibilityPending = true;
+        if (pane.pendingHide != null) {
+            helper.hideBlindOverlay(pane.pendingHide,
+                    success -> visibilityCompleted(pane, token, false, reason, success));
+            return;
+        }
         helper.setOverlayWindowVisible(pane.profile.id,
                 pane.requestId, pane.generation, visible,
                 success -> visibilityCompleted(
@@ -1729,7 +1751,17 @@ final class BlindSpotOverlayController {
                 pane.requestedVisible, pane.targetActive);
         if (action == VISIBILITY_COMPLETION_STALE) return;
         pane.visibilityPending = false;
+        if (pane.pendingHide != null) {
+            pane.pendingHide = null;
+            pane.freshness.invalidate();
+        }
+        if (!visible) {
+            pane.warningEdge = CameraShellProtocol.WARNING_EDGE_NONE;
+            pane.warningMode = CameraShellProtocol.WARNING_MODE_OFF;
+        }
         if (!cameraSessionOpen) {
+            // A different pane can be rebinding the shared source when this hide returns.
+            if (success && !visible) pane.visible = false;
             pane.targetActive = false;
             return;
         }
@@ -1758,13 +1790,13 @@ final class BlindSpotOverlayController {
     }
 
     private void hideAll(String reason) {
-        for (PaneState pane : panes) setVisible(pane, false, reason);
+        for (PaneState pane : panes) setVisible(pane, false, false, reason);
     }
 
     private void applyWarnings() {
         int mode = readWarningMode(settings);
         for (PaneState pane : panes) {
-            if (!pane.profile.rear() || !pane.freshness.ready()
+            if (!pane.profile.rear() || pane.pendingHide != null || !pane.freshness.ready()
                     || pane.generation <= 0) continue;
             int edge = warningEdge(mode, pane.visible,
                     pane.profile.right() ? BLINK_RIGHT : BLINK_LEFT,
@@ -2134,6 +2166,7 @@ final class BlindSpotOverlayController {
         boolean targetActive;
         boolean activationPending;
         boolean visibilityPending;
+        TurnSignalController.BlindHide pendingHide;
         boolean attached;
         long visibilityToken;
         int requestId;
@@ -2149,6 +2182,14 @@ final class BlindSpotOverlayController {
             this.profile = profile;
         }
 
+        void invalidateVisibilityRequest() {
+            pendingHide = null;
+            visibilityToken++;
+            visibilityPending = false;
+            activationPending = false;
+            requestedVisible = false;
+        }
+
         void reset() {
             releaseSurface(pendingSurface);
             pendingSurface = null;
@@ -2158,12 +2199,9 @@ final class BlindSpotOverlayController {
             failed = false;
             freshness.invalidate();
             visible = false;
-            requestedVisible = false;
+            invalidateVisibilityRequest();
             targetActive = false;
-            activationPending = false;
-            visibilityPending = false;
             attached = false;
-            visibilityToken++;
             requestId = 0;
             generation = 0;
             target = -1;

@@ -1369,6 +1369,11 @@ final class CameraHelperMain {
                     cameraId, requestId, surfaceGeneration, visible, completion);
         }
 
+        void hideBlindOverlay(TurnSignalController.BlindHide hide, Consumer<Boolean> completion) {
+            turnController.setCameraOverlayVisible(hide.cameraId, hide.requestId, hide.generation,
+                    false, completion, hide);
+        }
+
         synchronized void setVehiclePowerOff(boolean off) {
             if (persistentSession.vehiclePowerOff == off) return;
             persistentSession.vehiclePowerOff = off;

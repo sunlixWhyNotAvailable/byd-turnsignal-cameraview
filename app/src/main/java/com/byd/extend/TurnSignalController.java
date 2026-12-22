@@ -1226,6 +1226,25 @@ final class TurnSignalController {
                 && pendingReverseSurfaceSink == sink;
     }
 
+    // The pane and the Binder worker race only for this command, never for mutable pane state.
+    static final class BlindHide {
+        final int cameraId, requestId, generation;
+        private final AtomicBoolean queued = new AtomicBoolean(true);
+
+        BlindHide(int cameraId, int requestId, int generation) {
+            this.cameraId = cameraId;
+            this.requestId = requestId;
+            this.generation = generation;
+        }
+
+        boolean cancel(int cameraId, int requestId, int generation) {
+            return this.cameraId == cameraId && this.requestId == requestId
+                    && this.generation == generation && queued.getAndSet(false);
+        }
+
+        boolean begin() { return queued.getAndSet(false); }
+    }
+
     void setCameraOverlayVisible(
             int cameraId, int requestId, int surfaceGeneration, boolean visible) {
         setCameraOverlayVisible(cameraId, requestId, surfaceGeneration, visible, null);
@@ -1234,10 +1253,23 @@ final class TurnSignalController {
     void setCameraOverlayVisible(
             int cameraId, int requestId, int surfaceGeneration,
             boolean visible, Consumer<Boolean> completion) {
+        setCameraOverlayVisible(cameraId, requestId, surfaceGeneration, visible, completion, null);
+    }
+
+    void setCameraOverlayVisible(
+            int cameraId, int requestId, int surfaceGeneration,
+            boolean visible, Consumer<Boolean> completion, BlindHide hide) {
+        long queued = cameraId < CameraOverlayProfile.BLIND_COUNT && DiagnosticLogPolicy.extended()
+                ? SystemClock.elapsedRealtime() : 0;
         worker.execute(() -> {
+            if (hide != null && !hide.queued.get()) return;
+            long started = queued == 0 ? 0 : SystemClock.elapsedRealtime();
+            long binder = 0;
             boolean success = false;
             try {
                 IBinder value = ensureCameraHelper();
+                if (hide != null && !hide.begin()) return; // Cancellation was settled by the pane.
+                if (queued != 0) binder = SystemClock.elapsedRealtime();
                 transactOverlayVisibility(
                         value, cameraId, requestId, surfaceGeneration, visible);
                 success = true;
@@ -1245,22 +1277,38 @@ final class TurnSignalController {
                 emit("camera_overlay_error", "stage", visible ? "show" : "hide",
                         "camera_id", cameraId, "request_id", requestId,
                         "surface_generation", surfaceGeneration,
-                        "error", summary(error));
-            } finally {
-                final boolean result = success;
-                if (completion != null && !handler.post(() -> completion.accept(result))) {
-                    emit("camera_overlay_error", "stage", "visibility_completion",
-                            "request_id", requestId);
+                        "error", com.byd.extend.remote.CameraViewingDiagnostics.describe(error));
+            }
+            final boolean result = success;
+            final long call = binder;
+            long returned = queued == 0 ? 0 : SystemClock.elapsedRealtime();
+            if (completion != null && !handler.post(() -> {
+                long delivered = queued == 0 ? 0 : SystemClock.elapsedRealtime();
+                completion.accept(result);
+                if (queued != 0 && delivered - queued >= 100 && DiagnosticLogPolicy.extended()) {
+                    emit("bsd_visibility_slow", "camera_id", cameraId, "request_id", requestId,
+                            "surface_generation", surfaceGeneration, "visible", visible,
+                            "success", result, "queued_ms", queued, "queue_ms", started - queued,
+                            "helper_ms", (call == 0 ? returned : call) - started,
+                            "binder_ms", call == 0 ? -1 : returned - call,
+                            "callback_ms", delivered - returned);
                 }
+            })) {
+                emit("camera_overlay_error", "stage", "visibility_completion",
+                        "request_id", requestId);
             }
         });
     }
 
     void setCameraOverlayWarning(
             int cameraId, int requestId, int surfaceGeneration, int edge, int mode) {
+        long queued = DiagnosticLogPolicy.extended() ? SystemClock.elapsedRealtime() : 0;
         worker.execute(() -> {
+            long started = queued == 0 ? 0 : SystemClock.elapsedRealtime();
+            long binder = 0;
             try {
                 IBinder value = ensureCameraHelper();
+                if (queued != 0) binder = SystemClock.elapsedRealtime();
                 transactOverlayWarning(
                         value, cameraId, requestId, surfaceGeneration, edge, mode);
             } catch (Throwable error) {
@@ -1268,7 +1316,16 @@ final class TurnSignalController {
                         "camera_id", cameraId, "request_id", requestId,
                         "surface_generation", surfaceGeneration,
                         "edge", edge, "mode", mode,
-                        "error", summary(error));
+                        "error", com.byd.extend.remote.CameraViewingDiagnostics.describe(error));
+                return;
+            }
+            if (queued == 0) return;
+            long returned = SystemClock.elapsedRealtime();
+            if (returned - queued >= 100 && DiagnosticLogPolicy.extended()) {
+                emit("bsd_warning_slow", "camera_id", cameraId, "request_id", requestId,
+                        "surface_generation", surfaceGeneration, "edge", edge, "mode", mode,
+                        "queued_ms", queued, "queue_ms", started - queued,
+                        "helper_ms", binder - started, "binder_ms", returned - binder);
             }
         });
     }

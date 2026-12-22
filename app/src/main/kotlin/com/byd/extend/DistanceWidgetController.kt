@@ -61,9 +61,9 @@ internal class DistanceVisibility {
     }
 }
 
-internal fun SrSession?.hideForOverlay(release: Boolean) {
+internal fun SrSession?.hideForOverlay(release: Boolean, reason: String = "overlay_hidden") {
     // During a package change only the acknowledged RELEASE can consume the result.
-    if (!AdasHost.replacing) this?.hide(release)
+    if (!AdasHost.replacing) this?.hide(release, reason = reason)
 }
 
 /** Owned by the existing shell helper; Activity death only ends the live preview. */
@@ -107,7 +107,7 @@ class DistanceWidgetController internal constructor(
     private val displayListener = object : android.hardware.display.DisplayManager.DisplayListener {
         override fun onDisplayAdded(id: Int) = displayChanged()
         override fun onDisplayRemoved(id: Int) {
-            if (cachedDisplay?.displayId == id && editor == null) session.hideForOverlay(false)
+            if (cachedDisplay?.displayId == id && editor == null) session.hideForOverlay(false, "display_removed")
             displayChanged()
         }
         override fun onDisplayChanged(id: Int) = displayChanged()
@@ -128,9 +128,8 @@ class DistanceWidgetController internal constructor(
     private var editorCause = ""
     private var reportedFailure = false
     private var waitingForConditions = false
-    private fun renderer() = session ?: SrSession(identity, handler, ::sceneState, ::failure) {
-        if (!stopped) render()
-    }.also { session = it }
+    private fun renderer() = session ?: SrSession(identity, handler, ::sceneState, ::failure,
+        reconcile = { if (!stopped) render() }, event = event).also { session = it }
 
     fun refreshSrPackage() = dispatch {
         if (!AdasHost.replacing) {
@@ -155,7 +154,7 @@ class DistanceWidgetController internal constructor(
                     publishFrame()
                     val active = session
                     if (active == null) done.complete(Unit)
-                    else active.hide(true, onRelease = { failure ->
+                    else active.hide(true, reason = "adas_install", onRelease = { failure ->
                         if (failure == null) done.complete(Unit) else done.completeExceptionally(failure)
                     })
                 } else {
@@ -265,7 +264,7 @@ class DistanceWidgetController internal constructor(
             widget.target = target@{ id, surface, scene ->
                 if (host.scene !== widget || (surface == null && host.output?.id != id)) return@target
                 if (host.output?.id != id || surface == null) host.ready = false
-                host.output = surface?.let { SrSession.Target(id, it, scene, widget) }
+                host.output = surface?.let { SrSession.Target(id, it, scene, widget, host.displayId) }
                 handler.post { if (!stopped) render() }
             }
             widget.status = status@{ stage ->
@@ -418,7 +417,7 @@ class DistanceWidgetController internal constructor(
             }
             val display = cachedDisplay ?: run {
                 // Keep the selected display. The display listener will retry when it returns.
-                if (editor == null) session.hideForOverlay(!settings.usesSr)
+                if (editor == null) session.hideForOverlay(!settings.usesSr, "display_unavailable")
                 return
             }
             val key = Triple(display.displayId, cachedMetrics.widthPixels, cachedMetrics.heightPixels)
@@ -501,12 +500,12 @@ class DistanceWidgetController internal constructor(
                 flushHostTiming(host, "hidden")
                 visibilityDiagnostic(host, hideReason ?: "display_changed")
             } }
-            if (!show) {
+            if (hideReason != null) {
                 val currentEditor = editor
                 if (!changing && appVisible && preview && currentEditor != null && requestedPowerOn && powerOn && settings.usesSr) {
                     renderer().show(currentEditor, frame, settings)
                 } else session.hideForOverlay(!requestedPowerOn || !powerOn || !settings.usesSr ||
-                    (!preview && (!settings.enabled || settings.hiddenByButton)) || overlayFailure)
+                    (!preview && (!settings.enabled || settings.hiddenByButton)) || overlayFailure, hideReason)
                 return
             }
             val host = hosts[hostKey]
@@ -525,13 +524,14 @@ class DistanceWidgetController internal constructor(
                     it.viewport?.width == bounds.width && it.viewport.height == bounds.height &&
                         it.settings == settings.sr
                 }
-                if (target != null) renderer().show(target, frame, settings) else session.hideForOverlay(false)
+                if (target != null) renderer().show(target, frame, settings)
+                else session.hideForOverlay(false, if (host.output == null) "surface_unavailable" else "viewport_changed")
                 if (!host.ready || target == null) {
                     if (host.visible) { host.overlay.setStrictVisible(false, 0f); host.visible = false }
                     return
                 }
             } else {
-                session.hideForOverlay(true)
+                session.hideForOverlay(true, "diagram_selected")
                 host.view.update(settings, BlindSpotOverlayController.readCornerRadius(context.settings).toFloat(), frame)
             }
             if (!requestedPowerOn || !frame.at(SystemClock.elapsedRealtime()).fresh(SystemClock.elapsedRealtime())) {
@@ -608,7 +608,7 @@ class DistanceWidgetController internal constructor(
     private fun overlayError(operation: String, error: Exception) {
         cancelHold()
         overlayFailure = true; failure(operation, error)
-        session.hideForOverlay(true)
+        session.hideForOverlay(true, "overlay_error")
         hosts.values.forEach { host ->
             host.view.stopAnimation()
             flushHostTiming(host, "overlay_error")

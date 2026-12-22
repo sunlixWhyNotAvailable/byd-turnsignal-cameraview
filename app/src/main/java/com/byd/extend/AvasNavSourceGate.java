@@ -39,6 +39,10 @@ final class AvasNavSourceGate implements AutoCloseable {
         }
 
         boolean valid() { return status >= 0; }
+
+        boolean permitsHandoff(boolean stale) {
+            return !stale && valid() && value == 0;
+        }
     }
 
     static final class Diagnostics {
@@ -194,6 +198,14 @@ final class AvasNavSourceGate implements AutoCloseable {
     }
 
     synchronized boolean ready() { return !closed && valid && value == 0; }
+
+    // A cached zero from the previous sound is not evidence for the next one.
+    boolean refreshForHandoff() {
+        Snapshot current = refresh();
+        synchronized (this) {
+            return current.permitsHandoff(getStale) && ready();
+        }
+    }
 
     synchronized boolean hadFailure() {
         return registrationFailed || callbackErrors > 0 || !firstReadError.isEmpty();

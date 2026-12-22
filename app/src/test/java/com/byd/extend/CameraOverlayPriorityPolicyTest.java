@@ -7,6 +7,37 @@ import static org.junit.Assert.assertTrue;
 import org.junit.Test;
 
 public final class CameraOverlayPriorityPolicyTest {
+    @Test public void onlyTheMatchingWindowCanCancelBeforeBinder() {
+        int left = CameraProfile.REAR_LEFT;
+        TurnSignalController.BlindHide queued = new TurnSignalController.BlindHide(left, 3, 5);
+        assertFalse(queued.cancel(CameraProfile.REAR_RIGHT, 3, 5));
+        assertFalse(queued.cancel(left, 4, 5));
+        assertFalse(queued.cancel(left, 3, 6));
+        assertTrue(queued.cancel(left, 3, 5));
+        assertFalse(queued.begin());
+
+        TurnSignalController.BlindHide sent = new TurnSignalController.BlindHide(left, 3, 5);
+        assertTrue(sent.begin());
+        assertFalse(sent.cancel(left, 3, 5));
+        assertFalse(sent.begin());
+        assertEquals(BlindSpotOverlayController.VISIBILITY_COMPLETION_APPLY,
+                BlindSpotOverlayController.visibilityCompletionAction(7, 7, true, false, true, true));
+        assertEquals(BlindSpotOverlayController.VISIBILITY_COMPLETION_PAUSE,
+                BlindSpotOverlayController.visibilityCompletionAction(7, 7, true, false, false, true));
+        assertEquals(BlindSpotOverlayController.VISIBILITY_COMPLETION_STALE,
+                BlindSpotOverlayController.visibilityCompletionAction(8, 7, true, false, true, true));
+    }
+
+    @Test public void warningDowngradeRetainsObjectUntilClear() {
+        BlindObjectHold side = new BlindObjectHold();
+        assertTrue(side.update(true, true, 2, 1, 100));
+        assertTrue(side.update(true, true, 1, 1, 200));
+        assertEquals(0, side.nextDeadline());
+        assertTrue(side.update(true, true, 0, 1, 1500));
+        assertEquals(2500, side.nextDeadline());
+        assertFalse(side.update(true, true, 0, 1, 2500));
+    }
+
     @Test public void objectsClearIndependentlyAndReturnCancelsOnlyOwnDeadline() {
         BlindObjectHold left = new BlindObjectHold();
         BlindObjectHold right = new BlindObjectHold();

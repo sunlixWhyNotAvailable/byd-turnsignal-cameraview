@@ -1,9 +1,8 @@
 package com.byd.extend;
 
-import android.content.BroadcastReceiver;
 import android.content.Context;
-import android.content.Intent;
-import android.content.IntentFilter;
+import android.hardware.display.DisplayManager;
+import android.view.Display;
 import android.net.*;
 import android.os.*;
 import android.os.Process;
@@ -33,16 +32,32 @@ public final class Apn3Network implements AutoCloseable {
     private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
     private static final Path SHARED = Paths.get("/data/local/tmp/byd_apn3_routes");
     private FileObserver observer;
-    private boolean wakeRegistered;
+    private volatile DisplayManager displays;
+    private int displayState = Display.STATE_UNKNOWN;
     private final java.util.concurrent.atomic.AtomicBoolean verifyPaths = new java.util.concurrent.atomic.AtomicBoolean();
-    private final BroadcastReceiver wake = new BroadcastReceiver() {
-        @Override public void onReceive(Context context, Intent signal) {
-            if (mode == 2) {
-                verifyPaths.set(true);
-                schedule();
-            }
+    private final DisplayManager.DisplayListener wake = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int id) { onDisplayChanged(id); }
+        @Override public void onDisplayRemoved(int id) {
+            if (id == Display.DEFAULT_DISPLAY) displayState = Display.STATE_UNKNOWN;
+        }
+        @Override public void onDisplayChanged(int id) {
+            DisplayManager manager = displays;
+            if (closed || manager == null || id != Display.DEFAULT_DISPLAY) return;
+            try {
+                int previous = displayState;
+                displayState = screenState(manager);
+                if (mode == 2 && previous != Display.STATE_ON && displayState == Display.STATE_ON) {
+                    verifyPaths.set(true);
+                    schedule();
+                }
+            } catch (RuntimeException error) { failure("wake_display", error); }
         }
     };
+
+    private static int screenState(DisplayManager manager) {
+        Display display = manager.getDisplay(Display.DEFAULT_DISPLAY);
+        return display == null ? Display.STATE_UNKNOWN : display.getState();
+    }
     private Apn3Store store;
     private volatile Apn3Routes routes;
     private static final class Requests {
@@ -241,6 +256,7 @@ public final class Apn3Network implements AutoCloseable {
     private long diagnosticRevision;
     private String activeReason = "created", gateReason = "not_checked", ordinaryReason = "not_checked";
     private String powerObservation = "not_read";
+    private int lastPower = Integer.MIN_VALUE;
     private ScheduledFuture<?> timer;
     private long wakeRevision;
     private volatile int mode;
@@ -288,15 +304,12 @@ public final class Apn3Network implements AutoCloseable {
         connectivity().registerNetworkCallback(new NetworkRequest.Builder().removeCapability(
                 NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(), callback);
         networkRegistered = true;
-        IntentFilter signals = new IntentFilter(Intent.ACTION_SCREEN_ON);
-        signals.addAction("android.intent.action.QUICKBOOT_POWERON");
-        signals.addAction(Intent.ACTION_BOOT_COMPLETED);
         try {
-            Handler main = new Handler(Looper.getMainLooper());
-            if (Build.VERSION.SDK_INT >= 33)
-                context.registerReceiver(wake, signals, null, main, Context.RECEIVER_NOT_EXPORTED);
-            else context.registerReceiver(wake, signals, null, main);
-            wakeRegistered = true;
+            DisplayManager manager = (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
+            if (manager == null) throw new IllegalStateException("Display service unavailable");
+            displayState = screenState(manager);
+            displays = manager;
+            manager.registerDisplayListener(wake, new Handler(Looper.getMainLooper()));
         } catch (RuntimeException error) { failure("wake_registration", error); }
         setupComplete = true;
     }
@@ -381,6 +394,8 @@ public final class Apn3Network implements AutoCloseable {
     }
     private void observePowerValue(int value, String origin) {
         synchronized (diagnosticLock) {
+            if (lastPower != value) verifyPaths.set(true);
+            lastPower = value;
             powerObservation = origin + ":" + value + "@" + SystemClock.elapsedRealtime();
         }
     }
@@ -1019,10 +1034,10 @@ public final class Apn3Network implements AutoCloseable {
                 flushDeferredCleanup(SystemClock.elapsedRealtime());
                 cancelLookups();
                 if (observer != null) observer.stopWatching();
-                if (wakeRegistered) {
-                    try { context.unregisterReceiver(wake); }
+                if (displays != null) {
+                    try { displays.unregisterDisplayListener(wake); }
                     catch (RuntimeException error) { failure("wake_cleanup", error); }
-                    wakeRegistered = false;
+                    displays = null;
                 }
                 if (networkRegistered) {
                     try { connectivity.unregisterNetworkCallback(callback); }

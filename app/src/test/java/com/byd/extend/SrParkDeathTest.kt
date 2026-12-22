@@ -79,8 +79,12 @@ class SrParkDeathTest {
         val app = RuntimeEnvironment.getApplication()
         val errors = mutableListOf<Exception>()
         val states = mutableListOf<Pair<Long, Int>>()
+        val cancelled = mutableListOf<Map<String, Any>>()
         val session = SrSession(app, Handler(Looper.getMainLooper()), { id, stage, _ -> states += id to stage },
-            { _, e -> errors += e })
+            { _, e -> errors += e }, event = { kind, fields ->
+                assertEquals("distance_sr_start_cancelled", kind)
+                cancelled += fields.asList().chunked(2).associate { it[0] as String to it[1] }
+            })
         val link = SrTransport(app, { _, _, _ -> fail() }, { _, _ -> fail() })
         fun field(name: String) = SrSession::class.java.getDeclaredField(name).apply { isAccessible = true }
         fun linkField(name: String) = SrTransport::class.java.getDeclaredField(name).apply { isAccessible = true }
@@ -112,7 +116,7 @@ class SrParkDeathTest {
         val light = dark.copy(background = SrBackground.Light)
         fun show(id: Long, scene: SrSceneSettings, display: DistanceTarget = DistanceTarget.Tablet) {
             val output = if (display == DistanceTarget.Cluster) clusterSurface else surface
-            session.show(SrSession.Target(id, output, scene), DistanceFrame.unavailable(0, 0, "test"),
+            session.show(SrSession.Target(id, output, scene, displayId = display.ordinal), DistanceFrame.unavailable(0, 0, "test"),
                 DistanceWidgetSettings(target = display, tabletSr = true, clusterSr = true).withScene(scene))
             drain()
         }
@@ -165,6 +169,29 @@ class SrParkDeathTest {
             assertEquals(listOf(SrWire.ATTACH, SrWire.THEME, SrWire.ATTACH, SrWire.PARK,
                 SrWire.ATTACH, SrWire.ATTACH, SrWire.PARK),
                 calls.filterNot { it == SrWire.FRAME })
+            assertTrue(cancelled.isEmpty())
+            show(2, light, DistanceTarget.Cluster)
+            val loading = session.attachment
+            session.hideForOverlay(false, "outside_zones")
+            session.hideForOverlay(false, "outside_zones")
+            drain()
+            assertEquals(loading, cancelled.single()["epoch"])
+            assertEquals("outside_zones", cancelled.single()["reason"])
+            assertEquals("loading", cancelled.single()["stage"])
+            assertEquals(0, cancelled.single()["frames"])
+            show(2, light, DistanceTarget.Cluster)
+            val warming = session.attachment
+            ready(warming)
+            assertFalse(session.presented(2, loading, 2, 20))
+            assertFalse(session.presented(2, warming, 1, 21))
+            session.hideForOverlay(false, "source_unavailable_or_stale")
+            drain()
+            assertEquals(2, cancelled.size)
+            assertEquals(warming, cancelled.last()["epoch"])
+            assertEquals(DistanceTarget.Cluster.ordinal, cancelled.last()["display_id"])
+            assertEquals("source_unavailable_or_stale", cancelled.last()["reason"])
+            assertEquals("model_ready", cancelled.last()["stage"])
+            assertEquals(1, cancelled.last()["frames"])
             // A fresh acquire now stops at the missing SR package, after releasing the light owner.
             show(3, dark)
             assertEquals(SrWire.RELEASE, calls.last())
@@ -172,6 +199,8 @@ class SrParkDeathTest {
             assertNull(field("transport").get(session))
             assertNull(field("rendererScene").get(session))
             assertTrue(errors.single() is android.content.pm.PackageManager.NameNotFoundException)
+            session.hide(false)
+            assertEquals(2, cancelled.size)
         } finally {
             session.shutdown()
             surface.release()

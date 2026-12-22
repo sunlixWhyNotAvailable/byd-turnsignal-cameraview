@@ -19,6 +19,19 @@ public class DiagnosticLogPolicyTest {
     }
     @After public void restore() { DiagnosticLogPolicy.configure(previous); }
 
+    @Test public void blindTimingIsExtendedButCancelledSceneAndRouteRecoveryAreOrdinary() {
+        DiagnosticLogPolicy.configure(false);
+        assertFalse(DiagnosticLogPolicy.shouldProduce("bsd_decision_slow"));
+        assertFalse(DiagnosticLogPolicy.shouldProduce("bsd_visibility_slow"));
+        assertFalse(DiagnosticLogPolicy.shouldProduce("bsd_warning_slow"));
+        assertTrue(DiagnosticLogPolicy.shouldPersist("distance_sr_start_cancelled"));
+        assertTrue(DiagnosticLogPolicy.shouldPersist("avas_route_reacquire"));
+        DiagnosticLogPolicy.configure(true);
+        assertTrue(DiagnosticLogPolicy.shouldPersist("bsd_decision_slow"));
+        assertTrue(DiagnosticLogPolicy.shouldPersist("bsd_visibility_slow"));
+        assertTrue(DiagnosticLogPolicy.shouldPersist("bsd_warning_slow"));
+    }
+
     @Test public void avasCycleDecisionsSurviveWithoutDetailedLogs() {
         DiagnosticLogPolicy.configure(false);
         for (String kind : new String[]{"avas_cycle_started", "avas_cycle_consumed",

@@ -84,3 +84,39 @@ func TestNetcheckOnlyLimitsIPv6OnApn3(t *testing.T) {
 		t.Fatal("ordinary IPv6 affected", err)
 	}
 }
+
+func TestLiveIPv6RejectedBeforeRoutePreparationOnlyOnApn3(t *testing.T) {
+	Reset()
+	old := Source
+	defer func() { Source = old; SetPrepare(nil); Reset() }()
+	var calls int
+	SetPrepare(func(string) error { calls++; return nil })
+	address := "[2001:db8::1]:443"
+	Source = func() string { return "" }
+	if err := Prepare(address); err != nil || calls != 1 {
+		t.Fatal("ordinary IPv6", err, calls)
+	}
+	Source = func() string { return "192.0.2.1" }
+	var addrErr *net.AddrError
+	for _, addr := range []string{address, "[fe80::1%wlan0]:443"} {
+		if !errors.As(Prepare(addr), &addrErr) || calls != 1 {
+			t.Fatal("stale IPv6 cache entry was reused or an IPv6 route was requested", addr)
+		}
+	}
+	if err := Prepare("192.0.2.2:443"); err != nil || calls != 2 {
+		t.Fatal("IPv4 fallback", err, calls)
+	}
+}
+
+func TestApn3Candidates(t *testing.T) {
+	v4 := net.IPAddr{IP: net.ParseIP("192.0.2.2")}
+	v6 := net.IPAddr{IP: net.ParseIP("2001:db8::2")}
+	got, err := ipv4Candidates("example.test", []net.IPAddr{v6, v4})
+	if err != nil || len(got) != 1 || !got[0].IP.Equal(v4.IP) {
+		t.Fatal(got, err)
+	}
+	var addrErr *net.AddrError
+	if _, err := ipv4Candidates("example.test", []net.IPAddr{v6}); !errors.As(err, &addrErr) {
+		t.Fatal("IPv6-only destination", err)
+	}
+}

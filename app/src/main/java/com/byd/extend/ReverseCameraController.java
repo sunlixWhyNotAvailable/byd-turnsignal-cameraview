@@ -232,7 +232,9 @@ final class ReverseCameraController {
     void acceptEvent(JSONObject event) {
         if (event == null) return;
         try {
-            handler.post(() -> acceptEventOnMain(event));
+            // Gear priority must be settled before the next BSD event on this looper.
+            if (android.os.Looper.myLooper() == handler.getLooper()) acceptEventOnMain(event);
+            else handler.post(() -> acceptEventOnMain(event));
         } catch (Throwable error) {
             emit("reverse_camera_error", "stage", "event_parse",
                     "error", summary(error));
