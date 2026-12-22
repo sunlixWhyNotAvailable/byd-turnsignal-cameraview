@@ -24,6 +24,7 @@ public final class WeatherRefreshAccessibilityService extends AccessibilityServi
     public static final String REFRESH_VIEW_ID = "com.byd.weatherdata:id/iv_refresh";
 
     private static volatile WeatherRefreshAccessibilityService activeService;
+    final TabletStatusStrip tabletStrip = new TabletStatusStrip(this);
     private static final Object connectionLock = new Object();
     private static final CopyOnWriteArraySet<ConnectionListener> connectionListeners =
             new CopyOnWriteArraySet<>();
@@ -215,6 +216,7 @@ public final class WeatherRefreshAccessibilityService extends AccessibilityServi
     private void publishDisconnectedIfActive() {
         if (activeService != this) return;
         activeService = null;
+        TabletAccess.disconnected(this);
         publishConnection(false);
     }
 
@@ -249,6 +251,7 @@ public final class WeatherRefreshAccessibilityService extends AccessibilityServi
         activeService = this;
         callsRuntime = CallsRuntime.attachAndGet(this);
         publishConnection(true);
+        TabletAccess.connected(this);
     }
 
     @Override

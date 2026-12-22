@@ -382,7 +382,7 @@ internal fun FormScope.MotionIntegrationScreen(
     return this
 }
 
-private fun templateName(template: MotionTemplate, strings: UiStrings): String =
+internal fun templateName(template: MotionTemplate, strings: UiStrings): String =
     if (!template.isBase) template.name else strings.motionText(when (template.background) {
         "lens" -> R.string.motion_lens
         "iris" -> R.string.motion_iris
@@ -396,7 +396,7 @@ private fun blockText(block: MotionText, strings: UiStrings) = when (block.defau
 }
 
 @Composable
-private fun MotionModal(title: String, palette: UiPalette, onClose: () -> Unit,
+internal fun MotionModal(title: String, palette: UiPalette, onClose: () -> Unit,
     content: @Composable ColumnScope.() -> Unit) {
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize(.94f).clip(RoundedCornerShape(10.dp))
@@ -616,10 +616,14 @@ private fun textLayout(block: MotionText, strings: UiStrings, size: IntSize, fon
 internal fun MotionTemplateCanvas(template: MotionTemplate, store: MotionTemplateStore, strings: UiStrings,
     modifier: Modifier, selectedId: String? = null, onSelect: ((String?) -> Unit)? = null,
     onMove: ((MotionText) -> Unit)? = null, onAdd: ((Offset) -> Unit)? = null,
-    readyKey: Any? = null, onFirstRendered: (() -> Unit)? = null) {
-    var bitmap by remember(template.background) { mutableStateOf<android.graphics.Bitmap?>(null) }
-    LaunchedEffect(template.background) {
+    readyKey: Any? = null, onFirstRendered: (() -> Unit)? = null, fallback: (@Composable () -> Unit)? = null) {
+    var bitmap by remember(store, template.background) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(store, template.background) {
         bitmap = withContext(Dispatchers.IO) { store.previewBitmap(template.background) }
+    }
+    if (bitmap == null && fallback != null) {
+        fallback()
+        return
     }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     // Lay out once in design pixels: viewport-specific font rounding changes wrapping and bottom clamping.

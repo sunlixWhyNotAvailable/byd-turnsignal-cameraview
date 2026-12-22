@@ -30,6 +30,24 @@ class RecordingWidgetExportTest {
         onceColor = 0xFFCCAA55.toInt(), borderWidth = 5, borderColor = 0xFFABCDEF.toInt(),
         x = .8234567f, y = .4123456f)
 
+    @Test fun privateTabletRecordsAreNotPartOfMotionPreferencesPresetsOrDiagnosticArchives() {
+        persist(preferences, selected)
+        val marker = "private-tablet-canary"
+        context.getSharedPreferences("tablet_secrets", 0).edit()
+            .putString("lock", marker).putString("vin", marker).commit()
+        context.getSharedPreferences("tablet_access", 0).edit()
+            .putInt("record_widget_size", 29).putString("wallpaper_custom", marker).commit()
+        val preset = CameraSettingsTransfer.exportCameraPreset(preferences, geometry)
+        assertFalse(preset.contains(marker))
+        assertEquals(selected.size, JSONObject(preset).getJSONObject("settings").getInt("record_widget_size"))
+        ZipFile(archive(DiagnosticLogExporter.snapshot(context))).use { zip ->
+            for (entry in zip.entries()) {
+                assertFalse(entry.name.contains("tablet_secrets"))
+                assertFalse(zip.getInputStream(entry).bufferedReader().use { it.readText() }.contains(marker))
+            }
+        }
+    }
+
     @Test fun logSnapshotFreezesCurrentSettingsAndSurvivesArchiveForwardingWithoutAdb() {
         persist(preferences, selected)
         preferences.edit().putString("private_token", "do-not-export").commit()

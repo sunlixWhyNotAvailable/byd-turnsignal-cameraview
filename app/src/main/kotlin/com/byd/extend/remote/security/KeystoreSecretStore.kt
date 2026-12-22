@@ -13,9 +13,10 @@ import javax.crypto.SecretKey
  * Stores small secret values in app-private preferences, encrypted with an Android Keystore key.
  * Preference names are identifiers only; all values are authenticated AES-GCM ciphertext.
  */
-class KeystoreSecretStore(context: Context) : TunnelSecretStore {
+class KeystoreSecretStore private constructor(context: Context, file: String, private val alias: String) : TunnelSecretStore {
+    constructor(context: Context) : this(context, PREFERENCES_FILE, KEY_ALIAS)
     private val preferences = context.applicationContext.getSharedPreferences(
-        PREFERENCES_FILE,
+        file,
         Context.MODE_PRIVATE,
     )
     private val cipher: AesGcmSecretCipher by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
@@ -88,11 +89,11 @@ class KeystoreSecretStore(context: Context) : TunnelSecretStore {
 
     private fun loadOrCreateKey(): SecretKey = synchronized(keyLock) {
         val store = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        (store.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return@synchronized it }
+        (store.getKey(alias, null) as? SecretKey)?.let { return@synchronized it }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         generator.init(
             KeyGenParameterSpec.Builder(
-                KEY_ALIAS,
+                alias,
                 KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
             )
                 .setKeySize(256)
@@ -108,11 +109,14 @@ class KeystoreSecretStore(context: Context) : TunnelSecretStore {
         require(NAME_PATTERN.matches(name)) { "Invalid secret key" }
     }
 
-    private companion object {
-        val keyLock = Any()
-        const val ANDROID_KEYSTORE = "AndroidKeyStore"
-        const val KEY_ALIAS = "byd_extend_tunnel_secret_v1"
-        const val PREFERENCES_FILE = "tunnel_secrets"
-        val NAME_PATTERN = Regex("[A-Za-z0-9._-]{1,160}")
+    companion object {
+        internal fun tablet(context: Context) =
+            KeystoreSecretStore(context, "tablet_secrets", "byd_extend_tablet_v1")
+
+        private val keyLock = Any()
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val KEY_ALIAS = "byd_extend_tunnel_secret_v1"
+        private const val PREFERENCES_FILE = "tunnel_secrets"
+        private val NAME_PATTERN = Regex("[A-Za-z0-9._-]{1,160}")
     }
 }

@@ -127,10 +127,12 @@ class AdbReminderOverlayRuntime(
         }
     }
 
+    fun tabletVisibilityChanged() { handler.post { if (request != null) reconcile() } }
+
     private fun reconcile(forceLayout: Boolean = false) {
         handler.removeCallbacks(delayedShow)
         val current = request ?: run { hide("no_state"); return }
-        if (!current.appearance.widgetEnabled || !current.waitWifi || current.wifiConnected ||
+        if (TabletAccess.widgetsHidden() || !current.appearance.widgetEnabled || !current.waitWifi || current.wifiConnected ||
             current.hintSuppressedForCycle || retiredCycleId == current.cycleId) {
             hide("inactive")
             return

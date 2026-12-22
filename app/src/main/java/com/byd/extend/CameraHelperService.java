@@ -985,6 +985,7 @@ public final class CameraHelperService extends Service {
         UpdateHintRuntime updates = UpdateHintRuntime.get(this);
         CameraRuntimeClient updateSource = cameraRuntime;
         updateSource.setVehiclePowerListener((known, off) -> {
+            TabletAccess.power(known, off);
             weatherRuntime.vehiclePowerChanged(known, off);
             updates.vehiclePowerChanged(updateSource, known, off);
             if (LegacyAccessibilityRecovery.applies()) {
@@ -2058,6 +2059,7 @@ public final class CameraHelperService extends Service {
         if (weatherRuntime != null) weatherRuntime.shutdown();
         if (helper != null) helper.shutdown(terminateShells);
         cameraRuntime = null;
+        TabletAccess.resetParking();
         weatherRuntime = null;
         controllersInitialized = false;
         helper = null;
@@ -2365,9 +2367,19 @@ public final class CameraHelperService extends Service {
         return activeHandler != null && Looper.myLooper() == activeHandler.getLooper();
     }
 
+    static void refreshTabletWidgets() {
+        CameraHelperService service = activeInstance;
+        if (service != null && service.adbReminder != null) service.adbReminder.tabletVisibilityChanged();
+        if (service != null) service.postRuntime(() -> {
+            if (service.cameraRuntime != null) service.cameraRuntime.tabletWidgets();
+        });
+    }
+
     private void acceptHelperLine(String line) {
         if (line == null) return;
-        if (DiagnosticLogPolicy.diagnosticOnly(DiagnosticLogPolicy.kind(line))) {
+        String kind = DiagnosticLogPolicy.kind(line);
+        TabletAccess.telemetry(kind, line);
+        if (DiagnosticLogPolicy.diagnosticOnly(kind)) {
             AsyncServiceLog log = serviceLog;
             if (log != null) log.appendRaw(line);
             return;

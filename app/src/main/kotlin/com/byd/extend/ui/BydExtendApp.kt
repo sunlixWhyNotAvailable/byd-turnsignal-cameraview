@@ -40,6 +40,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import com.byd.extend.ui.icons.BugReport
 import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.CheckCircle
 import com.byd.extend.ui.icons.DirectionsCar
 import com.byd.extend.ui.icons.Extension
@@ -138,6 +139,14 @@ fun BydExtendApp(
 ) {
     val context = LocalContext.current
     val appContext = context.applicationContext
+    val tabletRequest = com.byd.extend.TabletAccess.request
+    LaunchedEffect(tabletRequest, contentReady, state.activeTab) {
+        if (tabletRequest != null && contentReady) {
+            if (state.activeTab != RootTab.Signals) onAction(BydExtendUiAction.Navigate(RootTab.Signals))
+            else onAction(BydExtendUiAction.Select(
+                SelectionTarget.Simple(SelectionId.SignalsCategory), SignalsCategory.Tablet.ordinal))
+        }
+    }
     val motionArchiveState = remember(appContext) { MotionArchiveState.get(appContext) }
     val lifecycleOwner = LocalView.current.findViewTreeLifecycleOwner()
     val strings = remember(state.language, context) { UiStrings(state.language, context) }
@@ -438,10 +447,11 @@ private fun SignalsScreen(
         strings.resource(R.string.calls_title),
         strings.resource(R.string.motion_title),
         strings.resource(R.string.tpms_title),
+        strings.resource(R.string.tablet_title),
     )
     val icons = listOf(IntegrationIcons.TurnSignals, Icons.Outlined.MusicNote,
         IntegrationIcons.Weather, Icons.AutoMirrored.Outlined.VolumeUp, Icons.Outlined.Refresh,
-        Icons.Outlined.Call, Icons.Outlined.Videocam, IntegrationIcons.Tpms)
+        Icons.Outlined.Call, Icons.Outlined.Videocam, IntegrationIcons.Tpms, Icons.Outlined.Lock)
     ScreenSurface(colors, scroll = false) {
         Row(Modifier.fillMaxWidth().weight(1f),
             horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -579,6 +589,7 @@ private fun SignalsScreen(
                             onEditDestination = { editingCallsProfile = it })
                     }
                     SignalsCategory.Tpms -> TpmsScreen(colors, strings, adbReady)
+                    SignalsCategory.Tablet -> com.byd.extend.ui.tablet.TabletAccessScreen(colors, strings)
                     SignalsCategory.Motion -> LazyForm(Modifier.fillMaxSize(), LocalPrimaryLazyList.current) {
                         MotionIntegrationScreen(colors, strings, cameraHost, motionArchiveState, uiSession)
                     }

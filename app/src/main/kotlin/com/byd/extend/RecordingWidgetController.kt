@@ -36,6 +36,8 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
         render()
     }
     fun power(on: Boolean) = dispatch { if (powerOn != on) { powerOn = on; render() } }
+    private var tabletHidden = false
+    fun tabletHidden(value: Boolean) = dispatch { tabletHidden = value; render() }
     fun editor(open: Boolean) = dispatch { editing = open; render() }
     fun appVisibility(visible: Boolean) = dispatch {
         if (!visible) editing = false
@@ -168,7 +170,7 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
     private fun render() {
         val widget = widgetSettings
         val display = context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
-        val visible = powerOn && !stopped && widget.enabled && !widget.hidden && !editing && CameraRuntimeContext.overlayAllowed(context)
+        val visible = powerOn && !tabletHidden && !stopped && widget.enabled && !widget.hidden && !editing && CameraRuntimeContext.overlayAllowed(context)
             && context.getSystemService(PowerManager::class.java).isInteractive && display?.state == Display.STATE_ON
         if (!visible) {
             cancelGesture()
@@ -283,8 +285,14 @@ internal class RecordingModeCircle(context: Context) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private var settings = MotionRecordingWidgetSettings()
     private var mode = RecordingWidgetMode.Off
+    private var lockColor: Int? = null
+    fun bindLock(value: MotionRecordingWidgetSettings, icon: Int, scale: Float = 1f) {
+        bind(value, RecordingWidgetMode.Off, scale)
+        lockColor = icon
+    }
     private var borderScale = 1f
     fun bind(value: MotionRecordingWidgetSettings, selected: RecordingWidgetMode, previewScale: Float = 1f) {
+        lockColor = null
         settings = value; mode = selected; borderScale = previewScale; invalidate()
     }
     override fun onDraw(canvas: Canvas) {
@@ -299,5 +307,22 @@ internal class RecordingModeCircle(context: Context) : View(context) {
             paint.style = Paint.Style.FILL
         }
         settings.color(mode)?.let { paint.color = it; canvas.drawCircle(width / 2f, height / 2f, (radius - border) * .62f, paint) }
+        lockColor?.let { color ->
+            val unit = (radius - border) / 24f
+            canvas.save()
+            canvas.translate(width / 2f, height / 2f)
+            canvas.scale(unit, unit)
+            paint.color = color
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 3f
+            canvas.drawArc(-6f, -13f, 6f, -1f, 180f, 180f, false, paint)
+            canvas.drawLine(-6f, -7f, -6f, -2f, paint)
+            canvas.drawLine(6f, -7f, 6f, -2f, paint)
+            paint.style = Paint.Style.FILL
+            canvas.drawRoundRect(-10f, -4f, 10f, 13f, 3f, 3f, paint)
+            paint.color = settings.background
+            canvas.drawCircle(0f, 4f, 2.5f, paint)
+            canvas.restore()
+        }
     }
 }

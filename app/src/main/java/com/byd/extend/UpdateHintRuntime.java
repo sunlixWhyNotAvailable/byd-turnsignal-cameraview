@@ -664,6 +664,8 @@ public final class UpdateHintRuntime implements Application.ActivityLifecycleCal
         if (observeDisplay()) main.postDelayed(pollDisplay, epoch == screenEpoch ? 1_000L : 0L);
     }
 
+    void tabletVisibilityChanged() { main.post(this::applyEligibility); }
+
     private void applyEligibility() {
         boolean next = UpdateDisplayState.eligible(vehiclePowerKnown, vehiclePowerOff,
                 physicalScreenVisible && androidDisplayReady()) && !shutdown
@@ -672,12 +674,13 @@ public final class UpdateHintRuntime implements Application.ActivityLifecycleCal
         eligible = next;
         autoCheck.setEligible(next);
         if (!next) presentation.pauseAttempt();
-        long remaining = UpdateHintOverlay.setEligible(next);
+        boolean showHint = next && !TabletAccess.widgetsHidden();
+        long remaining = UpdateHintOverlay.setEligible(showHint);
         if (remaining > 0L && available != null) {
             hintRemainingMs = remaining;
             presentation.resumeShown(available.resultId);
         }
-        presentation.setDisplayReady(next);
+        presentation.setDisplayReady(showHint);
         queuePendingHint();
         if (changed) {
             diagnostic("eligibility", "eligible=" + next + " power_known=" + vehiclePowerKnown
@@ -708,7 +711,7 @@ public final class UpdateHintRuntime implements Application.ActivityLifecycleCal
             hide(reason);
             return false;
         }
-        if (!eligible) {
+        if (!eligible || TabletAccess.widgetsHidden()) {
             pauseHintForDisplay();
             return false;
         }

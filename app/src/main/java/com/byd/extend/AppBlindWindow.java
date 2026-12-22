@@ -55,6 +55,7 @@ final class AppBlindWindow extends CameraOverlayHost {
         layout.x = visible ? x : hiddenX();
         layout.alpha = visible ? alpha : 0;
         manager.updateViewLayout(root, layout);
+        TabletAccess.legacyCamera(this, visible && alpha > 0);
     }
 
     @Override void setPosition(int x, int y) {
@@ -66,7 +67,12 @@ final class AppBlindWindow extends CameraOverlayHost {
 
     void remove() {
         try { if (root != null && root.getParent() != null) manager.removeViewImmediate(root); }
-        finally { if (root != null && root.getParent() == null) root = null; }
+        finally {
+            if (root != null && root.getParent() == null) {
+                root = null;
+                TabletAccess.legacyCamera(this, false);
+            }
+        }
     }
 
     boolean attached() { return root != null; }

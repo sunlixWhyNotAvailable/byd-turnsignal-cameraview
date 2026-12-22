@@ -326,6 +326,7 @@ final class CameraRuntimeClient {
                 lastConnectFailure = "";
                 lastSettings = snapshot;
                 applyRuntimeSettings(pending, snapshot);
+                tabletWidgets();
                 command(CameraRuntimeHost.VISIBILITY, visible, "", null);
                 if (preview) command(CameraRuntimeHost.PREVIEW, true, "", null);
                 if (distancePreview) {
@@ -426,6 +427,11 @@ final class CameraRuntimeClient {
             command(CameraRuntimeHost.VISIBILITY, value, "", null);
             if (value && recordingWidgetEditing) command(CameraRuntimeHost.RECORDING_WIDGET_EDITOR, true, "", null);
         }
+    }
+
+    synchronized void tabletWidgets() {
+        if (camera != null)
+            command(CameraRuntimeHost.TABLET_WIDGETS_HIDDEN, TabletAccess.widgetsHidden(), "", null);
     }
 
     synchronized void recordingWidgetEditor(boolean open) {
@@ -685,7 +691,8 @@ final class CameraRuntimeClient {
                 data.writeBundle(bundle);
             if (operation == CameraRuntimeHost.SETTINGS || operation == CameraRuntimeHost.VISIBILITY
                     || operation == CameraRuntimeHost.PREVIEW || operation == CameraRuntimeHost.DISTANCE_PREVIEW
-                    || operation == CameraRuntimeHost.RECORDING_WIDGET_EDITOR) data.writeInt(flag ? 1 : 0);
+                    || operation == CameraRuntimeHost.RECORDING_WIDGET_EDITOR
+                    || operation == CameraRuntimeHost.TABLET_WIDGETS_HIDDEN) data.writeInt(flag ? 1 : 0);
             if (operation == CameraRuntimeHost.PANO || operation == CameraRuntimeHost.POWER)
                 data.writeInt(platformValue);
             if (operation == CameraRuntimeHost.SETTINGS || operation == CameraRuntimeHost.PANO)

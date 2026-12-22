@@ -1208,6 +1208,7 @@ public final class CameraProbeActivity extends ComponentActivity
     @Override
     protected void onResume() {
         super.onResume();
+        TabletAccess.activityResumed();
         if (LocalAdbClient.AUTHORIZATION.rearmUnsentAutomaticRequest()) {
             reconcileForegroundAdbAuthorization();
         }

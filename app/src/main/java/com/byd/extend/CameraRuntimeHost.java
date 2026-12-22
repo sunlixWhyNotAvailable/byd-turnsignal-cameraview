@@ -26,7 +26,8 @@ final class CameraRuntimeHost {
     static final int VIEW_ATTACH = 22, VIEW_DETACH = 23, VIEW_REGISTER_HELPER = 24,
             VIEW_UPDATE_OUTPUT = 25, VIEW_MARK_CHANNEL_UNAVAILABLE = 26,
             VIEW_UPDATE_CABIN_MIRROR = 27, UPDATE_DISPLAY_STATE = 29, NATIVE_DIRECTION_ACK = 30, DISTANCE_PREVIEW = 31, DISTANCE_TOGGLE = 32,
-            REFRESH_OEM_PACKAGE = 35, RECORDING_WIDGET_EDITOR = 36, SR_PREVIEW = 37, SR_PACKAGE = 38;
+            REFRESH_OEM_PACKAGE = 35, RECORDING_WIDGET_EDITOR = 36, SR_PREVIEW = 37, SR_PACKAGE = 38,
+            TABLET_WIDGETS_HIDDEN = 39;
     static final String CALLBACK = "com.byd.extend.ICameraRuntimeClient";
     static final int POWER_QUICKBOOT = 1, POWER_SCREEN_OFF = 2, POWER_SCREEN_ON = 3,
             POWER_USER_PRESENT = 4;
@@ -65,6 +66,7 @@ final class CameraRuntimeHost {
     private RearviewMirrorController mirror;
     private final CameraRuntimeLifetime<IBinder> lifetime = new CameraRuntimeLifetime<>();
     private boolean visible;
+    private boolean tabletWidgetsHidden;
     private boolean preview;
     private boolean appSettingsReceived;
     private IBinder linkedClient;
@@ -168,7 +170,7 @@ final class CameraRuntimeHost {
         IBinder callback = operation == ATTACH ? data.readStrongBinder() : null;
         boolean flag = operation == ATTACH || operation == SETTINGS
                 || operation == VISIBILITY || operation == PREVIEW || operation == DISTANCE_PREVIEW
-                || operation == RECORDING_WIDGET_EDITOR ? data.readInt() != 0 : false;
+                || operation == RECORDING_WIDGET_EDITOR || operation == TABLET_WIDGETS_HIDDEN ? data.readInt() != 0 : false;
         boolean initialVisible = operation == ATTACH && data.readInt() != 0;
         boolean initialPreview = operation == ATTACH && data.readInt() != 0;
         int platformValue = operation == PANO || operation == POWER ? data.readInt() : 0;
@@ -308,6 +310,7 @@ final class CameraRuntimeHost {
                 case DETACH: clientDied(owner); break;
                 case VISIBILITY: setVisibility(flag); break;
                 case RECORDING_WIDGET_EDITOR: recordingWidget.editor(flag); break;
+                case TABLET_WIDGETS_HIDDEN: tabletWidgets(flag); break;
                 case PREVIEW:
                     preview = flag;
                     applyVehiclePower();
@@ -1110,9 +1113,7 @@ final class CameraRuntimeHost {
                 active -> { blind.setReversePriority(active); parking.setReversePriority(active); });
         mirror = new RearviewMirrorController(context, handler, this::event);
         discoverCamera();
-        blind.setUiHidden(visible);
-        parking.setUiHidden(visible);
-        mirror.appVisibility(visible);
+        updateCameraVisibility();
         applyVehiclePower();
         blind.attachHelper(helper); reverse.attachHelper(helper);
         parking.attachHelper(helper);
@@ -1138,12 +1139,28 @@ final class CameraRuntimeHost {
     }
 
     private void setVisibility(boolean next) {
-        context.uiVisible = next;
         recordingWidget.appVisibility(next);
         if (visible == next) return;
         visible = next;
-        mirror.appVisibility(next); blind.setUiHidden(next); parking.setUiHidden(next);
+        updateCameraVisibility();
         if (!next) preview = false;
+        applyVehiclePower();
+    }
+
+    private void updateCameraVisibility() {
+        boolean settingsVisible = visible && !tabletWidgetsHidden;
+        context.uiVisible = settingsVisible;
+        mirror.appVisibility(settingsVisible);
+        blind.setUiHidden(settingsVisible);
+        parking.setUiHidden(settingsVisible);
+    }
+
+    private void tabletWidgets(boolean hidden) {
+        if (tabletWidgetsHidden == hidden) return;
+        tabletWidgetsHidden = hidden;
+        recordingWidget.tabletHidden(hidden);
+        distance.tabletHidden(hidden);
+        updateCameraVisibility();
         applyVehiclePower();
     }
 
@@ -1153,10 +1170,15 @@ final class CameraRuntimeHost {
         recordingWidget.settingsChanged();
     }
 
+    static boolean suspendOverlays(boolean allowed, boolean preview, boolean tabletWidgetsHidden) {
+        return !allowed || (preview && !tabletWidgetsHidden);
+    }
+
     private void applyVehiclePower() {
         boolean allowed = vehiclePower.ordinaryAllowed();
-        blind.setSuspended(preview || !allowed);
-        parking.setSuspended(preview || !allowed);
+        boolean suspended = suspendOverlays(allowed, preview, tabletWidgetsHidden);
+        blind.setSuspended(suspended);
+        parking.setSuspended(suspended);
         reverse.setRuntimeAllowed(allowed);
         mirror.setRuntimeAllowed(allowed);
         reconcileRadar();
@@ -1200,6 +1222,7 @@ final class CameraRuntimeHost {
 
     private void clientDied(IBinder expected) {
         if (!lifetime.detach(expected)) return;
+        tabletWidgets(false);
         distance.visibility(false);
         helper.detachMotionCompositionPreviews();
         unlinkClient();

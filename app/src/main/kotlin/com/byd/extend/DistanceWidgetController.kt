@@ -80,6 +80,11 @@ class DistanceWidgetController internal constructor(
     private var powerOn = false
     @Volatile private var requestedPowerOn = false
     private var appVisible = false
+    private var tabletHidden = false
+    fun tabletHidden(value: Boolean) = dispatch {
+        tabletHidden = value
+        reconcile()
+    }
     private var preview = false
     private var overlayFailure = false
     private var stopped = false
@@ -345,7 +350,7 @@ class DistanceWidgetController internal constructor(
     }
     private fun reconcile() {
         schedulePreparation()
-        val next = settings.distanceDemand(powerOn, appVisible, preview)
+        val next = settings.distanceDemand(powerOn, appVisible || tabletHidden, preview && !tabletHidden)
         if (demand != next) {
             val previous = demand
             demand = next
@@ -481,7 +486,7 @@ class DistanceWidgetController internal constructor(
         val previousDeadline = visibility.deadline
         val changing = settings.usesSr && AdasHost.replacing
         val hideReason = if (changing) "adas_install" else visibility.hiddenReason(now, settings, frame, requestedPowerOn, powerOn,
-            appVisible, overlayFailure, settings.holdMs > 0 && displayCached && hosts.values.any {
+            appVisible || tabletHidden, overlayFailure, settings.holdMs > 0 && displayCached && hosts.values.any {
                 it.visible && it.preparedSettings == settings && (!settings.usesSr || it.ready && it.output != null)
             })
         if (visibility.deadline != previousDeadline) {
@@ -502,7 +507,7 @@ class DistanceWidgetController internal constructor(
             } }
             if (hideReason != null) {
                 val currentEditor = editor
-                if (!changing && appVisible && preview && currentEditor != null && requestedPowerOn && powerOn && settings.usesSr) {
+                if (!changing && !tabletHidden && appVisible && preview && currentEditor != null && requestedPowerOn && powerOn && settings.usesSr) {
                     renderer().show(currentEditor, frame, settings)
                 } else session.hideForOverlay(!requestedPowerOn || !powerOn || !settings.usesSr ||
                     (!preview && (!settings.enabled || settings.hiddenByButton)) || overlayFailure, hideReason)

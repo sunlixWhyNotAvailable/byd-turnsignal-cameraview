@@ -13,9 +13,9 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
-internal class MotionTemplateStore(private val context: Context) {
-    val preferences = context.getSharedPreferences("motion_screen", Context.MODE_PRIVATE)
-    private val images = File(context.filesDir, "motion_backgrounds").apply { mkdirs() }
+internal class MotionTemplateStore(private val context: Context, forTablet: Boolean = false) {
+    val preferences = context.getSharedPreferences(if (forTablet) "tablet_access" else "motion_screen", Context.MODE_PRIVATE)
+    private val images = File(context.filesDir, if (forTablet) "tablet_backgrounds" else "motion_backgrounds").apply { mkdirs() }
     private var previewBackground: String? = null
     private var previewImage: Bitmap? = null
     private val fontResolver = OptionalFonts(context)
