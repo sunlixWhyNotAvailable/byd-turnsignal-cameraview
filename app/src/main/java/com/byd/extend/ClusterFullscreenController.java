@@ -191,7 +191,7 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
     }
 
     private int read(Run r) {
-        try { return ClusterProjection.readNavigation(shell); }
+        try { return ClusterProjection.readNavigation(); }
         catch (Exception | LinkageError failure) {
             error(r, "INSTRUMENT_NAVI_TYPE", ClusterFullscreenProtocol.stackTrace(failure));
             return 0;

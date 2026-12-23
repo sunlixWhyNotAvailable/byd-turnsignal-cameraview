@@ -23,6 +23,47 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest = Config.NONE, sdk = 33)
 public final class ClusterFullscreenControllerTest {
+    @Test public void navigationGetDecodesOnlyCompleteSuccessfulKnownModes() throws Exception {
+        for (int mode = 1; mode <= 4; mode++) {
+            Parcel reply = Parcel.obtain();
+            try {
+                reply.writeInt(0);
+                reply.writeInt(mode);
+                reply.setDataPosition(0);
+                assertEquals(mode, ClusterProjection.navigationMode(reply));
+            } finally { reply.recycle(); }
+        }
+        for (int bytes : new int[]{0, 4}) {
+            Parcel reply = Parcel.obtain();
+            try {
+                if (bytes == 4) reply.writeInt(-10011);
+                reply.setDataPosition(0);
+                String error = assertThrows(java.io.IOException.class,
+                        () -> ClusterProjection.navigationMode(reply)).getMessage();
+                assertTrue(error.contains("incomplete"));
+                if (bytes == 4) assertTrue(error.contains("status=-10011"));
+            } finally { reply.recycle(); }
+        }
+        for (int mode : new int[]{0, 5, -1}) {
+            Parcel reply = Parcel.obtain();
+            try {
+                reply.writeInt(0);
+                reply.writeInt(mode);
+                reply.setDataPosition(0);
+                assertTrue(assertThrows(IllegalStateException.class,
+                        () -> ClusterProjection.navigationMode(reply)).getMessage().contains("=" + mode));
+            } finally { reply.recycle(); }
+        }
+        Parcel reply = Parcel.obtain();
+        try {
+            reply.writeInt(-10011);
+            reply.writeInt(4);
+            reply.setDataPosition(0);
+            assertTrue(assertThrows(java.io.IOException.class,
+                    () -> ClusterProjection.navigationMode(reply)).getMessage().contains("status=-10011 value=4"));
+        } finally { reply.recycle(); }
+    }
+
     @Test public void defaultsAndExplicitSelectionsSurviveReopenAndHelperSync() {
         SharedPreferences prefs = RuntimeEnvironment.getApplication()
                 .getSharedPreferences("cluster-setup", Context.MODE_PRIVATE);

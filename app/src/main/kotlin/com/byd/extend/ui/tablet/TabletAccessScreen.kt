@@ -134,7 +134,7 @@ internal fun TabletAccessScreen(p: UiPalette, s: UiStrings) {
                     PinDisplay(pin, shown, p, s, Modifier.weight(1.4f), labelled = true) { shown = !shown }
                 }
                 ActionButton(s.resource(R.string.tablet_start), p, Modifier.fillMaxWidth(), icon = Icons.Outlined.Lock,
-                    primary = true, enabled = !busy && !wallpaper.importing && pin.isNotEmpty(), onClick = ::activate)
+                    primary = true, enabled = !busy && !wallpaper.importing && pin.isNotEmpty(), onClick = { activate() })
                 if (!busy) setup?.let { draft ->
                     PinSetupDialog(draft, p, s, onCancel = ::conceal) {
                         TabletAccess.savePin(it)

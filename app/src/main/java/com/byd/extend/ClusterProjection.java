@@ -1,6 +1,5 @@
 package com.byd.extend;
 
-import android.content.Context;
 import android.os.Binder;
 import android.os.IBinder;
 import android.os.Parcel;
@@ -18,18 +17,35 @@ final class ClusterProjection {
             throw new SecurityException("cluster command requires the shell worker");
     }
 
-    static int readNavigation(Context shell) throws Exception {
+    static int readNavigation() throws Exception {
         requireShell();
         Class<?> ids = Class.forName("android.hardware.bydauto.BYDAutoFeatureIds$Instrument");
         if (ids.getField("INSTRUMENT_NAVI_TYPE").getInt(null) != NAVIGATION_TYPE)
             throw new UnsupportedOperationException("different INSTRUMENT_NAVI_TYPE");
-        Class<?> type = Class.forName("android.hardware.bydauto.instrument.BYDAutoInstrumentDevice");
-        Object device = type.getMethod("getInstance", Context.class).invoke(null, shell);
-        if (device == null) throw new IllegalStateException("instrument getInstance returned null");
-        Object event = type.getMethod("get", int[].class, Class.class)
-                .invoke(device, new int[]{NAVIGATION_TYPE}, Integer.TYPE);
-        if (event == null) throw new IllegalStateException("INSTRUMENT_NAVI_TYPE returned no event");
-        int mode = (Integer) event.getClass().getField("intValue").get(event);
+        IBinder service = AvasAutoService.resolve(null);
+        Parcel data = Parcel.obtain(), reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(service.getInterfaceDescriptor());
+            data.writeInt(1007);
+            data.writeInt(NAVIGATION_TYPE);
+            if (!service.transact(5, data, reply, 0))
+                throw new IOException("INSTRUMENT_NAVI_TYPE GET transaction 5 rejected");
+            return navigationMode(reply);
+        } finally {
+            data.recycle();
+            reply.recycle();
+        }
+    }
+
+    static int navigationMode(Parcel reply) throws IOException {
+        if (reply.dataAvail() < 4)
+            throw new IOException("INSTRUMENT_NAVI_TYPE GET reply incomplete: " + reply.dataAvail() + " bytes");
+        int status = reply.readInt();
+        if (reply.dataAvail() < 4)
+            throw new IOException("INSTRUMENT_NAVI_TYPE GET reply incomplete: status=" + status + "; mode missing");
+        int mode = reply.readInt();
+        if (status != 0)
+            throw new IOException("INSTRUMENT_NAVI_TYPE GET status=" + status + " value=" + mode);
         if (mode < 1 || mode > 4) throw new IllegalStateException("INSTRUMENT_NAVI_TYPE=" + mode);
         return mode;
     }

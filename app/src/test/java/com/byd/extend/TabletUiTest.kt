@@ -29,6 +29,119 @@ class TabletUiTest {
         node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true
     }
 
+    @Test fun changingModeInOpenTabUpdatesTheActivationCallback() {
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        setAccessState("ready", false)
+        TabletAccess.initialize(app)
+        awaitStorage()
+        setAccessState("pin", "0012")
+        TabletAccess.configure(false, 3)
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val s = TabletAccess.strings()
+        try {
+            controller.get().setContent { TabletAccessScreen(palette(UiTheme.Dark), s) }
+            settle()
+            click(s.resource(R.string.tablet_risky))
+            settle()
+            click(s.resource(R.string.tablet_start))
+            settle()
+            val code = TabletAccess.prompt.code
+            assertNotNull("The current timed mode must prepare a recovery code", code)
+            assertTrue(hasText(code!!))
+            click(s.resource(R.string.cancel))
+            settle()
+            click(s.resource(R.string.tablet_safe))
+            settle()
+            click(s.resource(R.string.tablet_start))
+            settle()
+            // No service is connected: assert the real refusal instead of inventing a successful lock.
+            assertNull(TabletAccess.prompt.code)
+            assertNull(TabletAccess.session)
+        } finally { controller.pause().stop().destroy(); settle() }
+    }
+
+    @Test fun panoramaKeepsTheStatusStripAndDoesNotWarnForTemporaryInsetsOwnership() {
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        setAccessState("ready", false)
+        TabletAccess.initialize(app)
+        awaitStorage()
+        val service = Robolectric.buildService(WeatherRefreshAccessibilityService::class.java).get()
+        val lock = TabletSession.start(System.currentTimeMillis(), null, null)
+        setAccessState("session", lock)
+        val windows = TabletWindows(app)
+        val property = Class.forName("android.os.SystemProperties")
+        val previous = property.getMethod("get", String::class.java).invoke(null, OemCameraVisibilityRuntime.STARTUP_PROPERTY)
+        val setProperty = property.getMethod("set", String::class.java, String::class.java)
+        setProperty.invoke(null, OemCameraVisibilityRuntime.STARTUP_PROPERTY, "1")
+        try {
+            windows.show(service, lock, { _, _ -> false }) { fail("Cover creation failed") }
+            settle()
+            assertSame(lock, TabletAccess.session)
+            val dialog = TabletWindows::class.java.getDeclaredField("cover").apply { isAccessible = true }
+                .get(windows) as androidx.activity.ComponentDialog
+            val decor = dialog.window!!.decorView
+            val stripField = TabletStatusStrip::class.java.getDeclaredField("strip").apply { isAccessible = true }
+            val strip = stripField.get(service.tabletStrip) as View
+            assertNotNull(strip.parent)
+            assertEquals(0f, dialog.window!!.attributes.alpha, 0f)
+            val insets = android.view.WindowInsets.Builder()
+                .setInsetsIgnoringVisibility(android.view.WindowInsets.Type.statusBars(), android.graphics.Insets.of(0, 84, 0, 0))
+                .build()
+            decor.dispatchApplyWindowInsets(insets)
+            settle()
+            decor.dispatchApplyWindowInsets(android.view.WindowInsets.Builder().build())
+            settle()
+            assertSame(strip, stripField.get(service.tabletStrip))
+            assertNotNull(strip.parent)
+            assertEquals(84, strip.layoutParams.height)
+            fun pano(shown: Boolean) {
+                app.sendBroadcast(android.content.Intent(OemCameraVisibilityRuntime.ACTION_PANO)
+                    .putExtra(OemCameraVisibilityRuntime.EXTRA_PANO_STATE, if (shown) 1 else 0))
+                settle()
+            }
+            pano(false)
+            pano(true)
+            assertSame(strip, stripField.get(service.tabletStrip))
+            assertNotNull(strip.parent)
+            assertEquals(0f, dialog.window!!.attributes.alpha, 0f)
+            assertTrue(dialog.window!!.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE != 0)
+            pano(false)
+            assertSame(strip, stripField.get(service.tabletStrip))
+            assertEquals(1f, dialog.window!!.attributes.alpha, 0f)
+            for ((field, value) in listOf("covered" to true, "controlsBars" to false))
+                TabletWindows::class.java.getDeclaredField(field).apply { isAccessible = true }.set(windows, value)
+            org.robolectric.shadows.ShadowToast.reset()
+            val check = TabletWindows::class.java.getDeclaredMethod("checkShade").apply { isAccessible = true }
+            check.invoke(windows)
+            assertEquals(0, org.robolectric.shadows.ShadowToast.shownToastCount())
+            TabletWindows::class.java.getDeclaredField("covered").apply { isAccessible = true }.set(windows, false)
+            check.invoke(windows)
+            assertEquals(TabletAccess.strings().resource(R.string.tablet_shade_warning),
+                org.robolectric.shadows.ShadowToast.getTextOfLatestToast())
+        } finally {
+            windows.dismiss()
+            setProperty.invoke(null, OemCameraVisibilityRuntime.STARTUP_PROPERTY, previous)
+            setAccessState("session", null)
+            settle()
+            assertNull(TabletStatusStrip::class.java.getDeclaredField("strip").apply { isAccessible = true }.get(service.tabletStrip))
+        }
+    }
+
+    private fun setAccessState(name: String, value: Any?) {
+        val field = TabletAccess::class.java.getDeclaredField(name + "$" + "delegate").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        (field.get(null) as androidx.compose.runtime.MutableState<Any?>).value = value
+    }
+
+    private fun awaitStorage() {
+        repeat(50) {
+            settle()
+            if (TabletAccess.ready) return
+            Thread.sleep(10)
+        }
+        assertTrue("Initial storage read must finish before arranging a lock", TabletAccess.ready)
+    }
+
     @Test fun stripLeftAttachedAfterRemovalFailureBecomesInvisibleAndPassesTouches() {
         val strip = View(org.robolectric.RuntimeEnvironment.getApplication())
         val previous = android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
