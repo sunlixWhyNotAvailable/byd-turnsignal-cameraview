@@ -72,9 +72,9 @@ public final class CameraFactoryDefaultsTest {
         assertEquals(1, RearBlindSettings.holdSeconds(helper));
         assertEquals(CameraSourceDemand.bit(2) | CameraSourceDemand.bit(3),
                 CameraSourceDemand.blindStandby(RearBlindSettings.enabled(helper), false));
-        assertEquals(2, ClusterFullscreenController.clusterTargetMask(RearBlindSettings.enabled(helper),
-                CameraDisplayTarget.TABLET, BlindSpotOverlayController.readTarget(helper,
-                        CameraProfile.of(CameraProfile.REAR_RIGHT)), false, 0, 0, false, 0, false, false));
+        assertTrue(RearBlindSettings.enabled(helper));
+        assertEquals(CameraDisplayTarget.CLUSTER, BlindSpotOverlayController.readTarget(helper,
+                CameraProfile.of(CameraProfile.REAR_RIGHT)));
         RearBlindSettings.setAutoShow(settings, false);
         helper.updateFromClient(CameraRuntimePreferences.encode(
                 CameraRuntimeClient.changes(helper.getAll(), settings.getAll())));

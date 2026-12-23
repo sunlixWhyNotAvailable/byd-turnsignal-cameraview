@@ -190,7 +190,7 @@ public final class LegacyCameraMapTest {
 
     @Test public void dolphinProfileSurvivesGuardAndAvmAndRejectsInconsistentMessages() {
         assertEquals("protocol_mismatch", TurnSignalShellProtocol.compatibilityError(75, BuildConfig.VERSION_CODE));
-        assertEquals(76, HelperRegistration.GUARD.version);
+        assertEquals(TurnSignalShellProtocol.VERSION, HelperRegistration.GUARD.version);
         assertEquals(16, HelperRegistration.AVM.version);
         for (String camera : new String[]{"OV_0X1F_720", "SONY_19_960"}) {
             LegacyPiProfile profile = LegacyPiProfile.resolve("pano_h", camera, "OV_480P_02");

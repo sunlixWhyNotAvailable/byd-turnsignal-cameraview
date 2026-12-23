@@ -268,6 +268,8 @@ final class RearviewMirrorController {
             requestConfiguration = runtimeConfiguration(settings);
             CameraShellProtocol.OverlaySpec spec = buildSpec(expected, settings.activeFront());
             requestTarget = spec.target;
+            ClusterFullscreenController cluster = ClusterFullscreenController.of(context);
+            if (requestTarget == CameraDisplayTarget.CLUSTER && cluster != null) cluster.prepare(this, false);
             Display display = CameraDisplayTarget.resolve(context, spec.target);
             requestDisplayId = display == null ? -1 : display.getDisplayId();
             clusterChangePending = false;
@@ -278,6 +280,7 @@ final class RearviewMirrorController {
                     result -> {
                         if (requestId != expected) return;
                         if (result == CameraShellProtocol.PREPARE_DEFERRED) {
+                            if (cluster != null) cluster.remove(this, null);
                             cancelDeadline();
                             requestId = 0;
                             generation = 0;
@@ -438,8 +441,15 @@ final class RearviewMirrorController {
                 if ("camera_overlay_first_frame".equals(kind) && event.optInt("frame_arm_epoch") == 1) {
                     if (readiness.firstFrame(requestId) && wanted() && helper != null) {
                         cancelDeadline();
+                        int showing = requestId;
                         helper.setOverlayWindowVisible(CameraOverlayProfile.MIRROR_ID,
-                                requestId, generation, true);
+                                requestId, generation, true, success -> {
+                                    if (requestId != showing) return;
+                                    if (!success) { fail("show_window", false); return; }
+                                    ClusterFullscreenController cluster = ClusterFullscreenController.of(context);
+                                    if (requestTarget == CameraDisplayTarget.CLUSTER && cluster != null)
+                                        cluster.shown(this);
+                                });
                     }
                 } else if ("mirror_position_committed".equals(kind)) {
                     if (event.optInt("target", requestTarget) != requestTarget) return;
@@ -528,6 +538,8 @@ final class RearviewMirrorController {
         if (requestId == 0 || stopping) return;
         int closing = requestId;
         int closingGeneration = generation;
+        ClusterFullscreenController cluster = requestTarget == CameraDisplayTarget.CLUSTER
+                ? ClusterFullscreenController.of(context) : null;
         requestId = 0;
         requestTarget = CameraDisplayTarget.TABLET;
         requestCameraIndex = RearviewMirrorSettings.REAR_CAMERA_INDEX;
@@ -538,7 +550,10 @@ final class RearviewMirrorController {
         clusterChangePending = false;
         target = null;
         CameraHelperMain.HelperBinder closingHelper = helper;
-        if (closingHelper == null) return;
+        if (closingHelper == null) {
+            if (cluster != null) cluster.remove(this, null);
+            return;
+        }
         if (!wanted() || shutdown) closingHelper.setMirrorSourceDemand(false, false);
         stopping = true;
         reconcileAfterStop = reconcile;
@@ -562,10 +577,23 @@ final class RearviewMirrorController {
             reconcileAfterStop = false;
             if (shouldReconcile && !shutdown) evaluate();
         };
-        if (closingGeneration > 0) {
-            closingHelper.setOverlayWindowVisible(CameraOverlayProfile.MIRROR_ID,
-                    closing, closingGeneration, false, hidden -> handler.post(finish));
-        } else finish.run();
+        Runnable hide = () -> {
+            if (closingGeneration > 0) {
+                long started = ClusterFullscreenController.hideStart();
+                closingHelper.setOverlayWindowVisible(CameraOverlayProfile.MIRROR_ID,
+                        closing, closingGeneration, false, hidden -> {
+                            if (cluster != null) cluster.hidden("mirror", started, hidden);
+                            handler.post(finish);
+                        });
+            } else finish.run();
+        };
+        if (cluster != null && !shutdown && runtimeAllowed && closingGeneration > 0
+                && ("manual_hide".equals(reason) || "not_visible".equals(reason)
+                    || "settings_changed".equals(reason))) cluster.remove(this, hide);
+        else {
+            if (cluster != null) cluster.remove(this, null);
+            hide.run();
+        }
     }
 
     void shutdown() {

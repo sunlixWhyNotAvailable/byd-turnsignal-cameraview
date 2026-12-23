@@ -11,6 +11,7 @@ class DistanceWidgetView(context: Context) : View(context) {
     private var radius = 0f
     private var pixelScale = 1f
     var drawTiming: ((Long, Long, Long) -> Unit)? = null
+    var firstVisibleDraw: (() -> Unit)? = null
     var animationTiming: ((Long, Long, Long) -> Unit)? = null
     var sourceReceivedAt: Long = 0
         private set
@@ -171,6 +172,11 @@ class DistanceWidgetView(context: Context) : View(context) {
             paint.style=Paint.Style.FILL
         }
         canvas.restore()
+        if (firstVisibleDraw != null && currentFrame.fresh(android.os.SystemClock.elapsedRealtime())) {
+            val drawn = firstVisibleDraw
+            firstVisibleDraw = null
+            drawn?.invoke()
+        }
         if (policyRevision == DiagnosticLogPolicy.revision() && DiagnosticLogPolicy.extended())
             timing?.invoke((android.os.SystemClock.elapsedRealtimeNanos() - started) / 1000,
                 (android.os.Debug.threadCpuTimeNanos() - cpuStarted) / 1000, age)

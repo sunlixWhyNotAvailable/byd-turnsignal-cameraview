@@ -28,7 +28,6 @@ final class ClusterFullscreenProtocol {
     private static final int TRANSACTION_SET_PROTOCOL_MODEL = 1;
     private static final int PROTOCOL_INSTRUMENT_NAVIGATION_TYPE = 30011;
     private static final int ACTION_SET = 1;
-    private static final int OPERATION_FULLSCREEN = 4;
     private static final long SERVICE_READY_TIMEOUT_MS = 15_000;
     private static final long TRANSACTION_TIMEOUT_MS = 3_000;
     private static final AtomicBoolean TRANSACTION_IN_FLIGHT = new AtomicBoolean();
@@ -49,8 +48,10 @@ final class ClusterFullscreenProtocol {
 
     private ClusterFullscreenProtocol() {}
 
-    static Result dispatch(Context context, BooleanSupplier current,
-            CancellationSignal cancellation) {
+    static Result dispatch(Context context, int operation, BooleanSupplier current,
+            BooleanSupplier dispatch, CancellationSignal cancellation, long[] timings) {
+        if (operation < 1 || operation > 4) throw new IllegalArgumentException("navigation operation " + operation);
+        long start = android.os.SystemClock.elapsedRealtime();
         CountDownLatch connected = new CountDownLatch(1);
         AtomicReference<IBinder> binder = new AtomicReference<>();
         ServiceConnection connection = new ServiceConnection() {
@@ -86,6 +87,7 @@ final class ClusterFullscreenProtocol {
             }
             if (cancellation.isCanceled() || !current.getAsBoolean())
                 return new Result("cancelled", false, false);
+            timings[0] = android.os.SystemClock.elapsedRealtime() - start;
             IBinder service = binder.get();
             if (service == null) return new Result("service disconnected", true, false);
             if (cancellation.isCanceled() || !current.getAsBoolean())
@@ -93,14 +95,20 @@ final class ClusterFullscreenProtocol {
             if (!TRANSACTION_IN_FLIGHT.compareAndSet(false, true))
                 return new Result("previous transaction still in flight", false, true);
             CountDownLatch transacted = new CountDownLatch(1);
-            AtomicReference<String> result = new AtomicReference<>("transaction failed");
+            AtomicReference<Result> result = new AtomicReference<>();
             long transactionDeadlineNanos = System.nanoTime()
                     + TimeUnit.MILLISECONDS.toNanos(TRANSACTION_TIMEOUT_MS);
             try {
                 new Thread(() -> {
                     try {
-                        result.set(!cancellation.isCanceled() && current.getAsBoolean()
-                                ? transact(service, context.getPackageName()) : "cancelled");
+                        if (cancellation.isCanceled() || !dispatch.getAsBoolean()) {
+                            result.set(new Result("cancelled", false, false));
+                        } else {
+                            timings[1] = android.os.SystemClock.elapsedRealtime();
+                            result.set(transact(service, context.getPackageName(), operation));
+                        }
+                    } catch (RuntimeException error) {
+                        result.set(new Result(stackTrace(error), false, true));
                     } finally {
                         TRANSACTION_IN_FLIGHT.set(false);
                         transacted.countDown();
@@ -116,7 +124,7 @@ final class ClusterFullscreenProtocol {
                         + TRANSACTION_TIMEOUT_MS + "ms",
                         false, true);
             }
-            return new Result(result.get(), false, false);
+            return result.get();
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
             return new Result(stackTrace(error), false, submitted);
@@ -177,28 +185,27 @@ final class ClusterFullscreenProtocol {
         return remaining > 0 && latch.await(remaining, TimeUnit.NANOSECONDS);
     }
 
-    private static String transact(IBinder binder, String packageName) {
+    private static Result transact(IBinder binder, String packageName, int operation) {
         Parcel request = Parcel.obtain();
         Parcel reply = Parcel.obtain();
         try {
             request.writeInterfaceToken(DESCRIPTOR);
             request.writeInt(1);
-            writeProtocolModel(request, packageName);
+            writeProtocolModel(request, packageName, operation);
             if (!binder.transact(TRANSACTION_SET_PROTOCOL_MODEL, request, reply, 0)) {
-                return "transaction rejected";
+                return new Result("30011 transaction rejected", false, false);
             }
             reply.readException();
-            return "";
+            return new Result("", false, false);
         } catch (Exception error) {
-            return "cluster fullscreen transaction failed:\n"
-                    + stackTrace(error);
+            return new Result("30011 transaction failed:\n" + stackTrace(error), false, true);
         } finally {
             reply.recycle();
             request.recycle();
         }
     }
 
-    private static void writeProtocolModel(Parcel parcel, String packageName) {
+    static void writeProtocolModel(Parcel parcel, String packageName, int operation) {
         parcel.writeInt(PROTOCOL_INSTRUMENT_NAVIGATION_TYPE);
         parcel.writeLong(System.currentTimeMillis());
         parcel.writeInt(0);
@@ -206,7 +213,7 @@ final class ClusterFullscreenProtocol {
         parcel.writeString(packageName);
         parcel.writeString("");
         parcel.writeInt(ACTION_SET);
-        parcel.writeInt(OPERATION_FULLSCREEN);
+        parcel.writeInt(operation);
         parcel.writeString("");
         parcel.writeString("");
         parcel.writeInt(0);
@@ -219,14 +226,6 @@ final class ClusterFullscreenProtocol {
         parcel.writeInt(0);
         parcel.writeInt(0);
         parcel.writeInt(1);
-    }
-
-    static int protocolForTest() {
-        return PROTOCOL_INSTRUMENT_NAVIGATION_TYPE;
-    }
-
-    static int operationForTest() {
-        return OPERATION_FULLSCREEN;
     }
 
     static String stackTrace(Throwable error) {

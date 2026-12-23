@@ -4754,12 +4754,15 @@ public final class CameraProbeActivity extends ComponentActivity
                 preferences.edit().putBoolean(ReverseCameraController.PREF_ENABLED, value).apply();
                 CameraHelperService.reverseCameraSettingsChanged(this);
             } else if (id == ToggleId.ReverseClusterAutoSwitch) {
-                // The runtime client's preference listener re-evaluates the cluster controller.
                 preferences.edit().putBoolean(
                         ClusterFullscreenController.PREF_REVERSE_AUTO_SWITCH, value).apply();
             } else if (id == ToggleId.ClusterAutoFullscreen) {
                 preferences.edit().putBoolean(
                         ClusterFullscreenController.PREF_AUTO_ENABLED, value).apply();
+            } else if (id == ToggleId.ClusterAlternative || id == ToggleId.ClusterRestore) {
+                preferences.edit().putBoolean(id == ToggleId.ClusterAlternative
+                        ? ClusterFullscreenController.PREF_ALTERNATIVE
+                        : ClusterFullscreenController.PREF_RESTORE, value).apply();
             } else if (id == ToggleId.AvmShowRaw) {
                 preferences.edit().putBoolean("debug_avm_show_raw", value).apply();
                 applyDebugPreviewMode();

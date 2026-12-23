@@ -200,6 +200,8 @@ enum class ToggleId {
     ReverseEnabled,
     ReverseClusterAutoSwitch,
     ClusterAutoFullscreen,
+    ClusterAlternative,
+    ClusterRestore,
     ReverseElementVisible,
     ReverseFrontIntegration,
     ReverseDirectionGuidelines,
@@ -752,6 +754,8 @@ data class CameraOutputUiState(
     val cornerRadius: String = "10",
     val transparency: String = "0",
     val clusterAutoFullscreen: Boolean = true,
+    val clusterAlternative: Boolean = false,
+    val clusterRestore: Boolean = false,
 )
 
 @Immutable

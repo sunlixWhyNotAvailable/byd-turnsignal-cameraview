@@ -346,6 +346,7 @@ final class ReverseCameraController {
                         && event.optInt("display_target", -1)
                                 == CameraDisplayTarget.CLUSTER) {
                     clusterUnavailableForRequest = true;
+                    forgetCluster();
                 }
             } else if ("camera_shell_attached".equals(kind)) {
                 long epoch = event.optLong("camera_shell_epoch", 0);
@@ -492,6 +493,9 @@ final class ReverseCameraController {
         visible = false;
         direction.resetRequest();
         emit("reverse_camera_start", "request_id", requestId);
+        ClusterFullscreenController cluster = ClusterFullscreenController.of(context);
+        if (cluster != null && hasVisibleTarget(settings, CameraDisplayTarget.CLUSTER))
+            cluster.prepare(this, true);
         prioritySink.accept(true);
         CameraShellProtocol.ReverseOverlaySpec spec = buildOverlaySpec(context, settings, requestId);
         spec.initialMode = spec.initialModeFor(direction.modeAfterTargetsReady(pendingAutomaticMode));
@@ -811,6 +815,8 @@ final class ReverseCameraController {
         }
         handler.removeCallbacks(surfaceTimeout);
         preparedDisplayTargets = value.preparedDisplayTargets.clone();
+        if (!hasPreparedDisplayTarget(CameraDisplayTarget.CLUSTER, preparedDisplayTargets))
+            forgetCluster();
         outputDisplayTargets = value.displayTargets.clone();
         outputSourceIndexes = value.sourceIndexes.clone();
         outputGenerations = value.generations.clone();
@@ -990,6 +996,9 @@ final class ReverseCameraController {
                 CameraDisplayTarget.CLUSTER, preparedDisplayTargets)) {
             helper.armReverseOverlayFrames(
                     activeRequestId, CameraDisplayTarget.CLUSTER, clusterGenerations);
+            handler.postDelayed(() -> {
+                if (activeRequestId == requestId && !clusterVisible) forgetCluster();
+            }, FIRST_FRAME_TIMEOUT_MS);
         }
         emit("reverse_camera_waiting_frames", "request_id", activeRequestId,
                 "timeout_ms", FIRST_FRAME_TIMEOUT_MS);
@@ -1023,6 +1032,7 @@ final class ReverseCameraController {
                                 || !Arrays.equals(generationsForTarget(displayTarget), showing)) return;
                         if (!success) {
                             shownGenerations.remove(displayTarget);
+                            if (displayTarget == CameraDisplayTarget.CLUSTER) forgetCluster();
                             return;
                         }
                         if (displayTarget == CameraDisplayTarget.TABLET) {
@@ -1030,6 +1040,11 @@ final class ReverseCameraController {
                             visible = true;
                         } else {
                             clusterVisible = true;
+                            ClusterFullscreenController cluster = ClusterFullscreenController.of(context);
+                            if (cluster != null && hasVisibleTarget(settings, displayTarget)) {
+                                cluster.prepare(this, true);
+                                cluster.shown(this);
+                            }
                         }
                         emit("reverse_camera_visible", "request_id", requestId,
                                 "display_target", displayTarget,
@@ -1066,6 +1081,9 @@ final class ReverseCameraController {
         int[] closingGenerations = generations;
         int[] closingClusterGenerations = clusterGenerations;
         int[] closingDisplayTargets = preparedDisplayTargets;
+        boolean waitForCluster = clusterVisible && !retryAfter && runtimeAllowed
+                && ("not_reverse".equals(reason) || "session_ineligible".equals(reason)
+                    || "disabled".equals(reason) || "settings_changed".equals(reason));
         shownGenerations.clear();
         if (preserveDirection) direction.rememberForRetry();
         else direction.reset();
@@ -1111,13 +1129,43 @@ final class ReverseCameraController {
                     finishStop(reason, retryAfter, state);
                 });
         activeCleanup = cleanup;
-        if (activeHelper == null) { cleanup.startCameraThenWindow(); return; }
+        ClusterFullscreenController cluster = ClusterFullscreenController.of(context);
+        if (activeHelper == null) { forgetCluster(); cleanup.startCameraThenWindow(); return; }
+        if (waitForCluster && cluster != null && cluster.controls(this)) {
+            // Tablet visibility is independent of the instrument return deadline.
+            if (hasPreparedDisplayTarget(CameraDisplayTarget.TABLET, closingDisplayTargets)) {
+                java.util.ArrayList<Surface> tabletSurfaces = new java.util.ArrayList<>();
+                for (int i = 0; i < outputSurfaces.length; i++)
+                    if (outputDisplayTargets[i] == CameraDisplayTarget.TABLET) tabletSurfaces.add(outputSurfaces[i]);
+                activeHelper.hideReverseOverlays(closingRequestId, outputHelperEpoch, tabletSurfaces.toArray(new Surface[0]),
+                        closingGenerations, null, hidden -> cleanup.tabletHideFailed = !hidden);
+            }
+            cluster.remove(this, () -> {
+                if (activeCleanup == cleanup && !shutdown)
+                    submitHide(activeHelper, cleanup, closingRequestId, null, closingClusterGenerations,
+                            stopStarted, metricsRevision);
+            });
+            return;
+        }
+        forgetCluster();
+        submitHide(activeHelper, cleanup, closingRequestId,
+                hasPreparedDisplayTarget(CameraDisplayTarget.TABLET, closingDisplayTargets) ? closingGenerations : null,
+                hasPreparedDisplayTarget(CameraDisplayTarget.CLUSTER, closingDisplayTargets) ? closingClusterGenerations : null,
+                stopStarted, metricsRevision);
+    }
+
+    private void submitHide(CameraHelperMain.HelperBinder activeHelper, CleanupCloseCoordinator cleanup,
+            int closingRequestId, int[] tablet, int[] cluster, long stopStarted, long metricsRevision) {
         try {
             stopPhase("hide_pre_submit", closingRequestId, stopStarted, metricsRevision);
-            activeHelper.hideReverseOverlays(closingRequestId, outputHelperEpoch, outputSurfaces,
-                    hasPreparedDisplayTarget(CameraDisplayTarget.TABLET, closingDisplayTargets) ? closingGenerations : null,
-                    hasPreparedDisplayTarget(CameraDisplayTarget.CLUSTER, closingDisplayTargets) ? closingClusterGenerations : null,
-                    hidden -> { if (hidden) cleanup.startCameraThenWindow(); else cleanup.startWindowThenCamera(); });
+            long started = ClusterFullscreenController.hideStart();
+            activeHelper.hideReverseOverlays(closingRequestId, outputHelperEpoch, outputSurfaces, tablet, cluster,
+                    hidden -> {
+                        ClusterFullscreenController controller = ClusterFullscreenController.of(context);
+                        if (controller != null && cluster != null) controller.hidden("reverse", started, hidden);
+                        if (hidden && !cleanup.tabletHideFailed) cleanup.startCameraThenWindow();
+                        else cleanup.startWindowThenCamera();
+                    });
         } catch (Throwable error) {
             emit("reverse_camera_error", "stage", "queue_hide_batch", "request_id", closingRequestId, "error", summary(error));
             cleanup.startWindowThenCamera();
@@ -1223,6 +1271,8 @@ final class ReverseCameraController {
 
     static final class CleanupCloseCoordinator {
         final int requestId;
+        // Split hide results arrive in order on the same handler from reverseHideWorker.
+        private boolean tabletHideFailed;
         private final Predicate<CleanupCloseCoordinator> current;
         private final CameraCloser cameraCloser;
         private final WindowCloser windowCloser;
@@ -2063,7 +2113,13 @@ final class ReverseCameraController {
         return new int[0];
     }
 
+    private void forgetCluster() {
+        ClusterFullscreenController cluster = ClusterFullscreenController.of(context);
+        if (cluster != null) cluster.remove(this, null);
+    }
+
     private void clearOutputState() {
+        forgetCluster();
         steeringAttached = false;
         shownGenerations.clear();
         generations = new int[0];

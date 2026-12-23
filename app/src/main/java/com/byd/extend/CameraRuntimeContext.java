@@ -9,6 +9,7 @@ import android.provider.Settings;
 
 /** Shell identity for platform calls; app resources and a replicated camera settings snapshot. */
 final class CameraRuntimeContext extends ContextWrapper {
+    ClusterFullscreenController cluster;
     final CameraRuntimePreferences settings = new CameraRuntimePreferences();
     private final CameraRuntimePreferences counters = new CameraRuntimePreferences();
     private final ApplicationInfo application;

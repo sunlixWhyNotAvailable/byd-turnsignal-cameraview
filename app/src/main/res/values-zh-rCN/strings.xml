@@ -151,6 +151,13 @@
     <string name="element">"元素"</string>
     <string name="enhanced_reverse_view">"启用倒车视图"</string>
     <string name="cluster_auto_fullscreen">"仪表屏上有摄像头时自动开启仪表屏全屏模式"</string>
+    <string name="cluster_method">"仪表屏切换方式"</string>
+    <string name="cluster_method_stock">"原厂方式"</string>
+    <string name="cluster_method_alternative">"替代方式"</string>
+    <string name="cluster_method_hint">"原厂方式使用车载导航应用。替代方式切换仪表屏可能更快。"</string>
+    <string name="cluster_restore">"恢复仪表屏原有模式"</string>
+    <string name="cluster_restore_hint">"摄像头画面关闭后，仪表屏将恢复到显示画面之前的模式。"</string>
+    <string name="cluster_restore_alternative_hint">"摄像头画面关闭后，投屏始终会结束。开启此选项还可恢复之前的导航模式。"</string>
     <string name="reverse_auto_cluster_switch">"自动切换仪表屏"</string>
     <string name="reverse_auto_cluster_switch_hint">"仅适用于仪表屏上的摄像头，激活时生效"</string>
     <string name="switch_cameras_by_gear">"根据挡位切换摄像头"</string>

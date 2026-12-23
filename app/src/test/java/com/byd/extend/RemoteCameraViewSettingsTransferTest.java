@@ -42,6 +42,8 @@ public final class RemoteCameraViewSettingsTransferTest {
 
     @Test public void oldCameraAndLegacyPresetsPreserveBothClusterChoices() throws Exception {
         settings.edit().putBoolean(ClusterFullscreenController.PREF_AUTO_ENABLED, false)
+                .putBoolean(ClusterFullscreenController.PREF_ALTERNATIVE, true)
+                .putBoolean(ClusterFullscreenController.PREF_RESTORE, false)
                 .putBoolean(ClusterFullscreenController.PREF_REVERSE_AUTO_SWITCH, true).commit();
         String preset = CameraSettingsTransfer.exportCameraPreset(settings);
         JSONObject oldJson = new JSONObject(preset);
@@ -58,6 +60,8 @@ public final class RemoteCameraViewSettingsTransferTest {
         CameraSettingsTransfer.applyCameraPreset(settings, old);
         assertTrue(settings.getBoolean(ClusterFullscreenController.PREF_AUTO_ENABLED, false));
         assertFalse(settings.getBoolean(ClusterFullscreenController.PREF_REVERSE_AUTO_SWITCH, true));
+        assertTrue(settings.getBoolean(ClusterFullscreenController.PREF_ALTERNATIVE, false));
+        assertFalse(settings.getBoolean(ClusterFullscreenController.PREF_RESTORE, true));
     }
     @Test public void viewingChoicesRoundTripAndOlderImportsPreserveThem() throws Exception {
         CameraSettingsTransfer.applyLegacySettings(settings, CameraSettingsTransfer.parseLegacySettings(

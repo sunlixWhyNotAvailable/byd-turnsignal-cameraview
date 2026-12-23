@@ -266,6 +266,27 @@ private fun FormScope.CameraOutputSettings(state: SettingsUiState, strings: UiSt
             state.cameraOutput.clusterAutoFullscreen,
             { onAction(BydExtendUiAction.Toggle(ToggleTarget.Simple(ToggleId.ClusterAutoFullscreen), it)) },
             colors) }
+        val alternative = state.cameraOutput.clusterAlternative
+        row("cluster-method") {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(strings.resource(R.string.cluster_method), Modifier.weight(1f), color = colors.text)
+                    Segmented(listOf(strings.resource(R.string.cluster_method_stock),
+                        strings.resource(R.string.cluster_method_alternative)),
+                        if (alternative) 1 else 0, colors, Modifier.weight(1.4f)) {
+                        onAction(BydExtendUiAction.Toggle(ToggleTarget.Simple(ToggleId.ClusterAlternative), it == 1))
+                    }
+                }
+                Text(strings.resource(R.string.cluster_method_hint), color = colors.muted, fontSize = 13.sp)
+            }
+        }
+        row("cluster-restore") {
+            SwitchLine(strings.resource(R.string.cluster_restore),
+                strings.resource(if (alternative) R.string.cluster_restore_alternative_hint
+                    else R.string.cluster_restore_hint), state.cameraOutput.clusterRestore,
+                { onAction(BydExtendUiAction.Toggle(ToggleTarget.Simple(ToggleId.ClusterRestore), it)) }, colors)
+        }
     }
 
     FormSection(strings.resource(com.byd.extend.R.string.camera_channel_bindings), colors,

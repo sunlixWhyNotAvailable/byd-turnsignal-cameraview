@@ -16,6 +16,7 @@ public final class TurnSignalGuardApplication extends Application {
         // language keep its established fresh-install behavior before placement materializes.
         boolean existingInstall = DisplayPlacementPersistence.existingInstall(this, preferences);
         AppLanguage.initialize(this, preferences);
+        ClusterFullscreenController.initialize(preferences, existingInstall);
         DisplayPlacementPersistence.initialize(this, preferences, existingInstall);
         CameraFactoryDefaults.initialize(preferences, existingInstall);
         UpdateHintRuntime.get(this);

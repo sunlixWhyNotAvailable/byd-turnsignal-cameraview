@@ -39,6 +39,8 @@ fun readProductionUiState(
             transparency = BlindSpotOverlayController.readTransparencyPercent(preferences).toString(),
             clusterAutoFullscreen = preferences.getBoolean(ClusterFullscreenController.PREF_AUTO_ENABLED,
                 ClusterFullscreenController.DEFAULT_AUTO_ENABLED),
+            clusterAlternative = preferences.getBoolean(ClusterFullscreenController.PREF_ALTERNATIVE, false),
+            clusterRestore = preferences.getBoolean(ClusterFullscreenController.PREF_RESTORE, false),
         ),
         automaticUpdate = preferences.getBoolean("update_auto_check_enabled", true),
         extendedLogs = preferences.getBoolean(DiagnosticLogPolicy.PREF_ENABLED, false),

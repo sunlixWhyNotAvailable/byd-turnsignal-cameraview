@@ -23,6 +23,20 @@ class DistanceWidgetAnimationViewTest {
         return DistanceFrame(1,SystemClock.elapsedRealtime(),true,"ready",values,
             listOf(DistanceObject(1,1,1,values)))
     }
+    @Test fun clusterReadinessRequiresOneFreshDraw() {
+        val view = DistanceWidgetView(org.robolectric.RuntimeEnvironment.getApplication())
+        view.layout(0, 0, 360, 540)
+        val canvas = android.graphics.Canvas(android.graphics.Bitmap.createBitmap(
+            360, 540, android.graphics.Bitmap.Config.ARGB_8888))
+        var ready = 0
+        view.firstVisibleDraw = { ready++ }
+        view.draw(canvas)
+        assertEquals(0, ready)
+        view.update(DistanceWidgetSettings(), 0f, frame(30.0))
+        assertEquals(0, ready)
+        repeat(2) { view.draw(canvas) }
+        assertEquals(1, ready)
+    }
     @Test fun scheduledWorkEndsWhenHiddenOrDetachedAndUnchangedTelemetryDoesNotStartIt() {
         // Robolectric's legacy graphics defaults to invisible windows, even after Activity.visible().
         val previousVisibility=System.setProperty("robolectric.areWindowsMarkedVisible","true")

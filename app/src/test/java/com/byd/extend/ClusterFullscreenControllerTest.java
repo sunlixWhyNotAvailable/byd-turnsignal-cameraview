@@ -1,101 +1,229 @@
 package com.byd.extend;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.*;
 
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Binder;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.Parcel;
+import java.time.Duration;
+import java.util.concurrent.atomic.AtomicReference;
+import org.robolectric.Shadows;
+import org.robolectric.shadows.ShadowDisplayManager;
 import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
 
+@RunWith(RobolectricTestRunner.class)
+@Config(manifest = Config.NONE, sdk = 33)
 public final class ClusterFullscreenControllerTest {
-    @Test public void endingShowDoesNotReplenishAwakeAttempts() {
-        ClusterFullscreenController.Attempts budget = new ClusterFullscreenController.Attempts();
-        budget.scope(11, 1, 4, true);
-        assertEquals(1, budget.next(false, true));
-        budget.startShow();
-        assertEquals(1, budget.next(true, true));
-        // Ending/cancelling a show leaves the same global session/target eligibility.
-        budget.scope(11, 1, 4, true);
-        assertEquals(3, budget.next(false, true));
-        assertEquals(4, budget.next(false, true));
-        assertTrue(budget.finished(false));
-        budget.startShow();
-        assertFalse(budget.finished(true));
-        assertTrue(budget.finished(false));
-        budget.scope(12, 1, 4, true);
-        assertFalse(budget.finished(false));
-        assertEquals(1, budget.next(false, true));
-    }
-    @Test public void onlyEnabledOrConfiguredClusterModesQualify() {
-        ReverseCameraLayout reverseLayout = ReverseCameraLayout.defaults();
-        assertFalse(hasTarget(false, CameraDisplayTarget.TABLET, CameraDisplayTarget.TABLET,
-                false, CameraDisplayTarget.TABLET, CameraDisplayTarget.TABLET,
-                false, CameraDisplayTarget.TABLET, false, reverseLayout));
-        assertTrue(hasTarget(true, CameraDisplayTarget.TABLET, CameraDisplayTarget.CLUSTER,
-                false, CameraDisplayTarget.TABLET, CameraDisplayTarget.TABLET,
-                false, CameraDisplayTarget.TABLET, false, reverseLayout));
-        assertTrue(hasTarget(true, CameraDisplayTarget.CLUSTER, CameraDisplayTarget.TABLET,
-                false, CameraDisplayTarget.TABLET, CameraDisplayTarget.TABLET,
-                false, CameraDisplayTarget.TABLET, false, reverseLayout));
-        assertTrue(hasTarget(false, CameraDisplayTarget.TABLET, CameraDisplayTarget.TABLET,
-                true, CameraDisplayTarget.TABLET, CameraDisplayTarget.CLUSTER,
-                false, CameraDisplayTarget.TABLET, false, reverseLayout));
-        assertTrue(hasTarget(false, CameraDisplayTarget.TABLET, CameraDisplayTarget.TABLET,
-                true, CameraDisplayTarget.CLUSTER, CameraDisplayTarget.TABLET,
-                false, CameraDisplayTarget.TABLET, false, reverseLayout));
-        assertTrue(hasTarget(false, CameraDisplayTarget.TABLET, CameraDisplayTarget.TABLET,
-                false, CameraDisplayTarget.TABLET, CameraDisplayTarget.TABLET,
-                true, CameraDisplayTarget.CLUSTER, false, reverseLayout));
-        reverseLayout = ReverseCameraLayout.withTarget(
-                reverseLayout, ReverseCameraLayout.REAR_CAMERA_INDEX,
-                CameraDisplayTarget.CLUSTER);
-        assertFalse(hasTarget(false, CameraDisplayTarget.TABLET, CameraDisplayTarget.TABLET,
-                false, CameraDisplayTarget.TABLET, CameraDisplayTarget.TABLET,
-                false, CameraDisplayTarget.TABLET, false, reverseLayout));
-        assertTrue(hasTarget(false, CameraDisplayTarget.TABLET, CameraDisplayTarget.TABLET,
-                false, CameraDisplayTarget.TABLET, CameraDisplayTarget.TABLET,
-                false, CameraDisplayTarget.TABLET, true, reverseLayout));
-        assertFalse(hasTarget(false, CameraDisplayTarget.CLUSTER, CameraDisplayTarget.TABLET,
-                false, CameraDisplayTarget.TABLET, CameraDisplayTarget.TABLET,
-                false, CameraDisplayTarget.TABLET, false, ReverseCameraLayout.defaults()));
-        assertFalse(hasTarget(false, CameraDisplayTarget.TABLET, CameraDisplayTarget.TABLET,
-                false, CameraDisplayTarget.CLUSTER, CameraDisplayTarget.TABLET,
-                false, CameraDisplayTarget.TABLET, false, ReverseCameraLayout.defaults()));
-        assertFalse(hasTarget(false, CameraDisplayTarget.TABLET, CameraDisplayTarget.TABLET,
-                false, CameraDisplayTarget.TABLET, CameraDisplayTarget.TABLET,
-                false, CameraDisplayTarget.CLUSTER, false, ReverseCameraLayout.defaults()));
+    @Test public void defaultsAndExplicitSelectionsSurviveReopenAndHelperSync() {
+        SharedPreferences prefs = RuntimeEnvironment.getApplication()
+                .getSharedPreferences("cluster-setup", Context.MODE_PRIVATE);
+        String method = ClusterFullscreenController.PREF_ALTERNATIVE;
+        String restore = ClusterFullscreenController.PREF_RESTORE;
+        for (boolean existing : new boolean[]{false, true}) {
+            prefs.edit().clear().commit();
+            ClusterFullscreenController.initialize(prefs, existing);
+            assertEquals(!existing, prefs.getBoolean(method, existing));
+            assertEquals(!existing, prefs.getBoolean(restore, existing));
+            CameraRuntimePreferences replica = new CameraRuntimePreferences();
+            replica.reconcile(CameraRuntimePreferences.snapshot(prefs), true);
+            prefs.edit().putBoolean(method, existing).apply();
+            ClusterFullscreenController.initialize(prefs, !existing);
+            replica.updateFromClient(CameraRuntimePreferences.encode(
+                    CameraRuntimeClient.changes(replica.getAll(), prefs.getAll())));
+            assertEquals(existing, replica.getBoolean(method, !existing));
+            assertEquals(!existing, replica.getBoolean(restore, existing));
+            prefs.edit().remove(restore).apply();
+            ClusterFullscreenController.initialize(prefs, existing);
+            assertEquals(existing, prefs.getBoolean(method, !existing));
+            assertEquals(!existing, prefs.getBoolean(restore, existing));
+        }
     }
 
-    private static boolean hasTarget(boolean rearEnabled, int rearLeft, int rearRight,
-            boolean frontEnabled, int frontLeft, int frontRight,
-            boolean mirrorEnabled, int mirrorTarget,
-            boolean reverseEnabled, ReverseCameraLayout reverseLayout) {
-        return ClusterFullscreenController.clusterTargetMask(
-                rearEnabled, rearLeft, rearRight,
-                frontEnabled, frontLeft, frontRight,
-                mirrorEnabled, mirrorTarget,
-                false,
-                reverseEnabled && reverseLayout.containsTarget(CameraDisplayTarget.CLUSTER)) != 0;
+    @Test public void reverseOnlyAndGlobalAreIndependent() {
+        for (boolean general : new boolean[]{false, true})
+            for (boolean reverse : new boolean[]{false, true}) {
+                assertEquals(general, ClusterSession.eligible(general, reverse, false));
+                assertEquals(general || reverse, ClusterSession.eligible(general, reverse, true));
+            }
     }
 
-    @Test public void distanceWidgetOnClusterQualifies() {
-        assertTrue(ClusterFullscreenController.clusterTargetMask(
-                false, CameraDisplayTarget.TABLET, CameraDisplayTarget.TABLET,
-                false, CameraDisplayTarget.TABLET, CameraDisplayTarget.TABLET,
-                false, CameraDisplayTarget.TABLET, true, false) != 0);
+    @Test public void sameBuildMustReplaceHelperWithoutLauncherCallback() {
+        assertEquals("protocol_mismatch", TurnSignalShellProtocol.compatibilityError(76, BuildConfig.VERSION_CODE));
+        assertEquals("", TurnSignalShellProtocol.compatibilityError(TurnSignalShellProtocol.VERSION, BuildConfig.VERSION_CODE));
     }
 
-    @Test public void reverseShowStartExplainsAMissingRequest() {
-        assertEquals("switch_off", ClusterFullscreenController.reverseShowReason(false, true, true));
-        assertEquals("reverse_disabled", ClusterFullscreenController.reverseShowReason(true, false, false));
-        assertEquals("no_cluster_element", ClusterFullscreenController.reverseShowReason(true, true, false));
-        assertEquals("request", ClusterFullscreenController.reverseShowReason(true, true, true));
+    @Test public void cancelledAndDetachedLauncherTicketsExpireWithoutSendingAnOemCommand() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        SharedPreferences prefs = context.getSharedPreferences("cluster-channel", Context.MODE_PRIVATE);
+        prefs.edit().clear().commit();
+        int display = ShadowDisplayManager.addDisplay("w1920dp-h720dp-land-mdpi", "XDJAScreenProjection_1");
+        AtomicReference<Bundle> request = new AtomicReference<>();
+        AtomicReference<IBinder> client = new AtomicReference<>(new Binder() {
+            @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
+                assertEquals(CameraRuntimeHost.CLUSTER_COMMAND, code);
+                data.enforceInterface(CameraRuntimeHost.CALLBACK);
+                Bundle command = data.readBundle(getClass().getClassLoader());
+                if (!command.getBoolean("cancel")) request.set(command);
+                return true; // received only, no LauncherMap response
+            }
+        });
+        Handler main = new Handler(Looper.getMainLooper());
+        ClusterFullscreenController controller = new ClusterFullscreenController(context, prefs, main,
+                Binder.getCallingUid(), client::get, (kind, fields) -> {});
+        try {
+            controller.prepare("warm", false);
+            controller.remove("warm", null);
+            controller.shown("warm");
+            Shadows.shadowOf(main.getLooper()).idleFor(Duration.ofMillis(510));
+            assertNull(request.get());
+            prefs.edit().putBoolean(ClusterFullscreenController.PREF_AUTO_ENABLED, false)
+                    .putBoolean(ClusterFullscreenController.PREF_REVERSE_AUTO_SWITCH, true).apply();
+            controller.prepare("reverse", true);
+            controller.prepare("mirror", false);
+            controller.shown("mirror");
+            Shadows.shadowOf(main.getLooper()).idleFor(Duration.ofMillis(510));
+            assertNull(request.get());
+            controller.shown("reverse");
+            assertNotNull(request.getAndSet(null));
+            controller.remove("reverse", null);
+            Shadows.shadowOf(main.getLooper()).idle();
+            prefs.edit().clear().commit();
+            for (int reason = 0; reason < 4; reason++) {
+                controller.prepare("mirror", false);
+                controller.shown("mirror");
+                Shadows.shadowOf(main.getLooper()).idleFor(Duration.ofMillis(510));
+                Bundle command = request.getAndSet(null);
+                assertNotNull(command);
+                assertEquals(4, command.getInt("operation"));
+                assertTrue(current(command, 0));
+                assertFalse(current(command, 1));
+                if (reason == 1) {
+                    IBinder previous = client.getAndSet(null);
+                    controller.clientChanged();
+                    client.set(previous);
+                    controller.clientChanged();
+                }
+                if (reason == 2) controller.onDisplayRemoved(display);
+                if (reason == 3) {
+                    controller.remove("mirror", null);
+                    assertFalse(current(command, 0));
+                    assertFalse(controller.controls("mirror"));
+                }
+                int[] hidden = {0};
+                controller.remove("mirror", () -> hidden[0]++);
+                Shadows.shadowOf(main.getLooper()).idleFor(Duration.ofMillis(510));
+                assertEquals(1, hidden[0]);
+                assertFalse(current(command, 0));
+                assertNull(request.get());
+            }
+        } finally {
+            controller.shutdown();
+            ShadowDisplayManager.removeDisplay(display);
+        }
     }
 
-    @Test public void reverseShowRetriesOnlyAfterOneAndThreeSeconds() {
-        assertEquals(1_000, ClusterFullscreenController.retryDelay(1, true));
-        assertEquals(3_000, ClusterFullscreenController.retryDelay(2, true));
-        assertEquals(-1, ClusterFullscreenController.retryDelay(3, true));
-        assertEquals(10_000, ClusterFullscreenController.retryDelay(3, false));
-        assertEquals(-1, ClusterFullscreenController.retryDelay(4, false));
+    private static boolean current(Bundle command, int offset) throws Exception {
+        Parcel data = Parcel.obtain(), reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(ClusterLauncherClient.REPLY);
+            data.writeLong(command.getLong("session"));
+            data.writeLong(command.getLong("request") + offset);
+            assertTrue(command.getBinder("reply").transact(ClusterLauncherClient.CURRENT, data, reply, 0));
+            reply.readException();
+            return reply.readInt() == 1;
+        } finally { data.recycle(); reply.recycle(); }
+    }
+
+    @Test public void everyInitialModeAndReturnPolicy() {
+        int[][] stock = {{}, {1}, {1, 2}, {3}, {}};
+        int[][] direct = {{18}, {18, 1}, {18, 1, 2}, {18, 3}, {}};
+        for (boolean alternative : new boolean[]{false, true})
+            for (boolean restore : new boolean[]{false, true})
+                for (int original = 0; original <= 4; original++) {
+                    ClusterSession session = new ClusterSession(alternative, restore);
+                    session.initial = original;
+                    session.prepare("bsd");
+                    assertEquals(0, session.begin(true));
+                    assertTrue(session.shown("bsd"));
+                    int op = session.begin(true);
+                    assertEquals(original == 4 ? 0 : alternative ? 16 : 4, op);
+                    assertEquals(0, session.begin(true));
+                    assertArrayEquals(new int[0], session.finish(4)); // no confirmed acquisition
+                    session.acquired = op; // explicit input to the return policy
+                    assertArrayEquals(alternative ? direct[original == 4 || restore ? original : 0]
+                            : stock[restore ? original : 0], session.finish(4));
+                }
+    }
+
+    @Test public void replacementUsesOneSnapshotAndLateFramesCannotStart() {
+        ClusterSession session = new ClusterSession(true, true);
+        session.initial = 2;
+        session.prepare("mirror");
+        session.remove("mirror");
+        assertFalse(session.shown("mirror"));
+        assertEquals(0, session.begin(true));
+        session.prepare("mirror");
+        session.shown("mirror");
+        assertEquals(16, session.begin(true));
+        for (String next : new String[]{"reverse", "diagram", "sr", "bsd"}) {
+            session.prepare(next);
+            assertTrue(session.remove("mirror"));
+            assertFalse(session.empty());
+            assertFalse(session.visible());
+            assertTrue(session.shown(next));
+            assertFalse(session.shown(next));
+            assertEquals(0, session.begin(true));
+            session.prepare("mirror");
+            session.shown("mirror");
+            session.remove(next);
+            assertEquals(0, session.begin(true));
+        }
+        assertEquals(2, session.initial);
+        session.remove("mirror");
+        assertTrue(session.empty());
+    }
+
+    @Test public void onlyDefiniteRejectionPermitsFallbackAndManualSelectionWins() {
+        ClusterSession s = new ClusterSession(true, true);
+        s.initial = 2;
+        s.prepare("reverse");
+        s.shown("reverse");
+        assertEquals(4, s.begin(false));
+        assertFalse(s.fallback(16, true));
+        assertFalse(s.fallback(4, false));
+        assertFalse(s.fallback(18, false));
+        assertTrue(s.fallback(16, false));
+        s.remove("reverse");
+        assertFalse(s.fallback(16, false));
+        s.acquired = 4;
+        assertArrayEquals(new int[0], s.finish(3));
+        s.acquired = 16;
+        assertArrayEquals(new int[]{18}, s.finish(3));
+        assertArrayEquals(new int[]{18, 1, 2}, s.finish(2));
+    }
+
+    @Test public void launcherWritesOnlySelectedNavigationOperation() {
+        for (int op = 1; op <= 4; op++) {
+            Parcel data = Parcel.obtain();
+            try {
+                ClusterFullscreenProtocol.writeProtocolModel(data, "com.byd.extend", op);
+                data.setDataPosition(0);
+                assertEquals(30011, data.readInt());
+                data.readLong(); data.readInt(); data.readString();
+                assertEquals("com.byd.extend", data.readString());
+                data.readString();
+                assertEquals(1, data.readInt());
+                assertEquals(op, data.readInt());
+            } finally { data.recycle(); }
+        }
     }
 }

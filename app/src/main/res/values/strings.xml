@@ -151,6 +151,13 @@
     <string name="element">"Element"</string>
     <string name="enhanced_reverse_view">"Enable reverse view"</string>
     <string name="cluster_auto_fullscreen">"Automatically enable cluster full-screen mode for cameras on the cluster"</string>
+    <string name="cluster_method">"Cluster switching method"</string>
+    <string name="cluster_method_stock">"Standard"</string>
+    <string name="cluster_method_alternative">"Alternative"</string>
+    <string name="cluster_method_hint">"The standard method uses the built-in navigation app. The alternative method may switch the cluster faster."</string>
+    <string name="cluster_restore">"Restore the previous cluster mode"</string>
+    <string name="cluster_restore_hint">"When the camera view closes, the cluster returns to the mode that was active before the cameras appeared."</string>
+    <string name="cluster_restore_alternative_hint">"Projection always ends when the camera view closes. Turn this on to also restore the previous navigation mode."</string>
     <string name="reverse_auto_cluster_switch">"Switch the cluster automatically"</string>
     <string name="reverse_auto_cluster_switch_hint">"Only for cameras on the cluster, on activation"</string>
     <string name="switch_cameras_by_gear">"Switch cameras by gear"</string>

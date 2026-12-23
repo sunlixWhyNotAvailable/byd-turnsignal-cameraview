@@ -64,7 +64,7 @@ final class ShellCameraOverlay implements BlindSpotCameraView.Callback {
     private void hideMirrorFromGesture() {
         if (!visible || !active || dragging || !CameraOverlayProfile.isMirror(cameraId)) return;
         longPressed = true;
-        setVisible(requestId, surfaceGeneration, false);
+        if (activeTarget != CameraDisplayTarget.CLUSTER) setVisible(requestId, surfaceGeneration, false);
         emit("mirror_hidden_by_gesture", "request_id", requestId,
                 "surface_generation", surfaceGeneration);
     }

@@ -31,7 +31,7 @@ public final class DiagnosticLogPolicy {
             "motion_vehicle_state", "camera_charge_sample",
             "camera_fps_window_stats", "camera_source_output_stats", "camera_texture_matrix",
             "camera_source_command_stats", "dewarp_mesh_applied",
-            "camera_close_timing", "camera_transition_ui_done", "ui_tab_first_frame",
+            "camera_close_timing", "cluster_switch_timing", "camera_transition_ui_done", "ui_tab_first_frame",
             "camera_target_retired", "camera_oem_close_timing",
             "reverse_camera_timing", "motion_checkup_frame", "motion_frame_layout",
             "motion_frame_performance", "motion_process_cpu",

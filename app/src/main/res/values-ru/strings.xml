@@ -151,6 +151,13 @@
     <string name="element">"Элемент"</string>
     <string name="enhanced_reverse_view">"Включить задний вид"</string>
     <string name="cluster_auto_fullscreen">"Автоматически включать полноэкранный режим приборки для камер на приборке"</string>
+    <string name="cluster_method">"Способ переключения приборки"</string>
+    <string name="cluster_method_stock">"Штатный"</string>
+    <string name="cluster_method_alternative">"Альтернативный"</string>
+    <string name="cluster_method_hint">"Штатный способ использует встроенное приложение навигации. Альтернативный способ может переключать приборку быстрее."</string>
+    <string name="cluster_restore">"Возвращать приборку в исходный режим"</string>
+    <string name="cluster_restore_hint">"После завершения показа камер приборка вернётся в режим, который был активен до показа."</string>
+    <string name="cluster_restore_alternative_hint">"После завершения показа камер проекция всегда отключается. Включите эту опцию, чтобы также восстановить предыдущий режим навигации."</string>
     <string name="reverse_auto_cluster_switch">"Автоматически переключать приборку"</string>
     <string name="reverse_auto_cluster_switch_hint">"Только для камер на приборке, при активации"</string>
     <string name="switch_cameras_by_gear">"Переключать по передаче"</string>

@@ -122,6 +122,7 @@ class DistanceWidgetController internal constructor(
         val timing: DiagnosticTimingWindow, val animationTiming: DiagnosticTimingWindow,
         var layer: DistanceLayer,
         var generation: Long = -1, var visible: Boolean = false,
+        var clusterActive: Boolean = false, var pendingHide: Any? = null,
         var preparedSettings: DistanceWidgetSettings? = null,
         var scene: SrWidgetSurface? = null,
         var output: SrSession.Target? = null, var ready: Boolean = false)
@@ -480,6 +481,48 @@ class DistanceWidgetController internal constructor(
             render()
         } catch (error: Exception) { overlayError("prepare", error) }
     }
+    private fun forgetCluster(host: Host) {
+        if (host.clusterActive || host.pendingHide != null) context.cluster?.remove(host.view, null)
+        host.pendingHide = null
+        host.view.firstVisibleDraw = null
+        host.clusterActive = false
+    }
+
+    private fun hideHost(host: Host, reason: String) {
+        host.view.stopAnimation()
+        val cluster = context.cluster
+        fun hide() {
+            val started = ClusterFullscreenController.hideStart()
+            host.overlay.setStrictVisible(false, 0f)
+            if (host.preparedSettings?.target == DistanceTarget.Cluster) cluster?.hidden("distance", started, true)
+            host.visible = false
+            flushHostTiming(host, "hidden")
+            visibilityDiagnostic(host, reason)
+        }
+        if (cluster != null && (host.clusterActive || host.pendingHide != null) &&
+            (reason == "outside_zones" || reason == "hidden_by_button" || reason == "app_visible" || reason == "disabled")) {
+            if (host.pendingHide != null) return
+            val token = Any()
+            host.pendingHide = token
+            host.clusterActive = false
+            host.view.firstVisibleDraw = null
+            cluster.remove(host.view) {
+                handler.post {
+                    if (host.pendingHide === token && !stopped) {
+                        host.pendingHide = null
+                        try {
+                            hide()
+                            if (host.output != null) render()
+                        } catch (error: Exception) { overlayError("hide", error) }
+                    }
+                }
+            }
+        } else {
+            forgetCluster(host)
+            hide()
+        }
+    }
+
     private fun render() {
         val now = SystemClock.elapsedRealtime()
         frame = frame.at(now)
@@ -500,12 +543,11 @@ class DistanceWidgetController internal constructor(
             val metrics = cachedMetrics
             val hostKey = display?.let { Triple(it.displayId, metrics.widthPixels, metrics.heightPixels) }
             hosts.forEach { (key, host) -> if (host.visible && (!show || key != hostKey)) {
-                host.view.stopAnimation()
-                host.overlay.setStrictVisible(false, 0f); host.visible = false
-                flushHostTiming(host, "hidden")
-                visibilityDiagnostic(host, hideReason ?: "display_changed")
+                hideHost(host, hideReason ?: "display_changed")
             } }
             if (hideReason != null) {
+                // Keep SR active until the cluster layer is actually hidden.
+                if (hosts.values.any { it.pendingHide != null && it.output != null }) return
                 val currentEditor = editor
                 if (!changing && !tabletHidden && appVisible && preview && currentEditor != null && requestedPowerOn && powerOn && settings.usesSr) {
                     renderer().show(currentEditor, frame, settings)
@@ -532,7 +574,7 @@ class DistanceWidgetController internal constructor(
                 if (target != null) renderer().show(target, frame, settings)
                 else session.hideForOverlay(false, if (host.output == null) "surface_unavailable" else "viewport_changed")
                 if (!host.ready || target == null) {
-                    if (host.visible) { host.overlay.setStrictVisible(false, 0f); host.visible = false }
+                    if (host.visible) hideHost(host, "scene_not_ready")
                     return
                 }
             } else {
@@ -544,10 +586,27 @@ class DistanceWidgetController internal constructor(
                 host.view.stopAnimation()
                 flushHostTiming(host, "late_visibility_check")
                 if (host.visible) {
+                    forgetCluster(host)
                     host.overlay.setStrictVisible(false, 0f); host.visible = false
                     visibilityDiagnostic(host, if (!requestedPowerOn) "power_requested_off" else "source_expired_during_update")
                 }
                 return
+            }
+            host.pendingHide = null
+            val cluster = context.cluster
+            if (!host.clusterActive && settings.target == DistanceTarget.Cluster && cluster != null) {
+                host.clusterActive = true
+                cluster.prepare(host.view, false)
+                if (!settings.usesSr) {
+                    host.view.firstVisibleDraw = { cluster.shown(host.view) }
+                    host.view.invalidate()
+                }
+                if (settings.usesSr) {
+                    host.overlay.setStrictVisible(true, 1f)
+                    host.visible = true
+                    visibilityDiagnostic(host, "eligible")
+                    cluster.shown(host.view)
+                }
             }
             if (!host.visible) {
                 host.overlay.setStrictVisible(true, 1f); host.visible = true
@@ -615,6 +674,7 @@ class DistanceWidgetController internal constructor(
         overlayFailure = true; failure(operation, error)
         session.hideForOverlay(true, "overlay_error")
         hosts.values.forEach { host ->
+            forgetCluster(host)
             host.view.stopAnimation()
             flushHostTiming(host, "overlay_error")
             try {
@@ -642,6 +702,7 @@ class DistanceWidgetController internal constructor(
             source.setDemand(Demand.OFF)
             displayManager?.unregisterDisplayListener(displayListener)
             hosts.values.forEach {
+                forgetCluster(it)
                 it.view.stopAnimation()
                 flushHostTiming(it, "shutdown")
                 try {

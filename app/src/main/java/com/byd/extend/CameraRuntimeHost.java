@@ -31,7 +31,7 @@ final class CameraRuntimeHost {
     static final String CALLBACK = "com.byd.extend.ICameraRuntimeClient";
     static final int POWER_QUICKBOOT = 1, POWER_SCREEN_OFF = 2, POWER_SCREEN_ON = 3,
             POWER_USER_PRESENT = 4;
-    static final int EVENT = 1, PREFERENCES = 2, AVM_CONFIG = 3, DISTANCE_FRAME = 4;
+    static final int EVENT = 1, PREFERENCES = 2, AVM_CONFIG = 3, DISTANCE_FRAME = 4, CLUSTER_COMMAND = 5;
     static final int FLUSH_DIAGNOSTICS = 33;
     private final Consumer<Runnable> flushShell;
     private final HandlerThread thread = new HandlerThread("camera-runtime");
@@ -143,6 +143,8 @@ final class CameraRuntimeHost {
         CameraShellMain.initializeSystemFontsForShell();
         thread.start();
         handler = new Handler(thread.getLooper());
+        context.cluster = new ClusterFullscreenController(distanceIdentity, context.settings,
+                handler, appUid, lifetime::client, this::event);
         distanceThread.start();
         distanceHandler = new Handler(distanceThread.getLooper());
         distance = new DistanceWidgetController(context, distanceIdentity, distanceHandler, this::event,
@@ -267,6 +269,7 @@ final class CameraRuntimeHost {
                         applySettings("");
                         changes = context.settings.reconcile(settings, false);
                     }
+                    context.cluster.clientChanged();
                     event("camera_runtime_attached", "pid", android.os.Process.myPid(), "retained", retained);
                     replayCameraPowerState();
                     helper.reportRetainedCameraState();
@@ -1222,6 +1225,7 @@ final class CameraRuntimeHost {
 
     private void clientDied(IBinder expected) {
         if (!lifetime.detach(expected)) return;
+        context.cluster.clientChanged();
         tabletWidgets(false);
         distance.visibility(false);
         helper.detachMotionCompositionPreviews();
@@ -1299,6 +1303,8 @@ final class CameraRuntimeHost {
                 sendMotion(event);
                 if (lifetime.updateAwakeSession(event.optLong("awake_session_id", -1),
                                 event.optBoolean("interactive"))) {
+                    if ("android.intent.action.QUICKBOOT_POWERON".equals(event.optString("action")))
+                        context.cluster.reset();
                     boolean owned = motionWake.consume(motionSession, helper.motionProducerEpoch(),
                             motionPowerOff(), "android.intent.action.QUICKBOOT_POWERON".equals(
                                     event.optString("action")), android.os.SystemClock.elapsedRealtime());
@@ -1381,6 +1387,7 @@ final class CameraRuntimeHost {
                 }
             }
             helper.setVehiclePowerOff(!vehiclePower.ordinaryAllowed());
+            if (known && off) context.cluster.reset();
             if (lifetime.started() && changed) applyVehiclePower();
             if (lifetime.started()) send(EVENT, vehiclePowerStateLine, null);
         });
@@ -1699,6 +1706,7 @@ final class CameraRuntimeHost {
 
     private void stopOnHandler() {
         synchronized (dispatchLock) { acceptingCalls = false; }
+        context.cluster.shutdown();
         distance.shutdown();
         recordingWidget.shutdown();
         lifetime.shutdown(() -> {

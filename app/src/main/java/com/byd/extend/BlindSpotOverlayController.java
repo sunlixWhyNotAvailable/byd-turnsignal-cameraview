@@ -1639,7 +1639,7 @@ final class BlindSpotOverlayController {
                     && (availableMask & pane.profile.bit()) != 0
                     && (pane.profile.right() ? rightBsdValid : leftBsdValid);
             setVisible(pane, requested, canHandOff,
-                    (objectMask & pane.profile.bit()) != 0 ? "bsd_auto"
+                    blocked ? "blocked" : (objectMask & pane.profile.bit()) != 0 ? "bsd_auto"
                             : (retained & pane.profile.bit()) != 0 ? "short_turn_hold"
                             : requested ? "trigger_active" : "trigger_inactive");
         }
@@ -1666,6 +1666,18 @@ final class BlindSpotOverlayController {
     }
 
     private void setVisible(PaneState pane, boolean visible, boolean canHandOff, String reason) {
+        ClusterFullscreenController cluster = ClusterFullscreenController.of(context);
+        if (visible && pane.target == CameraDisplayTarget.CLUSTER && cameraSessionOpen
+                && cluster != null && !pane.requestedVisible) {
+            if (pane.waitingForReturn) {
+                pane.waitingForReturn = false;
+                pane.visibilityToken++;
+                pane.visibilityPending = false;
+                pane.pendingHide = null;
+            }
+            cluster.prepare(pane, false);
+            if (pane.visible && !pane.visibilityPending) cluster.shown(pane);
+        }
         if (pane.pendingHide != null) {
             // Keep the confirmed frame only while this same rear window can stay on screen.
             pane.requestedVisible = visible;
@@ -1678,6 +1690,7 @@ final class BlindSpotOverlayController {
                 pane.pendingHide = null;
                 pane.visibilityPending = false;
                 pane.visibilityToken++;
+                if (cluster != null && pane.target == CameraDisplayTarget.CLUSTER) cluster.shown(pane);
             }
             return; // A hide already in Binder must finish before rearming the surface.
         }
@@ -1721,7 +1734,10 @@ final class BlindSpotOverlayController {
         } else {
             pane.freshness.invalidate();
         }
-        if (!pane.targetActive && !pane.visible) return;
+        if (!pane.targetActive && !pane.visible) {
+            if (cluster != null && pane.target == CameraDisplayTarget.CLUSTER) cluster.remove(pane, null);
+            return;
+        }
         requestVisibility(pane, false, reason);
     }
 
@@ -1755,15 +1771,36 @@ final class BlindSpotOverlayController {
         if (helper == null || pane.requestId <= 0 || pane.generation <= 0) return;
         long token = ++pane.visibilityToken;
         pane.visibilityPending = true;
+        ClusterFullscreenController cluster = ClusterFullscreenController.of(context);
+        if (!visible && cluster != null && pane.target == CameraDisplayTarget.CLUSTER) {
+            if (pane.visible && "trigger_inactive".equals(reason)) {
+                pane.waitingForReturn = true;
+                cluster.remove(pane, () -> {
+                    if (pane.visibilityToken != token) return;
+                    pane.waitingForReturn = false;
+                    submitVisibility(pane, false, reason, token);
+                });
+                return;
+            }
+            cluster.remove(pane, null);
+        }
+        submitVisibility(pane, visible, reason, token);
+    }
+
+    private void submitVisibility(PaneState pane, boolean visible, String reason, long token) {
+        long started = !visible && pane.target == CameraDisplayTarget.CLUSTER
+                ? ClusterFullscreenController.hideStart() : 0;
+        java.util.function.Consumer<Boolean> done = success -> {
+            ClusterFullscreenController cluster = ClusterFullscreenController.of(context);
+            if (started != 0 && cluster != null) cluster.hidden(pane.profile.wireName, started, success);
+            visibilityCompleted(pane, token, visible, reason, success);
+        };
         if (pane.pendingHide != null) {
-            helper.hideBlindOverlay(pane.pendingHide,
-                    success -> visibilityCompleted(pane, token, false, reason, success));
+            helper.hideBlindOverlay(pane.pendingHide, done);
             return;
         }
         helper.setOverlayWindowVisible(pane.profile.id,
-                pane.requestId, pane.generation, visible,
-                success -> visibilityCompleted(
-                        pane, token, visible, reason, success));
+                pane.requestId, pane.generation, visible, done);
     }
 
     private void visibilityCompleted(
@@ -1793,6 +1830,10 @@ final class BlindSpotOverlayController {
             return;
         }
         pane.visible = visible;
+        if (visible && pane.requestedVisible && pane.target == CameraDisplayTarget.CLUSTER) {
+            ClusterFullscreenController cluster = ClusterFullscreenController.of(context);
+            if (cluster != null) cluster.shown(pane);
+        }
         emit("overlay_visibility", "camera_id", pane.profile.id,
                 "camera_profile", pane.profile.wireName,
                 "visible", visible, "reason", reason,
@@ -2174,7 +2215,7 @@ final class BlindSpotOverlayController {
         }
     }
 
-    private static final class PaneState {
+    private final class PaneState {
         final CameraProfile profile;
         final BlindObjectHold objectHold = new BlindObjectHold();
         int lastAutoRaw;
@@ -2188,6 +2229,7 @@ final class BlindSpotOverlayController {
         boolean targetActive;
         boolean activationPending;
         boolean visibilityPending;
+        boolean waitingForReturn;
         TurnSignalController.BlindHide pendingHide;
         boolean attached;
         long visibilityToken;
@@ -2205,8 +2247,11 @@ final class BlindSpotOverlayController {
         }
 
         void invalidateVisibilityRequest() {
-            pendingHide = null;
             visibilityToken++;
+            ClusterFullscreenController cluster = ClusterFullscreenController.of(context);
+            if (cluster != null && target == CameraDisplayTarget.CLUSTER) cluster.remove(this, null);
+            waitingForReturn = false;
+            pendingHide = null;
             visibilityPending = false;
             activationPending = false;
             requestedVisible = false;

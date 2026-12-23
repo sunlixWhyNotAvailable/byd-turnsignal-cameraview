@@ -3,486 +3,453 @@ package com.byd.extend;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.hardware.display.DisplayManager;
-import android.os.CancellationSignal;
+import android.os.Binder;
+import android.os.Bundle;
 import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.Parcel;
 import android.os.SystemClock;
-import android.provider.Settings;
 import android.view.Display;
-
-import org.json.JSONObject;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.function.BiConsumer;
+import java.util.function.Supplier;
 
-final class ClusterFullscreenController {
-    // Old attempt markers cannot distinguish a successful command from a failed bind.
-    private static final String PREF_SUCCEEDED_SESSION = "cluster_fullscreen_succeeded_session";
-    private static final String PREF_SUCCEEDED_BOOT = "cluster_fullscreen_succeeded_boot";
-    private static final String PREF_SUCCEEDED_DISPLAY = "cluster_fullscreen_succeeded_display";
-    private static final int TARGET_REAR_LEFT = 1;
-    private static final int TARGET_REAR_RIGHT = 1 << 1;
-    private static final int TARGET_FRONT_LEFT = 1 << 2;
-    private static final int TARGET_FRONT_RIGHT = 1 << 3;
-    private static final int TARGET_MIRROR = 1 << 4;
-    private static final int TARGET_REVERSE = 1 << 5;
-    private static final int TARGET_DISTANCE = 1 << 6;
-    private static final int TARGET_REVERSE_SHOW = 1 << 7;
+/** One selected instrument display per camera runtime. All state belongs to its handler. */
+final class ClusterFullscreenController implements DisplayManager.DisplayListener {
     static final String PREF_AUTO_ENABLED = "cluster_auto_fullscreen_enabled";
     static final boolean DEFAULT_AUTO_ENABLED = true;
     static final String PREF_REVERSE_AUTO_SWITCH = "reverse_cluster_auto_switch_enabled";
     static final boolean DEFAULT_REVERSE_AUTO_SWITCH = false;
-    private static final long[] RETRY_DELAYS_MS = {1_000, 3_000, 10_000};
-    private static final long[] REVERSE_SHOW_RETRY_DELAYS_MS = {1_000, 3_000};
+    static final String PREF_ALTERNATIVE = "cluster_alternative";
+    static final String PREF_RESTORE = "cluster_restore";
 
-    private final Context context;
+    static void initialize(SharedPreferences settings, boolean existingInstall) {
+        SharedPreferences.Editor edit = settings.edit();
+        if (!settings.contains(PREF_ALTERNATIVE)) edit.putBoolean(PREF_ALTERNATIVE, !existingInstall);
+        if (!settings.contains(PREF_RESTORE)) edit.putBoolean(PREF_RESTORE, !existingInstall);
+        edit.apply();
+    }
+
+    interface Events { void log(String kind, Object... fields); }
+    private static final long HIDE_LIMIT_MS = 450;
+    private final Context shell;
     private final SharedPreferences settings;
-    private final BiConsumer<String, Object[]> eventSink;
     private final Handler handler;
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final Events events;
+    private final int appUid;
+    private final Supplier<IBinder> client;
     private final DisplayManager displays;
-    private final long bootId;
-    private long awakeSessionId = -1;
-    private boolean interactive;
-    private boolean vehiclePowerKnown;
-    private boolean vehiclePowerOff;
-    private int consecutiveFailedPowerReads;
-    private long vehiclePowerSourceEpoch = -1;
-    private long vehiclePowerRevision = -1;
-    private boolean displayObserved;
-    private boolean displayWasReady;
-    private String lastGate = "";
+    private final ExecutorService io = Executors.newSingleThreadExecutor(r -> new Thread(r, "cluster-oem"));
+    private final ExecutorService navigation = Executors.newSingleThreadExecutor(r -> new Thread(r, "cluster-read"));
+    private long sequence;
+    private Run run;
     private boolean stopped;
-    private long generation, trackedSession = -1;
-    private int trackedDisplay = -1, trackedTargetMask = -1;
-    private boolean eligibleNow, inFlight;
-    private final Attempts attempts = new Attempts();
-    // One reverse show lasts from the session-policy start edge until it is no longer eligible.
-    private boolean reverseShowActive, reverseShowPending;
-    private String lastDistanceError = "";
-    private String lastSettingsSnapshot = "";
-    private CancellationSignal inFlightCancellation;
-    private Runnable pendingRetry;
-    private final DisplayManager.DisplayListener displayListener =
-            new DisplayManager.DisplayListener() {
-                @Override public void onDisplayAdded(int id) { displayChanged(); }
-                @Override public void onDisplayRemoved(int id) { displayChanged(); }
-                @Override public void onDisplayChanged(int id) { displayChanged(); }
-            };
+    private volatile Ticket ticket;
 
-    ClusterFullscreenController(
-            Context context, SharedPreferences settings, Handler handler,
-            BiConsumer<String, Object[]> eventSink) {
-        this.context = context.getApplicationContext();
+    private static final class Run {
+        final long id;
+        final int display;
+        final ClusterSession state;
+        final long start = now();
+        int used;
+        IBinder service;
+        boolean navigationReady, lookupComplete, pending, returning;
+        volatile boolean ended;
+        volatile boolean wantsFrame;
+        boolean ownsProjection; // OEM worker only
+        long closing;
+        long closeId;
+        Object closingKey;
+        int[] steps;
+        int step;
+        Runnable hide;
+        Run(long id, int display, ClusterSession state) {
+            this.id = id;
+            this.display = display;
+            this.state = state;
+        }
+    }
+
+    ClusterFullscreenController(Context shell, SharedPreferences settings, Handler handler,
+            int appUid, Supplier<IBinder> client, Events events) {
+        this.shell = shell;
         this.settings = settings;
-        this.eventSink = eventSink;
         this.handler = handler;
-        bootId = readBootId();
-        displays = (DisplayManager) this.context.getSystemService(Context.DISPLAY_SERVICE);
-        if (displays != null) displays.registerDisplayListener(displayListener, handler);
+        this.appUid = appUid;
+        this.client = client;
+        this.events = events;
+        displays = (DisplayManager) shell.getSystemService(Context.DISPLAY_SERVICE);
     }
 
-    synchronized void acceptEvent(String line) {
-        if (line == null || stopped) return;
-        String kind = "";
-        String trigger = null;
-        try {
-            JSONObject event = new JSONObject(line);
-            kind = event.optString("kind");
-            if ("shell_power_state".equals(kind)) {
-                awakeSessionId = event.optLong("awake_session_id", -1);
-                interactive = event.optBoolean("interactive", false);
-                trigger = "power_state";
-            } else if ("camera_vehicle_power_state".equals(kind)) {
-                Object knownValue = event.opt("known");
-                Object offValue = event.opt("off");
-                Object failureCountValue = event.opt("consecutive_failed_reads");
-                Object sourceEpochValue = event.opt("source_epoch");
-                Object revisionValue = event.opt("revision");
-                if (!(knownValue instanceof Boolean) || !(offValue instanceof Boolean)
-                        || !(failureCountValue instanceof Number)
-                        || !(sourceEpochValue instanceof Number)
-                        || !(revisionValue instanceof Number)) {
-                    throw new IllegalArgumentException("camera Power state fields missing");
+    static ClusterFullscreenController of(Context context) {
+        return context instanceof CameraRuntimeContext ? ((CameraRuntimeContext) context).cluster : null;
+    }
+
+    private static long now() { return SystemClock.elapsedRealtime(); }
+
+    private void timing(Run r, String phase, long since) {
+        if (DiagnosticLogPolicy.extended()) events.log("cluster_switch_timing", "session", r.id,
+                "display", r.display, "phase", phase, "elapsed_ms", now() - since);
+    }
+
+    static long hideStart() { return DiagnosticLogPolicy.extended() ? now() : 0; }
+
+    void hidden(String layer, long start, boolean success) {
+        if (start > 0 && DiagnosticLogPolicy.extended()) events.log("cluster_switch_timing",
+                "phase", "hidden", "layer", layer, "elapsed_ms", now() - start, "success", success);
+    }
+
+    private void error(Run r, String operation, String reason) {
+        events.log("cluster_switch_error", "session", r.id, "display", r.display,
+                "operation", operation, "error", reason);
+    }
+
+    void prepare(Object key, boolean reverse) {
+        if (Looper.myLooper() != handler.getLooper()) { handler.post(() -> prepare(key, reverse)); return; }
+        if (stopped || !ClusterSession.eligible(settings.getBoolean(PREF_AUTO_ENABLED, DEFAULT_AUTO_ENABLED),
+                settings.getBoolean(PREF_REVERSE_AUTO_SWITCH, DEFAULT_REVERSE_AUTO_SWITCH), reverse)) return;
+        if (run == null) {
+            Display display = CameraDisplayTarget.resolve(shell, CameraDisplayTarget.CLUSTER);
+            if (display == null || display.getState() == Display.STATE_OFF) return;
+            run = new Run(++sequence, display.getDisplayId(), new ClusterSession(
+                    settings.getBoolean(PREF_ALTERNATIVE, false), settings.getBoolean(PREF_RESTORE, false)));
+            displays.registerDisplayListener(this, handler);
+            snapshot(run);
+        }
+        Run r = run;
+        r.state.prepare(key);
+        if (r.closing != 0) {
+            r.closing = 0;
+            r.closingKey = null;
+            if (r.returning) {
+                r.returning = false;
+                r.steps = null;
+                if (ticket != null) {
+                    if (ticket.dispatched) r.state.acquired = 0;
+                    cancelTicket();
                 }
-                boolean known = (Boolean) knownValue;
-                boolean off = (Boolean) offValue;
-                int failures = ((Number) failureCountValue).intValue();
-                long sourceEpoch = ((Number) sourceEpochValue).longValue();
-                long revision = ((Number) revisionValue).longValue();
-                if (sourceEpoch < 0 || revision < 0 || off && !known
-                        || failures < 0 || failures > 5
-                        || known && failures == 5) {
-                    throw new IllegalArgumentException("camera Power state out of range");
-                }
-                if (sourceEpoch < vehiclePowerSourceEpoch
-                        || sourceEpoch == vehiclePowerSourceEpoch
-                        && revision < vehiclePowerRevision) return;
-                if (sourceEpoch == vehiclePowerSourceEpoch && revision == vehiclePowerRevision
-                        && (known != vehiclePowerKnown || off != vehiclePowerOff
-                        || failures != consecutiveFailedPowerReads)) {
-                    throw new IllegalArgumentException(
-                            "camera Power decision changed without a new revision");
-                }
-                vehiclePowerKnown = known;
-                vehiclePowerOff = off;
-                consecutiveFailedPowerReads = failures;
-                vehiclePowerSourceEpoch = sourceEpoch;
-                vehiclePowerRevision = revision;
-                trigger = "vehicle_power_state";
-            } else if ("reverse_camera_decision".equals(kind)) {
-                Object startedValue = event.opt("started");
-                Object eligibleValue = event.opt("eligible");
-                if (!(startedValue instanceof Boolean) || !(eligibleValue instanceof Boolean)) {
-                    throw new IllegalArgumentException("reverse decision fields missing");
-                }
-                // A disabled reverse runtime repeats started=true; latch it to one show.
-                if ((Boolean) startedValue && !reverseShowActive) {
-                    reverseShowActive = true;
-                    reverseShowPending = true;
-                    attempts.startShow();
-                    trigger = "reverse_show_started";
-                } else if (!(Boolean) eligibleValue && reverseShowActive) {
-                    reverseShowActive = false;
-                    reverseShowPending = false;
-                    trigger = "reverse_show_ended";
-                }
+                if (!r.pending && r.state.acquired == 0) r.state.attempted = false;
             }
-        } catch (Throwable error) {
-            emit("cluster_fullscreen_error", "stage", "parse_event",
-                    "event", kind, "error", ClusterFullscreenProtocol.stackTrace(error));
+            flushHide(r);
+        }
+    }
+
+    void shown(Object key) {
+        if (Looper.myLooper() != handler.getLooper()) { handler.post(() -> shown(key)); return; }
+        Run r = run;
+        if (r == null || !r.state.shown(key)) return;
+        r.wantsFrame = true;
+        timing(r, "first_frame", r.start);
+        advance(r);
+    }
+
+    /** Passing no continuation means the surface was lost or must disappear immediately. */
+    void remove(Object key, Runnable hide) {
+        if (Looper.myLooper() != handler.getLooper()) { handler.post(() -> remove(key, hide)); return; }
+        Run r = run;
+        if (r != null && hide == null && r.closingKey != null && key == r.closingKey) {
+            finish(r);
             return;
         }
-        if (trigger != null) {
-            try { evaluate(trigger); }
-            catch (Throwable error) {
-                emit("cluster_fullscreen_error", "stage", "evaluate", "trigger", trigger,
-                        "event", kind, "error", ClusterFullscreenProtocol.stackTrace(error));
-            }
-        }
-    }
-
-    synchronized void settingsChanged() {
-        if (!stopped) evaluate("settings_changed");
-    }
-
-    private synchronized void displayChanged() {
-        if (!stopped) evaluate("display_changed");
-    }
-
-    synchronized void shutdown() {
-        stopped = true;
-        generation++;
-        cancelRetry();
-        cancelInFlight();
-        if (displays != null) displays.unregisterDisplayListener(displayListener);
-        worker.shutdownNow();
-    }
-
-    private void evaluate(String trigger) {
-        if (stopped) return;
-        boolean rearEnabled = RearBlindSettings.enabled(settings);
-        boolean frontEnabled = settings.getBoolean(
-                BlindSpotOverlayController.PREF_FRONT_ENABLED, false);
-        int rearLeftTarget = BlindSpotOverlayController.readTarget(
-                settings, CameraProfile.of(CameraProfile.REAR_LEFT));
-        int rearRightTarget = BlindSpotOverlayController.readTarget(
-                settings, CameraProfile.of(CameraProfile.REAR_RIGHT));
-        int frontLeftTarget = BlindSpotOverlayController.readTarget(
-                settings, CameraProfile.of(CameraProfile.FRONT_LEFT));
-        int frontRightTarget = BlindSpotOverlayController.readTarget(
-                settings, CameraProfile.of(CameraProfile.FRONT_RIGHT));
-        boolean reverseEnabled = settings.getBoolean(
-                ReverseCameraController.PREF_ENABLED, ReverseCameraController.DEFAULT_ENABLED);
-        RearviewMirrorSettings.Settings mirror = new RearviewMirrorSettings(settings).load();
-        Display display = CameraDisplayTarget.resolve(context, CameraDisplayTarget.CLUSTER);
-        int displayId = display == null ? -1 : display.getDisplayId();
-        int displayState = display == null ? Display.STATE_UNKNOWN : display.getState();
-        boolean displayReady = displayUsable(display != null, displayState);
-        if (!displayReady && (!displayObserved || displayWasReady)) {
-            // Re-arm after destination sleep/removal, including across service restarts.
-            settings.edit().remove(PREF_SUCCEEDED_SESSION).apply();
-        }
-        displayObserved = true;
-        displayWasReady = displayReady;
-        long succeeded = settings.getLong(PREF_SUCCEEDED_SESSION, -1);
-        long succeededBoot = settings.getLong(PREF_SUCCEEDED_BOOT, Long.MIN_VALUE);
-        int succeededDisplay = settings.getInt(PREF_SUCCEEDED_DISPLAY, -1);
-        boolean globalOn = settings.getBoolean(PREF_AUTO_ENABLED, DEFAULT_AUTO_ENABLED);
-        boolean reverseVisibleCluster = reverseEnabled
-                && ReverseCameraController.hasVisibleTarget(settings, CameraDisplayTarget.CLUSTER);
-        boolean reverseSwitch = settings.getBoolean(
-                PREF_REVERSE_AUTO_SWITCH, DEFAULT_REVERSE_AUTO_SWITCH);
-        boolean showRequested = reverseShowPending && reverseVisibleCluster && reverseSwitch;
-        boolean distanceCluster = distanceOnCluster();
-        int baseMask = clusterTargetMask(
-                        rearEnabled, rearLeftTarget, rearRightTarget,
-                        frontEnabled, frontLeftTarget, frontRightTarget,
-                        mirror.enabled, mirror.target,
-                        distanceCluster, reverseVisibleCluster);
-        String snapshot = globalOn + "/" + reverseSwitch + "/" + reverseEnabled + "/"
-                + reverseVisibleCluster + "/" + distanceCluster + "/" + baseMask;
-        if (!snapshot.equals(lastSettingsSnapshot)) {
-            lastSettingsSnapshot = snapshot;
-            emit("cluster_fullscreen_settings", "trigger", trigger,
-                    "global_enabled", globalOn, "reverse_switch", reverseSwitch,
-                    "reverse_enabled", reverseEnabled,
-                    "reverse_visible_cluster", reverseVisibleCluster,
-                    "distance_cluster", distanceCluster, "target_mask", baseMask);
-        }
-        if ("reverse_show_started".equals(trigger)) {
-            emit("cluster_fullscreen_reverse_show", "requested", showRequested,
-                    "reason", reverseShowReason(reverseSwitch, reverseEnabled, reverseVisibleCluster),
-                    "awake_session_id", awakeSessionId);
-        }
-        int targetMask = (globalOn ? baseMask : 0) | (showRequested ? TARGET_REVERSE_SHOW : 0);
-        boolean eligible = targetMask != 0;
-        boolean ready = eligible && displayReady && interactive && awakeSessionId >= 0
-                && !(vehiclePowerKnown && vehiclePowerOff);
-        attempts.scope(awakeSessionId, displayId, globalOn ? baseMask : 0,
-                displayReady && interactive && awakeSessionId >= 0
-                        && !(vehiclePowerKnown && vehiclePowerOff));
-        if (trackedSession != awakeSessionId || trackedDisplay != displayId
-                || trackedTargetMask != targetMask || eligibleNow != ready) {
-            generation++;
-            cancelRetry();
-            cancelInFlight();
-            trackedSession = awakeSessionId;
-            trackedDisplay = displayId;
-            trackedTargetMask = targetMask;
-            eligibleNow = ready;
-        }
-        // A reverse show requests once per show, even after this session already succeeded.
-        boolean needsCommand = showRequested ? ready : shouldAttempt(ready, displayReady,
-                awakeSessionId, succeeded, bootId, succeededBoot, displayId, succeededDisplay);
-        boolean terminal = attempts.finished(showRequested);
-        String gate = !eligible ? (globalOn ? "no_enabled_cluster_target" : "disabled_by_setting")
-                : !displayReady ? "waiting_for_cluster_display"
-                : vehiclePowerKnown && vehiclePowerOff ? "vehicle_power_off"
-                : awakeSessionId < 0 ? "waiting_for_power_state"
-                : !interactive ? "waiting_for_wake"
-                : !needsCommand ? "already_succeeded"
-                : inFlight ? "in_flight"
-                : pendingRetry != null ? "waiting_for_retry"
-                : terminal ? "attempts_finished" : "request";
-        if (!gate.equals(lastGate)) {
-            lastGate = gate;
-            emit("cluster_fullscreen_gate", "reason", gate, "trigger", trigger,
-                    "boot_id", bootId, "awake_session_id", awakeSessionId,
-                    "shell_interactive", interactive, "display_id", displayId,
-                    "display_state", displayState, "vehicle_power_known", vehiclePowerKnown,
-                    "vehicle_power_off", vehiclePowerOff,
-                    "consecutive_failed_power_reads", consecutiveFailedPowerReads,
-                    "mirror_hidden", mirror.manualHidden,
-                    "global_enabled", globalOn, "reverse_show", showRequested);
-        }
-        if (!needsCommand || inFlight || pendingRetry != null || terminal) {
+        if (r != null && r.state.remove(key)) {
+            r.wantsFrame = r.state.visible();
+            if (!r.wantsFrame && ticket != null && !ticket.dispatched) cancelTicket();
+        } else {
+            if (hide != null) hide.run();
             return;
         }
-        boolean forShow = showRequested;
-        long session = awakeSessionId;
-        long attemptGeneration = generation;
-        inFlight = true;
-        int attempt = attempts.next(forShow, globalOn && baseMask != 0);
-        CancellationSignal cancellation = new CancellationSignal();
-        inFlightCancellation = cancellation;
-        emit("cluster_fullscreen", "state", "requested",
-                "attempt", attempt,
-                "awake_session_id", session, "trigger", trigger,
-                "boot_id", bootId, "display_id", displayId,
-                "display_state", displayState, "shell_interactive", interactive,
-                "mirror_hidden", mirror.manualHidden,
-                "global_enabled", globalOn, "reverse_show", forShow,
-                "protocol", ClusterFullscreenProtocol.protocolForTest(),
-                "operation", ClusterFullscreenProtocol.operationForTest());
-        worker.execute(() -> {
-            ClusterFullscreenProtocol.Result result = ClusterFullscreenProtocol.dispatch(
-                    context, () -> isCurrentAttempt(attemptGeneration), cancellation);
-            long completedAt = SystemClock.uptimeMillis();
-            handler.post(() -> finishAttempt(attemptGeneration, session, displayId, attempt,
-                    completedAt, forShow, result));
+        if (!r.state.empty()) {
+            if (hide != null) hide.run();
+            return;
+        }
+        if (hide == null) {
+            finish(r);
+            return;
+        }
+        r.hide = hide;
+        r.closingKey = key;
+        r.closing = Math.max(1L, now());
+        long stamp = r.closeId = ++sequence;
+        // Coalesce an exchange of layers within this same camera decision.
+        handler.post(() -> { if (run == r && r.closeId == stamp && r.closing != 0) advance(r); });
+        handler.postDelayed(() -> {
+            if (run != r || r.closeId != stamp || r.closing == 0) return;
+            error(r, "return", "deadline " + HIDE_LIMIT_MS + "ms; outcome indeterminate");
+            finish(r);
+        }, HIDE_LIMIT_MS);
+    }
+
+    private void flushHide(Run r) {
+        Runnable hide = r.hide;
+        r.hide = null;
+        if (hide != null) {
+            if (r.closing != 0) timing(r, "hide_requested", r.closing);
+            hide.run();
+        }
+    }
+
+    private int read(Run r) {
+        try { return ClusterProjection.readNavigation(shell); }
+        catch (Exception | LinkageError failure) {
+            error(r, "INSTRUMENT_NAVI_TYPE", ClusterFullscreenProtocol.stackTrace(failure));
+            return 0;
+        }
+    }
+
+    private void snapshot(Run r) {
+        navigation.execute(() -> {
+            if (r.ended) return;
+            int mode = read(r);
+            handler.post(() -> {
+                if (run != r || r.state.attempted) return;
+                r.state.initial = mode;
+                r.navigationReady = true;
+                timing(r, "snapshot", r.start);
+                advance(r);
+            });
+        });
+        io.execute(() -> {
+            if (r.ended) return;
+            IBinder service = null;
+            try { service = ClusterProjection.service(); }
+            catch (Exception | LinkageError failure) {
+                error(r, "auto_container_lookup", ClusterFullscreenProtocol.stackTrace(failure));
+            }
+            IBinder available = service;
+            handler.post(() -> {
+                if (run != r) return;
+                r.service = available;
+                r.lookupComplete = true;
+                timing(r, "auto_container_lookup", r.start);
+                advance(r);
+            });
+        });
+        handler.postDelayed(() -> {
+            if (run != r) return;
+            if (!r.navigationReady) {
+                error(r, "snapshot", "navigation read exceeded 500ms; initial mode unknown");
+                r.navigationReady = true;
+            }
+            if (r.state.alternative && !r.lookupComplete && r.state.initial != ClusterSession.FULL)
+                error(r, "auto_container_lookup", "lookup still pending after 500ms");
+            advance(r);
+        }, 500);
+    }
+
+    private void advance(Run r) {
+        if (run != r || r.pending || ticket != null) return;
+        if (!r.state.empty()) {
+            if (!r.navigationReady || (r.state.alternative && !r.lookupComplete)) return;
+            int op = r.state.begin(r.service != null);
+            if (op != 0) dispatch(r, op);
+            return;
+        }
+        if (!r.returning) {
+            if (r.state.acquired == 0) { finish(r); return; }
+            r.returning = true;
+            r.step = 0;
+            if (r.state.restore && r.state.initial != 0) {
+                long closing = r.closeId;
+                navigation.execute(() -> {
+                    if (r.ended) return;
+                    int current = read(r);
+                    handler.post(() -> {
+                        if (run != r || r.closeId != closing || !r.returning || r.steps != null) return;
+                        r.steps = r.state.finish(current);
+                        advance(r);
+                    });
+                });
+                return;
+            }
+            r.steps = r.state.finish(0);
+        }
+        if (r.steps == null) return;
+        if (r.step == r.steps.length) finish(r);
+        else dispatch(r, r.steps[r.step++]);
+    }
+
+    private void dispatch(Run r, int op) {
+        long started = now();
+        timing(r, "dispatch_" + op, r.returning ? r.closing : r.start);
+        if (op <= ClusterSession.FULL) {
+            IBinder app = client.get();
+            if (app == null) {
+                completed(r, op, new ClusterFullscreenProtocol.Result(
+                        "no attached LauncherMap client", false, false), started);
+                return;
+            }
+            Ticket next = new Ticket(r, ++sequence, op, app, started);
+            ticket = next;
+            next.send(false);
+            handler.postDelayed(() -> {
+                if (ticket != next) return;
+                cancelTicket();
+                completed(r, op, new ClusterFullscreenProtocol.Result(
+                        "LauncherMap response deadline exceeded", false, next.dispatched), started);
+            }, 19_000);
+            return;
+        }
+        r.pending = true;
+        io.execute(() -> {
+            if (r.ended || (op == ClusterProjection.SHOW && !r.wantsFrame)
+                    || (op == ClusterProjection.END && (!r.ownsProjection || r.wantsFrame))) {
+                handler.post(() -> {
+                    r.pending = false;
+                    if (op == ClusterProjection.SHOW) r.state.attempted = false;
+                    advance(r);
+                });
+                return;
+            }
+            ClusterFullscreenProtocol.Result result = ClusterProjection.send(r.service, op);
+            if (result.succeeded()) r.ownsProjection = op == ClusterProjection.SHOW;
+            if (op == ClusterProjection.END) r.ownsProjection = false; // never repeat an ambiguous release
+            if (!result.succeeded()) error(r, "auto_container_" + op, result.state() + ": " + result.error);
+            handler.post(() -> {
+                r.pending = false;
+                completed(r, op, result, started);
+            });
         });
     }
 
-    private boolean distanceOnCluster() {
-        try {
-            DistanceWidgetSettings distance = DistanceWidgetStore.read(settings);
-            lastDistanceError = "";
-            // The widget's visibility button only hides it; it can be shown again in the same show.
-            return distance.getEnabled() && distance.getTarget() == DistanceTarget.Cluster;
-        } catch (Exception error) { // Kotlin decode can surface a checked JSONException.
-            String text = ClusterFullscreenProtocol.stackTrace(error);
-            if (!text.equals(lastDistanceError)) {
-                lastDistanceError = text;
-                emit("cluster_fullscreen_error", "stage", "read_distance_settings",
-                        "error", text);
+    private void completed(Run r, int op, ClusterFullscreenProtocol.Result result, long started) {
+        if (run != r) return;
+        timing(r, "reply_" + op, started);
+        if (!result.succeeded()) {
+            if (op <= ClusterSession.FULL) error(r, "LauncherMap_" + op, result.state() + ": " + result.error);
+            if (r.state.fallback(op, result.indeterminate)) {
+                dispatch(r, ClusterSession.FULL);
+                return;
             }
-            return false;
+            if (r.returning) { finish(r); return; }
+        } else if (op == ClusterProjection.SHOW || op == ClusterSession.FULL) {
+            r.used = op;
+            r.state.acquired = op;
+        } else {
+            r.state.acquired = 0;
+            if (!r.returning) r.state.attempted = false;
+        }
+        advance(r);
+    }
+
+    private void cancelTicket() {
+        Ticket old = ticket;
+        ticket = null;
+        if (old != null) {
+            if (old.operation == ClusterSession.FULL && !old.dispatched) old.owner.state.attempted = false;
+            old.send(true);
         }
     }
 
-    private synchronized boolean isCurrentAttempt(long expectedGeneration) {
-        return !stopped && eligibleNow && !(vehiclePowerKnown && vehiclePowerOff)
-                && generation == expectedGeneration;
-    }
+    /** Each app attachment receives only a single-use permission to answer its own request. */
+    private final class Ticket extends Binder {
+        final Run owner;
+        final long request, start;
+        final int operation;
+        final IBinder app;
+        volatile boolean dispatched;
 
-    private synchronized void finishAttempt(long expectedGeneration, long session, int displayId,
-            int attempt, long completedAt, boolean forShow, ClusterFullscreenProtocol.Result result) {
-        inFlight = false;
-        inFlightCancellation = null;
-        boolean current = isCurrentAttempt(expectedGeneration);
-        long retryDelay = current && result.retryable ? retryDelay(attempt, forShow) : -1;
-        emit("cluster_fullscreen", "state", result.state(), "awake_session_id", session,
-                "boot_id", bootId, "display_id", displayId, "attempt", attempt,
-                "error", result.error, "stale", !current,
-                "retry_in_session", retryDelay >= 0, "retry_delay_ms", retryDelay);
-        if (!current) {
-            evaluate("stale_attempt_finished");
-            return;
+        Ticket(Run owner, long request, int operation, IBinder app, long start) {
+            this.owner = owner;
+            this.request = request;
+            this.operation = operation;
+            this.app = app;
+            this.start = start;
         }
-        if (result.succeeded()) {
-            settings.edit().putLong(PREF_SUCCEEDED_SESSION, session)
-                    .putLong(PREF_SUCCEEDED_BOOT, bootId)
-                    .putInt(PREF_SUCCEEDED_DISPLAY, displayId).apply();
-        } else if (retryDelay >= 0) {
-            pendingRetry = () -> {
-                synchronized (ClusterFullscreenController.this) {
-                    if (!isCurrentAttempt(expectedGeneration)) return;
-                    pendingRetry = null;
-                    evaluate("bind_retry");
+
+        void send(boolean cancel) {
+            Bundle data = new Bundle();
+            data.putLong("session", owner.id);
+            data.putLong("request", request);
+            data.putInt("operation", operation);
+            data.putBoolean("cancel", cancel);
+            data.putBinder("reply", this);
+            Parcel parcel = Parcel.obtain();
+            try {
+                parcel.writeInterfaceToken(CameraRuntimeHost.CALLBACK);
+                parcel.writeBundle(data);
+                if (!app.transact(CameraRuntimeHost.CLUSTER_COMMAND, parcel, null, IBinder.FLAG_ONEWAY))
+                    throw new android.os.RemoteException("cluster callback transaction rejected");
+            } catch (android.os.RemoteException | RuntimeException failure) {
+                error(owner, cancel ? "cancel_launcher" : "dispatch_launcher",
+                        ClusterFullscreenProtocol.stackTrace(failure));
+                if (!cancel) {
+                    ticket = null;
+                    completed(owner, operation, new ClusterFullscreenProtocol.Result(
+                            ClusterFullscreenProtocol.stackTrace(failure), false, false), start);
                 }
-            };
-            handler.postDelayed(pendingRetry, Math.max(0, completedAt + retryDelay - SystemClock.uptimeMillis()));
-        } else attempts.finish(forShow);
-        // No second request within the same show after success or exhausted show retries.
-        if (forShow && pendingRetry == null) {
-            reverseShowPending = false;
-            // Completing this show must not re-arm the global series through a mask change.
-            trackedTargetMask &= ~TARGET_REVERSE_SHOW;
-        }
-        evaluate("attempt_finished");
-    }
-
-    static String reverseShowReason(boolean switchOn, boolean reverseEnabled, boolean visibleCluster) {
-        if (!switchOn) return "switch_off";
-        if (!reverseEnabled) return "reverse_disabled";
-        return visibleCluster ? "request" : "no_cluster_element";
-    }
-
-    static long retryDelay(int attempt, boolean reverseShow) {
-        long[] delays = reverseShow ? REVERSE_SHOW_RETRY_DELAYS_MS : RETRY_DELAYS_MS;
-        return attempt >= 1 && attempt <= delays.length ? delays[attempt - 1] : -1;
-    }
-
-    /** The per-show request can be cancelled without replenishing the awake-session budget. */
-    static final class Attempts {
-        private long session = Long.MIN_VALUE;
-        private int display = -1, targets;
-        private boolean ready, globalDone, showDone;
-        private int global, show;
-
-        void scope(long nextSession, int nextDisplay, int nextTargets, boolean nextReady) {
-            if (session != nextSession || display != nextDisplay || targets != nextTargets
-                    || ready != nextReady) {
-                global = show = 0;
-                globalDone = showDone = false;
-                session = nextSession; display = nextDisplay; targets = nextTargets; ready = nextReady;
-            }
+            } finally { parcel.recycle(); }
         }
 
-        void startShow() { show = 0; showDone = false; }
-
-        int next(boolean forShow, boolean globalRequested) {
-            if (!forShow || globalRequested) global++;
-            return forShow ? ++show : global;
-        }
-
-        boolean finished(boolean forShow) {
-            return forShow ? showDone || show > REVERSE_SHOW_RETRY_DELAYS_MS.length
-                    : globalDone || global > RETRY_DELAYS_MS.length;
-        }
-
-        void finish(boolean forShow) {
-            if (forShow) showDone = true;
-            // The same completed command already served the global request; no fresh series.
-            if (!forShow || global != 0) globalDone = true;
+        @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
+            if (Binder.getCallingUid() != appUid) throw new SecurityException("cluster app caller required");
+            data.enforceInterface(ClusterLauncherClient.REPLY);
+            boolean valid = data.readLong() == owner.id && data.readLong() == request
+                    && this == ticket && client.get() == app;
+            if (valid && (code == ClusterLauncherClient.CURRENT || code == ClusterLauncherClient.DISPATCH)) {
+                valid = !owner.ended && (operation == ClusterSession.FULL ? owner.wantsFrame : !owner.wantsFrame);
+                if (valid && code == ClusterLauncherClient.DISPATCH) dispatched = true;
+                valid &= this == ticket;
+            } else if (valid && code == ClusterLauncherClient.RESULT) {
+                String message = data.readString();
+                boolean uncertain = data.readInt() != 0;
+                long bound = data.readLong(), sent = data.readLong();
+                if (message == null) throw new IllegalArgumentException("missing LauncherMap result");
+                handler.post(() -> {
+                    if (ticket != this || client.get() != app) return;
+                    ticket = null;
+                    if (DiagnosticLogPolicy.extended())
+                        events.log("cluster_switch_timing", "session", owner.id, "request", request,
+                                "phase", "launcher", "operation", operation, "bind_ms", bound,
+                                "sent_ms", sent, "reply_ms", now());
+                    completed(owner, operation, new ClusterFullscreenProtocol.Result(message, false, uncertain), start);
+                });
+            } else if (valid) return false;
+            reply.writeNoException();
+            reply.writeInt(valid ? 1 : 0);
+            return true;
         }
     }
 
-    private void cancelRetry() {
-        if (pendingRetry != null) handler.removeCallbacks(pendingRetry);
-        pendingRetry = null;
+    void clientChanged() {
+        Ticket old = ticket;
+        if (old == null || old.app == client.get()) return;
+        ticket = null;
+        error(old.owner, "LauncherMap_" + old.operation, "attachment lost; outcome indeterminate");
+        if (old.owner.returning) finish(old.owner);
+        else advance(old.owner);
     }
 
-    private void cancelInFlight() {
-        if (inFlightCancellation != null) inFlightCancellation.cancel();
+    private void finish(Run r) {
+        if (run != r) return;
+        run = null;
+        r.ended = true;
+        cancelTicket();
+        displays.unregisterDisplayListener(this);
+        // Serialized behind an in-flight 16, even if the layer deadline or display loss came first.
+        if (r.service != null && r.state.alternative) io.execute(() -> {
+            if (!r.ownsProjection) return;
+            r.ownsProjection = false;
+            ClusterFullscreenProtocol.Result result = ClusterProjection.send(r.service, ClusterProjection.END);
+            if (!result.succeeded()) error(r, "auto_container_cleanup_18", result.error);
+        });
+        events.log("cluster_switch_session", "session", r.id, "display", r.display,
+                "initial", r.state.initial, "alternative", r.state.alternative,
+                "restore", r.state.restore, "projection_service", r.service != null,
+                "accepted_operation", r.used, "projection_owner_before", "unknown");
+        flushHide(r);
     }
 
-    static boolean shouldAttempt(
-            boolean enabled, int leftTarget, int rightTarget,
-            boolean displayReady, long sessionId, long attemptedSessionId) {
-        return shouldAttempt(enabled && (leftTarget == CameraDisplayTarget.CLUSTER
-                        || rightTarget == CameraDisplayTarget.CLUSTER),
-                displayReady, sessionId, attemptedSessionId);
-    }
+    void reset() { if (run != null) finish(run); }
+    boolean controls(Object key) { return run != null && run.state.tracks(key); }
+    void shutdown() { stopped = true; reset(); io.shutdown(); navigation.shutdown(); }
 
-    static int clusterTargetMask(
-            boolean rearEnabled, int rearLeftTarget, int rearRightTarget,
-            boolean frontEnabled, int frontLeftTarget, int frontRightTarget,
-            boolean mirrorEnabled, int mirrorTarget,
-            boolean distanceCluster, boolean reverseVisibleCluster) {
-        int mask = 0;
-        if (rearEnabled && rearLeftTarget == CameraDisplayTarget.CLUSTER)
-            mask |= TARGET_REAR_LEFT;
-        if (rearEnabled && rearRightTarget == CameraDisplayTarget.CLUSTER)
-            mask |= TARGET_REAR_RIGHT;
-        if (frontEnabled && frontLeftTarget == CameraDisplayTarget.CLUSTER)
-            mask |= TARGET_FRONT_LEFT;
-        if (frontEnabled && frontRightTarget == CameraDisplayTarget.CLUSTER)
-            mask |= TARGET_FRONT_RIGHT;
-        if (mirrorEnabled && mirrorTarget == CameraDisplayTarget.CLUSTER) mask |= TARGET_MIRROR;
-        if (distanceCluster) mask |= TARGET_DISTANCE;
-        if (reverseVisibleCluster) mask |= TARGET_REVERSE;
-        return mask;
-    }
-
-    static boolean shouldAttempt(
-            boolean eligible, boolean displayReady,
-            long sessionId, long attemptedSessionId) {
-        return eligible && displayReady && sessionId >= 0 && sessionId != attemptedSessionId;
-    }
-
-    static boolean displayUsable(boolean present, int state) {
-        // Match camera preparation: an OEM UNKNOWN state is not a confirmed OFF state.
-        return present && state != Display.STATE_OFF;
-    }
-
-    static boolean shouldAttempt(boolean eligible, boolean displayReady,
-            long sessionId, long attemptedSessionId, long bootId, long attemptedBootId,
-            int displayId, int attemptedDisplayId) {
-        return shouldAttempt(eligible, displayReady, sessionId,
-                bootId == attemptedBootId && displayId == attemptedDisplayId
-                        ? attemptedSessionId : -1);
-    }
-
-    private long readBootId() {
-        try {
-            int count = Settings.Global.getInt(context.getContentResolver(),
-                    Settings.Global.BOOT_COUNT, -1);
-            if (count >= 0) return count;
-        } catch (RuntimeException error) {
-            emit("cluster_fullscreen_error", "stage", "read_boot_count", "error", summary(error));
-        }
-        // If an OEM omits BOOT_COUNT, deduplicate within this controller lifetime only.
-        return -System.currentTimeMillis();
-    }
-
-    private void emit(String kind, Object... fields) {
-        eventSink.accept(kind, fields);
-    }
-
-    private static String summary(Throwable error) {
-        String message = error.getMessage();
-        return error.getClass().getSimpleName() + (message == null ? "" : ": " + message);
+    @Override public void onDisplayAdded(int id) {}
+    @Override public void onDisplayRemoved(int id) { if (run != null && run.display == id) reset(); }
+    @Override public void onDisplayChanged(int id) {
+        if (run == null || run.display != id) return;
+        Display current = displays.getDisplay(id);
+        if (current == null || current.getState() == Display.STATE_OFF) reset();
     }
 }

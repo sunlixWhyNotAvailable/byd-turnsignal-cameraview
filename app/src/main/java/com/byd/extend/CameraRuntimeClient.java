@@ -107,9 +107,7 @@ final class CameraRuntimeClient {
         } catch (Exception error) { failure("distance_frame_decode_error", error); }
     }
     // Android registrations/bindService need a real AMS-owned process. Video stays in the helper.
-    private ClusterFullscreenController cluster;
     private final NativePanoramaController nativePanorama;
-    private String lastVehiclePowerState;
     private java.util.function.BiConsumer<Boolean, Boolean> vehiclePowerListener;
 
     synchronized void setVehiclePowerListener(java.util.function.BiConsumer<Boolean, Boolean> listener) {
@@ -157,6 +155,9 @@ final class CameraRuntimeClient {
     IBinder attachment() { return detached ? null : callback; }
 
     private final class Attachment extends Binder {
+        private final ClusterLauncherClient launcher =
+                new ClusterLauncherClient(context, () -> this == attachment(), CameraRuntimeClient.this::platformEvent);
+
         @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
             if (Binder.getCallingUid() != 2000) throw new SecurityException("camera runtime sender denied");
             data.enforceInterface(CameraRuntimeHost.CALLBACK);
@@ -164,6 +165,8 @@ final class CameraRuntimeClient {
             if (code == CameraRuntimeHost.EVENT) {
                 String line = data.readString();
                 handler.post(() -> { if (this == attachment()) events.accept(line); });
+            } else if (code == CameraRuntimeHost.CLUSTER_COMMAND) {
+                launcher.receive(data.readBundle(getClass().getClassLoader()));
             } else if (code == CameraRuntimeHost.DISTANCE_FRAME) {
                 long ticket = distanceFrames.ticket();
                 Bundle frame = data.readBundle(getClass().getClassLoader());
@@ -357,10 +360,10 @@ final class CameraRuntimeClient {
         shell = null;
         camera = null;
         if (callback == null) return;
+        callback.launcher.cancel();
         callback = null;
         distanceFrames.control(DistanceWidgetUiFeed::disconnected);
         UpdateHintRuntime.get(context).clearDisplayReader(this);
-        lastVehiclePowerState = null;
         lastVehiclePowerKnown = lastVehiclePowerOff = false;
         lastVehiclePowerSourceEpoch = lastVehiclePowerRevision = -1;
         lastVehiclePowerFailureCount = 0;
@@ -401,7 +404,6 @@ final class CameraRuntimeClient {
 
     private synchronized void syncPreferenceEdits() {
         nativePanorama.settingsChanged();
-        if (!detached && cluster != null) cluster.settingsChanged();
         // Preference-only edits (language, restore-on-open, etc.) have no service action.
         // Push changes to an attached runtime; never start a helper just for a disk write.
         if (!detached && camera != null && !changes(lastSettings, settings.getAll()).isEmpty())
@@ -493,9 +495,6 @@ final class CameraRuntimeClient {
     private synchronized void platformAttached(Attachment owner) {
         if (owner != attachment() || camera == null || !camera.isBinderAlive()) return;
         AdasInstaller.attached(context);
-        if (cluster == null)
-            cluster = new ClusterFullscreenController(context, settings, handler, this::platformEvent);
-        if (lastVehiclePowerState != null) cluster.acceptEvent(lastVehiclePowerState);
         if (!platformRegistered) {
             IntentFilter filter = new IntentFilter();
             filter.addAction(Intent.ACTION_SCREEN_ON);
@@ -577,7 +576,6 @@ final class CameraRuntimeClient {
                             "decision changed without a new revision");
                     return;
                 }
-                lastVehiclePowerState = line;
                 lastVehiclePowerSourceEpoch = sourceEpoch;
                 lastVehiclePowerRevision = revision;
                 lastVehiclePowerKnown = known;
@@ -585,12 +583,8 @@ final class CameraRuntimeClient {
                 lastVehiclePowerFailureCount = failures;
                 if (vehiclePowerListener != null) vehiclePowerListener.accept(known, off);
                 nativePanorama.power(!(known && off));
-                if (cluster != null) cluster.acceptEvent(line);
             } else if ("reverse_native_direction".equals(kind)) {
                 nativePanorama.accept(new JSONObject(line));
-            } else if (("shell_power_state".equals(kind)
-                    || "reverse_camera_decision".equals(kind)) && cluster != null) {
-                cluster.acceptEvent(line);
             }
         } catch (org.json.JSONException | IllegalArgumentException failure) {
             platformEvent("camera_runtime_platform_event_error", "stage", "parse_helper_event",
@@ -631,7 +625,6 @@ final class CameraRuntimeClient {
         settings.unregisterOnSharedPreferenceChangeListener(preferenceListener);
         handler.removeCallbacks(preferenceSync);
         if (pano != null) { pano.stopForTeardown(); pano = null; }
-        if (cluster != null) { cluster.shutdown(); cluster = null; }
         if (platformRegistered) {
             context.unregisterReceiver(platformReceiver);
             platformRegistered = false;
