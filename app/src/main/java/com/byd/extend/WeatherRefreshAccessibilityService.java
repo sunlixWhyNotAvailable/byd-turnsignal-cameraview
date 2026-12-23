@@ -386,7 +386,7 @@ public final class WeatherRefreshAccessibilityService extends AccessibilityServi
             for (KeyEvent event : sequence) {
                 if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
                     replayMarks.add(new ReplayMark(event.getKeyCode(), event.getSource(),
-                            event.getScanCode(), SteeringKeyReplay.shiftedDownTime(event, first, start),
+                            event.getScanCode(), event.getDownTime(),
                             start + 65_000L));
                 }
             }

@@ -144,7 +144,8 @@ final class SteeringKeyReplay {
         void send(KeyEvent event, int action) throws Throwable {
             // Preserve the physical down time across fragments; the virtual-device marker
             // is registered by Accessibility before this authenticated request is sent.
-            transmit(manager, inject, event, event, event.getEventTime(), action);
+            transmit(manager, inject, event, action,
+                    action == event.getAction() ? event.getEventTime() : SystemClock.uptimeMillis());
         }
         void release() throws Throwable {
             Throwable failure = null;
@@ -189,10 +190,6 @@ final class SteeringKeyReplay {
         return down.isEmpty();
     }
 
-    static long shiftedDownTime(KeyEvent event, KeyEvent first, long replayStart) {
-        return replayStart + (event.getDownTime() - first.getEventTime());
-    }
-
     static void replay(List<KeyEvent> events, long replayStart,
             java.util.function.BooleanSupplier controllerAttached) throws Throwable {
         if (android.os.Process.myUid() != 2000) throw new SecurityException("expected shell UID");
@@ -217,7 +214,7 @@ final class SteeringKeyReplay {
                 }
                 if (event.getAction() == KeyEvent.ACTION_UP) down.remove(event.getKeyCode());
                 else down.put(event.getKeyCode(), event);
-                transmit(inputManager, inject, event, first, replayStart, event.getAction());
+                transmit(inputManager, inject, event, event.getAction(), event.getEventTime());
             }
         } catch (Throwable error) {
             failure = error;
@@ -225,7 +222,7 @@ final class SteeringKeyReplay {
         } finally {
             for (KeyEvent event : down.values()) {
                 try {
-                    transmit(inputManager, inject, event, first, replayStart, KeyEvent.ACTION_UP);
+                    transmit(inputManager, inject, event, KeyEvent.ACTION_UP, SystemClock.uptimeMillis());
                 } catch (Throwable releaseError) {
                     if (failure != null) failure.addSuppressed(releaseError);
                     else throw releaseError;
@@ -234,14 +231,17 @@ final class SteeringKeyReplay {
         }
     }
 
-    private static void transmit(Object manager, Method inject, KeyEvent captured, KeyEvent first,
-            long replayStart, int action) throws Throwable {
+    static KeyEvent input(KeyEvent captured, int action, long at) {
         int repeats = action == KeyEvent.ACTION_DOWN ? captured.getRepeatCount() : 0;
         int flags = repeats > 0 && captured.isLongPress() ? KeyEvent.FLAG_LONG_PRESS : 0;
-        KeyEvent event = new KeyEvent(shiftedDownTime(captured, first, replayStart),
-                SystemClock.uptimeMillis(), action, captured.getKeyCode(), repeats,
+        return new KeyEvent(captured.getDownTime(),
+                at, action, captured.getKeyCode(), repeats,
                 captured.getMetaState(), KeyCharacterMap.VIRTUAL_KEYBOARD,
                 captured.getScanCode(), flags, captured.getSource());
+    }
+
+    private static void transmit(Object manager, Method inject, KeyEvent captured, int action, long at) throws Throwable {
+        KeyEvent event = input(captured, action, at);
         if (!Boolean.TRUE.equals(invoke(inject, manager, event, 2))) {
             throw new IllegalStateException("input service rejected "
                     + (action == KeyEvent.ACTION_DOWN ? "DOWN" : "UP")
