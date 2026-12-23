@@ -1389,7 +1389,6 @@ public final class TurnSignalShellMain {
                 emit("controller_attach_timeout", "timeout_ms", RECOVERY_RETRY_MS);
             }
             recoveryCommandInFlight = true;
-            emit("recovery_broadcast_requested", "interactive", true);
             recoveryWorker.execute(() -> {
                 RecoveryCommandResult result = runRecoveryCommand();
                 handler.post(() -> finishRecoveryCommand(result));
@@ -1404,7 +1403,8 @@ public final class TurnSignalShellMain {
                 attached = controllerToken != null;
                 enabled = recoveryEnabled;
             }
-            emit("controller_recovery_command", "ok", result.ok,
+            emit("controller_recovery_command", "request_id", result.requestId, "ok", result.ok,
+                    "request_enqueued", result.ok,
                     "exit_code", result.exitCode, "elapsed_ms", result.elapsedMs,
                     "output", result.output, "error", result.error,
                     "controller_attached", attached);
@@ -1463,36 +1463,37 @@ public final class TurnSignalShellMain {
             }
         }
 
-        private static RecoveryCommandResult runRecoveryCommand() {
+        private RecoveryCommandResult runRecoveryCommand() {
             return runRecoveryCommand(0);
         }
 
-        private static RecoveryCommandResult runRecoveryCommand(int user) {
+        private RecoveryCommandResult runRecoveryCommand(int user) {
             long startedAt = SystemClock.elapsedRealtime();
+            String id = GuardRecovery.requestId("turn");
+            emit("recovery_broadcast_requested", "request_id", id, "android_user", user);
             java.lang.Process process = null;
             try {
-                String[] command = recoveryCommandForTest();
-                command[3] = Integer.toString(user);
+                String[] command = recoveryCommand(user, id);
                 process = new ProcessBuilder(command)
                         .redirectErrorStream(true)
                         .start();
                 if (!process.waitFor(RECOVERY_COMMAND_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                     process.destroyForcibly();
                     process.waitFor(1, TimeUnit.SECONDS);
-                    return new RecoveryCommandResult(false, -1, "", "timeout",
+                    return new RecoveryCommandResult(id, false, -1, "", "timeout",
                             SystemClock.elapsedRealtime() - startedAt);
                 }
                 String output = readFully(process.getInputStream()).trim();
                 int exitCode = process.exitValue();
-                return new RecoveryCommandResult(exitCode == 0, exitCode, output,
+                return new RecoveryCommandResult(id, exitCode == 0, exitCode, output,
                         exitCode == 0 ? "" : "exit_code=" + exitCode,
                         SystemClock.elapsedRealtime() - startedAt);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
-                return new RecoveryCommandResult(false, -1, "", "interrupted",
+                return new RecoveryCommandResult(id, false, -1, "", com.byd.extend.remote.CameraViewingDiagnostics.describe(interrupted),
                         SystemClock.elapsedRealtime() - startedAt);
             } catch (Throwable error) {
-                return new RecoveryCommandResult(false, -1, "", summary(error),
+                return new RecoveryCommandResult(id, false, -1, "", com.byd.extend.remote.CameraViewingDiagnostics.describe(error),
                         SystemClock.elapsedRealtime() - startedAt);
             } finally {
                 if (process != null) process.destroy();
@@ -1504,11 +1505,12 @@ public final class TurnSignalShellMain {
             return enabled && !attached && interactive && !inFlight;
         }
 
-        static String[] recoveryCommandForTest() {
+        static String[] recoveryCommand(int user, String id) {
             return new String[]{
-                    "am", "broadcast", "--user", "0", "--include-stopped-packages",
+                    "am", "broadcast", "--user", Integer.toString(user), "--include-stopped-packages",
                     "--receiver-foreground", "--async",
                     "-a", GuardRecovery.ACTION_SHELL_RECOVERY,
+                    "--es", GuardRecovery.EXTRA_REQUEST_ID, id,
                     "-n", RECOVERY_COMPONENT
             };
         }
@@ -1522,6 +1524,7 @@ public final class TurnSignalShellMain {
         }
 
         private static final class RecoveryCommandResult {
+            final String requestId;
             final boolean ok;
             final int exitCode;
             final String output;
@@ -1529,7 +1532,8 @@ public final class TurnSignalShellMain {
             final long elapsedMs;
 
             RecoveryCommandResult(
-                    boolean ok, int exitCode, String output, String error, long elapsedMs) {
+                    String requestId, boolean ok, int exitCode, String output, String error, long elapsedMs) {
+                this.requestId = requestId;
                 this.ok = ok;
                 this.exitCode = exitCode;
                 this.output = output == null ? "" : output;

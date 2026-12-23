@@ -84,7 +84,7 @@ internal class UnlockEntry(now: Long) {
     fun clear(incorrect: Boolean = false) { digits = ""; wrong = incorrect }
 }
 
-internal class PinSetup(val fromWidget: Boolean = false) {
+internal class PinSetup {
     private var first by mutableStateOf("")
     val confirming get() = first.isNotEmpty()
 
@@ -137,15 +137,20 @@ internal fun PinDisplay(pin: String, shown: Boolean, p: UiPalette, s: UiStrings,
 @Composable
 internal fun PinSetupDialog(draft: PinSetup, p: UiPalette, s: UiStrings,
     onCancel: () -> Unit, onSave: (String) -> Unit) {
+    Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false,
+        securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn)) {
+        PinSetupContent(draft, p, s, onCancel, onSave)
+    }
+}
+
+@Composable
+internal fun PinSetupContent(draft: PinSetup, p: UiPalette, s: UiStrings,
+    onCancel: () -> Unit, onSave: (String) -> Unit) {
     key(draft, draft.confirming) {
         val entry = remember { UnlockEntry(SystemClock.elapsedRealtime()) }
         DisposableEffect(entry) { onDispose { entry.clear() } }
-        Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn)) {
-            PinPad(entry, p, s, if (draft.confirming) R.string.tablet_repeat else R.string.tablet_pin,
-                onCancel, setting = true) {
-                draft.submit(entry)?.let(onSave)
-            }
-        }
+        PinPad(entry, p, s, if (draft.confirming) R.string.tablet_repeat else R.string.tablet_pin,
+            onCancel, setting = true) { draft.submit(entry)?.let(onSave) }
     }
 }
 

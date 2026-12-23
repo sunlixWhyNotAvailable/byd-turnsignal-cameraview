@@ -54,6 +54,19 @@ func PrepareNetcheck(ctx context.Context, address string) error {
 	return prepareAddress(ctx, address)
 }
 
+// Preserve the exact denial on the dial that failed, including wrapped net.OpError values.
+type routeDenied struct{ ip string }
+
+func (e *routeDenied) Error() string { return "Destination still routed through APN3: " + e.ip }
+
+func BlockedIP(err error) string {
+	var denied *routeDenied
+	if errors.As(err, &denied) {
+		return denied.ip
+	}
+	return ""
+}
+
 func Prepare(address string) error { return prepareAddress(nil, address) }
 
 func prepareAddress(probe context.Context, address string) error {
@@ -105,6 +118,10 @@ func prepareAddress(probe context.Context, address string) error {
 	}
 	if f != nil {
 		if err := f(address); err != nil {
+			denied := &routeDenied{ip.String()}
+			if ip.Is4() && err.Error() == denied.Error() {
+				return denied
+			}
 			return err
 		}
 		mu.Lock()

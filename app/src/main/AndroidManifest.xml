@@ -77,6 +77,13 @@
         </receiver>
 
         <activity
+            android:name="com.byd.extend.TabletShareActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <activity
             android:name="com.byd.extend.CameraProbeActivity"
             android:exported="true"
             android:launchMode="singleTask"

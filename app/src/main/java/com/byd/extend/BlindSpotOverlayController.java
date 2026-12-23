@@ -102,6 +102,7 @@ final class BlindSpotOverlayController {
     private static final int BLINK_OFF = 1;
     private static final int BLINK_LEFT = 2;
     private static final int BLINK_RIGHT = 4;
+    private static final int BLINK_HAZARD = 6;
     private volatile String panoramaTag;
     private static final long STATE_STALE_MS = 750;
     private static final long SURFACE_TIMEOUT_MS = 8_000;
@@ -150,7 +151,7 @@ final class BlindSpotOverlayController {
                 }
             };
     private final Runnable staleState = () -> {
-        stateValid = false;
+        telemetryIssue = "telemetry_stale";
         evaluate();
     };
     private final Runnable retryCamera = () -> {
@@ -175,7 +176,9 @@ final class BlindSpotOverlayController {
     private long cameraShellEpoch;
     private boolean uiHidden;
     private boolean shutdown;
-    private boolean stateValid;
+    private String telemetryIssue = "telemetry_unavailable";
+    private String blinkIssue;
+    private int lastRejectedBlink = Integer.MIN_VALUE;
     private boolean oemPanoramaKnown;
     private boolean oemPanoramaVisible;
     private boolean cameraOpenPending;
@@ -243,7 +246,7 @@ final class BlindSpotOverlayController {
         int matchingBsdRaw = blink == BLINK_LEFT ? leftBsdRaw : rightBsdRaw;
         if (rearBsdOnly && matchingBsdValid
                 && BlindSpotWarningRuntime.isValidRaw(matchingBsdRaw)
-                && !BlindSpotWarningRuntime.isActiveRaw(true, matchingBsdRaw)) {
+                && matchingBsdRaw == 0) {
             mask &= ~normalRear;
         }
 
@@ -778,7 +781,7 @@ final class BlindSpotOverlayController {
                 int shortTurnDirection = event.optInt("short_turn_end_direction", 0);
                 acceptVehicleState(valid, nextBlink, nextSpeed, nextAngle, shortTurnEnd, shortTurnDirection);
             } else if ("telemetry_stopped".equals(kind)) {
-                stateValid = false;
+                telemetryIssue = "telemetry_stopped";
                 leftBsdValid = rightBsdValid = false;
                 handler.removeCallbacks(staleState);
                 evaluate();
@@ -1498,14 +1501,22 @@ final class BlindSpotOverlayController {
     private void acceptVehicleState(
             boolean valid, int nextBlink, float nextSpeed, float nextAngle,
             long shortTurnEnd, int shortTurnDirection) {
-        stateValid = valid && validBlink(nextBlink) && Float.isFinite(nextSpeed);
+        telemetryIssue = !valid ? "telemetry_invalid" : !Float.isFinite(nextSpeed) ? "speed_invalid" : null;
+        boolean turnValid = telemetryIssue == null && validBlink(nextBlink);
+        if (turnValid) lastRejectedBlink = Integer.MIN_VALUE;
+        else if (lastRejectedBlink != nextBlink || blinkIssue != telemetryIssue) {
+            emit("blind_trigger_rejected", "blink", nextBlink, "reason",
+                    telemetryIssue != null ? telemetryIssue : rejection(nextBlink));
+            lastRejectedBlink = nextBlink;
+        }
+        blinkIssue = telemetryIssue;
         int shownNormal = 0;
         for (PaneState pane : panes) {
             if (pane.visible && pane.requestedVisible) shownNormal |= pane.profile.bit();
         }
         // Consume end markers even while blocked so an old event cannot arm a later camera.
         shortTurnHold.acceptEnd(shortTurnEnd, shortTurnDirection, blink,
-                stateValid && !isHardBlocked() && !shutdown ? shownNormal & normalVisibleMask : 0,
+                turnValid && !isHardBlocked() && !shutdown ? shownNormal & normalVisibleMask : 0,
                 SystemClock.elapsedRealtime(),
                 BlindCameraHold.durationMsForSeconds(readHoldDurationSeconds(
                         settings, CameraProfile.REAR_LEFT)),
@@ -1515,12 +1526,21 @@ final class BlindSpotOverlayController {
         speedKph = nextSpeed;
         steeringAngle = nextAngle;
         handler.removeCallbacks(staleState);
-        if (stateValid) handler.postDelayed(staleState, STATE_STALE_MS);
+        if (telemetryIssue == null) handler.postDelayed(staleState, STATE_STALE_MS);
         evaluate();
     }
 
     private static boolean validBlink(int value) {
         return value == BLINK_OFF || value == BLINK_LEFT || value == BLINK_RIGHT;
+    }
+
+    static boolean allowsBsd(boolean freshSpeed, int value) {
+        return freshSpeed && (validBlink(value) || value == BLINK_HAZARD);
+    }
+
+    private static String rejection(int value) {
+        if (value == BLINK_HAZARD) return "hazard";
+        return value == 3 || value == 5 || (value >= 7 && value <= 9) ? "fault_or_safety" : "blink_unknown";
     }
 
     private void acceptBsdState(
@@ -1540,7 +1560,7 @@ final class BlindSpotOverlayController {
         int minSpeed = settings.getInt(PREF_MIN_SPEED, DEFAULT_MIN_SPEED_KPH);
         int maxSpeed = settings.getInt(PREF_MAX_SPEED, DEFAULT_MAX_SPEED_KPH);
         int desired = desiredCameraMask(
-                stateValid, blink, speedKph, steeringAngle,
+                telemetryIssue == null && validBlink(blink), blink, speedKph, steeringAngle,
                 rearTurn, minSpeed, maxSpeed,
                 settings.getBoolean(PREF_FRONT_ENABLED, false),
                 settings.getInt(PREF_FRONT_MIN_SPEED, DEFAULT_FRONT_MIN_SPEED_KPH),
@@ -1552,7 +1572,8 @@ final class BlindSpotOverlayController {
                         DEFAULT_REAR_SHARP_TURN_ANGLE_DEG),
                 turnMode == RearBlindSettings.WITH_OBJECT,
                 leftBsdValid, leftBsdRaw, rightBsdValid, rightBsdRaw);
-        boolean blocked = isHardBlocked() || !stateValid || shutdown || helper == null;
+        boolean blocked = isHardBlocked() || !allowsBsd(telemetryIssue == null, blink) || shutdown || helper == null;
+        if (blink == BLINK_HAZARD) shortTurnHold.clear();
         if (blocked) {
             desired = 0;
             clearHolds();
@@ -1590,7 +1611,7 @@ final class BlindSpotOverlayController {
                     pane.lastAutoRaw = raw;
                     pane.lastAutoReason = reason;
                     emit("bsd_auto_decision", "camera_profile", pane.profile.wireName,
-                            "raw", raw, "auto_show", autoShow, "turn_mode", turnMode,
+                            "raw", raw, "blink", blink, "auto_show", autoShow, "turn_mode", turnMode,
                             "speed_kph", Float.isFinite(speedKph) ? speedKph : "unknown",
                             "min_kph", minSpeed, "max_kph", maxSpeed, "hold_s", objectSeconds,
                             "show", show, "reason", reason);
@@ -1636,7 +1657,8 @@ final class BlindSpotOverlayController {
         if (reversePriority) return "reverse_priority";
         if (uiHidden) return "ui_hidden";
         if (suspended) return "suspended";
-        if (!stateValid) return "telemetry_unavailable";
+        if (telemetryIssue != null) return telemetryIssue;
+        if (!allowsBsd(true, blink)) return rejection(blink);
         if (!eligible) return "speed";
         if (!pane.expected) return "not_prepared";
         if (pane.failed) return "failed";

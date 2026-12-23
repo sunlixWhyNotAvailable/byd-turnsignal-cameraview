@@ -78,10 +78,10 @@ internal fun TabletAccessScreen(p: UiPalette, s: UiStrings) {
         onDispose { lifecycle.removeObserver(observer); conceal() }
     }
     val lock = TabletAccess.session
-    fun editPin(fromWidget: Boolean = false) {
+    fun editPin() {
         prompt.clear()
         conceal()
-        setup = PinSetup(fromWidget)
+        setup = PinSetup()
     }
     fun beginLock(code: String?) {
         if (busy || TabletAccess.session != null || wallpaper.importing || !TabletSession.validPin(pin)) return
@@ -91,19 +91,8 @@ internal fun TabletAccessScreen(p: UiPalette, s: UiStrings) {
     }
     fun activate() {
         conceal()
-        if (timed) {
-            // An overlay tap can reach an already resumed Activity with a lost dialog.
-            if (prompt.code != null) promptWindow = Any()
-            prompt.prepare(pin)
-        } else beginLock(null)
-    }
-    LaunchedEffect(TabletAccess.request, busy, wallpaper.importing, promptWindow != null) {
-        if (promptWindow != null && !busy && !wallpaper.importing) {
-            val action = TabletAccess.consumeRequest() ?: return@LaunchedEffect
-            if (lock == null && !busy) {
-                if (action == TabletAccess.Request.Lock && pin.isNotEmpty()) activate() else editPin(fromWidget = true)
-            }
-        }
+        TabletAccess.requested(widget = false)
+        if (timed) prompt.prepare(pin) else beginLock(null)
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -148,18 +137,11 @@ internal fun TabletAccessScreen(p: UiPalette, s: UiStrings) {
                     primary = true, enabled = !busy && !wallpaper.importing && pin.isNotEmpty(), onClick = ::activate)
                 if (!busy) setup?.let { draft ->
                     PinSetupDialog(draft, p, s, onCancel = ::conceal) {
-                        val saved = TabletAccess.savePin(it)
+                        TabletAccess.savePin(it)
                         conceal()
-                        prompt.confirm = saved && draft.fromWidget
                     }
                 }
-                if (promptWindow != null) key(promptWindow) {
-                    if (prompt.confirm) {
-                        androidx.compose.ui.window.Dialog(onDismissRequest = prompt::clear,
-                            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn)) {
-                            LockConfirmation(p, s, setup = false, onNo = prompt::clear, onYes = ::activate)
-                        }
-                    }
+                if (promptWindow != null && !prompt.widget) key(promptWindow) {
                     prompt.code?.let { code ->
                         RecoveryCodeDialog(code, p, s, onCancel = prompt::clear, onLock = { beginLock(code) })
                     }

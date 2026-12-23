@@ -20,6 +20,7 @@ data class CameraTunnelResult(
     val errorDetail: String? = null,
     val diagnostic: String? = null,
     val networkFailure: Boolean = false,
+    val blockedIp: String? = null,
 )
 
 internal fun isNativeDiagnosticFailure(result: CameraTunnelResult) = result.state == "error"
@@ -307,7 +308,7 @@ class CameraTunnelProvider(
                 }
         }
 
-        private fun parseResult(raw: String?): CameraTunnelResult {
+        internal fun parseResult(raw: String?): CameraTunnelResult {
             if (raw.isNullOrBlank()) return unavailableResult()
             val value = JSONObject(raw)
             return CameraTunnelResult(
@@ -318,6 +319,9 @@ class CameraTunnelProvider(
                 errorDetail = value.optString("errorDetail").takeIf(String::isNotBlank),
                 diagnostic = value.optString("diagnostic").takeIf(String::isNotBlank),
                 networkFailure = value.optBoolean("networkFailure"),
+                blockedIp = value.optString("blockedIp").takeIf {
+                    value.optBoolean("networkFailure") && com.byd.extend.Apn3Network.validDestination(it)
+                },
             )
         }
 

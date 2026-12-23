@@ -565,15 +565,23 @@ public final class CameraHelperService extends Service {
     }
 
     static void startPersistent(Context context, String reason) {
-        if (!GuardRecovery.shouldRecover(context)) return;
+        startPersistent(context, reason, "");
+    }
+
+    static boolean startPersistent(Context context, String reason, String requestId) {
+        if (!GuardRecovery.shouldRecover(context)) return false;
         Intent intent = new Intent(context, CameraHelperService.class)
                 .setAction(ACTION_START)
                 .putExtra(EXTRA_REASON, reason == null ? "unknown" : reason);
-        requestForegroundStart(context, intent);
+        if (!requestId.isEmpty()) intent.putExtra(GuardRecovery.EXTRA_REQUEST_ID, requestId);
+        if (!requestForegroundStart(context, intent) && !requestId.isEmpty()) {
+            throw new IllegalStateException("startForegroundService returned no CameraHelperService component");
+        }
+        return true;
     }
 
-    private static void requestForegroundStart(Context context, Intent intent) {
-        context.startForegroundService(intent.putExtra(EXTRA_FOREGROUND_START, true));
+    private static boolean requestForegroundStart(Context context, Intent intent) {
+        return context.startForegroundService(intent.putExtra(EXTRA_FOREGROUND_START, true)) != null;
     }
 
     static void activityOpened(Context context) {
@@ -1073,6 +1081,9 @@ public final class CameraHelperService extends Service {
         ServiceRuntimeCommand command =
                 ServiceRuntimeCommand.capture(intent, startId, ACTION_START);
         String action = command.action;
+        String requestId = GuardRecovery.readRequestId(intent);
+        if (!requestId.isEmpty()) AvasRecoveryJournal.event(this, "shell_recovery_service_entered",
+                "request_id", requestId, "start_id", startId);
         recordServiceDiagnostic("service_start", startId, foreground, foreground,
                 "action", action == null ? "" : action,
                 "reason", command.reason, "operation", "service_lifecycle", "phase", "entry",
@@ -1081,7 +1092,16 @@ public final class CameraHelperService extends Service {
         boolean wasForeground = foreground;
         if (foregroundRequested) {
             // Each startForegroundService delivery has its own acknowledgement, even after onCreate.
-            startForegroundRuntime(command.reason, action, "foreground_service_start", startId, true);
+            try {
+                startForegroundRuntime(command.reason, action, "foreground_service_start", startId, true);
+            } catch (RuntimeException | Error error) {
+                if (!requestId.isEmpty()) AvasRecoveryJournal.event(this, "shell_recovery_foreground_failed",
+                        "request_id", requestId, "start_id", startId,
+                        "error", com.byd.extend.remote.CameraViewingDiagnostics.describe(error));
+                throw error;
+            }
+            if (!requestId.isEmpty()) AvasRecoveryJournal.event(this, "shell_recovery_foreground_started",
+                    "request_id", requestId, "start_id", startId);
         }
         boolean blocked = LegacySettingsImporter.blocksRuntime(this);
         boolean targetAutoStart = ACTION_AUTO_START_CHANGED.equals(action)
@@ -2065,7 +2085,6 @@ public final class CameraHelperService extends Service {
         if (weatherRuntime != null) weatherRuntime.shutdown();
         if (helper != null) helper.shutdown(terminateShells);
         cameraRuntime = null;
-        TabletAccess.resetParking();
         weatherRuntime = null;
         controllersInitialized = false;
         helper = null;
@@ -2384,7 +2403,6 @@ public final class CameraHelperService extends Service {
     private void acceptHelperLine(String line) {
         if (line == null) return;
         String kind = DiagnosticLogPolicy.kind(line);
-        TabletAccess.telemetry(kind, line);
         if (DiagnosticLogPolicy.diagnosticOnly(kind)) {
             AsyncServiceLog log = serviceLog;
             if (log != null) log.appendRaw(line);

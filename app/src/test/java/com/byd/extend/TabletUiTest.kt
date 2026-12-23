@@ -29,6 +29,48 @@ class TabletUiTest {
         node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true
     }
 
+    @Test fun stripLeftAttachedAfterRemovalFailureBecomesInvisibleAndPassesTouches() {
+        val strip = View(org.robolectric.RuntimeEnvironment.getApplication())
+        val previous = android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        strip.layoutParams = android.view.WindowManager.LayoutParams().apply { flags = previous }
+        val inactive = TabletStatusStrip.deactivate(strip)
+        assertEquals(View.GONE, strip.visibility)
+        assertEquals(0f, inactive.alpha, 0f)
+        assertEquals(previous or android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE, inactive.flags)
+    }
+
+    @Test fun floatingWidgetKeepsSetupInSecureOverlayAndCanReopenAfterCancel() {
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        TabletAccess.initialize(app)
+        val s = TabletAccess.strings()
+        val params = android.view.WindowManager.LayoutParams(1, 1,
+            android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, 0, android.graphics.PixelFormat.TRANSLUCENT)
+        val widget = TabletLockWidget(app, app.getSystemService(android.view.WindowManager::class.java), params)
+        try {
+            widget.show(1024f, 600f, s)
+            settle()
+            val circle = WindowInspector.getGlobalWindowViews().filterIsInstance<RecordingModeCircle>().single()
+            repeat(2) { step ->
+                circle.performClick()
+                settle()
+                assertTrue(hasText(s.resource(R.string.tablet_confirm_setup)))
+                val dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog()
+                val flags = dialog.window!!.attributes
+                assertEquals(android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, flags.type)
+                assertTrue(flags.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0)
+                if (step == 0) click(s.resource(R.string.tablet_no)) else {
+                    click(s.resource(R.string.tablet_yes))
+                    settle()
+                    assertTrue(hasText(s.resource(R.string.tablet_pin)))
+                    click(s.resource(R.string.cancel))
+                }
+                settle()
+                assertFalse(TabletAccess.prompt.widget)
+                assertNull(shadowOf(app).nextStartedActivity)
+            }
+        } finally { widget.hide(); settle() }
+    }
+
     @Test fun setupShowsConfirmationAndAllowsOnlyTheMatchingPin() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()

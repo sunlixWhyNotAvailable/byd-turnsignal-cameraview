@@ -6,12 +6,14 @@ import java.io.IOException
 internal object TabletVin {
     private val number = Regex("[A-HJ-NPR-Z0-9]{17}")
     private val field = Regex("""(?i)\bVIN\b\s*[:=]\s*["']?([a-z0-9]+)\b""")
+    private val line = Regex("""(?im)^[ \t]*VIN[ \t]+([a-z0-9]{17})[ \t]*$""")
     private val denied = Regex("""(?i)\b(permission denial|permission denied|securityexception|not allowed)\b""")
 
     fun parse(value: String, dump: Boolean): String {
         val source = if (dump) "AutoiotService" else "sys.vin"
         if (denied.containsMatchIn(value)) throw SecurityException("$source permission denied")
-        val entries = if (dump) field.findAll(value).map { it.groupValues[1] }.distinct().toList()
+        val entries = if (dump) (field.findAll(value) + line.findAll(value))
+            .map { it.groupValues[1].uppercase(java.util.Locale.ROOT) }.distinct().toList()
             else listOfNotNull(value.trim().takeIf { it.isNotEmpty() })
         if (entries.isEmpty()) throw IOException("$source VIN missing")
         if (entries.size != 1) throw IOException("$source ambiguous VIN")

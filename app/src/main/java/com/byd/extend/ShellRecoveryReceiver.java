@@ -14,15 +14,18 @@ public final class ShellRecoveryReceiver extends BroadcastReceiver {
                 || !GuardRecovery.ACTION_SHELL_RECOVERY.equals(intent.getAction())) {
             return;
         }
-        // This receiver and the service share the app process. Never skip an acknowledgement
-        // for a startForegroundService call already sent, or a non-periodic recovery trigger.
-        if (CameraHelperService.healthyForPeriodicWake(
-                intent.getBooleanExtra(GuardRecovery.EXTRA_AVAS_PERIODIC, false))) return;
-        Log.i(TAG, "recovery_receiver_entered");
-        AvasRecoveryJournal.event(context, "shell_recovery_receiver_entered");
-        boolean accepted = GuardRecovery.startService(context, "shell_helper_wake");
+        String id = GuardRecovery.readRequestId(intent);
+        boolean periodic = intent.getBooleanExtra(GuardRecovery.EXTRA_AVAS_PERIODIC, false);
+        AvasRecoveryJournal.event(context, "shell_recovery_receiver_entered",
+                "request_id", id, "periodic", periodic);
+        if (CameraHelperService.healthyForPeriodicWake(periodic)) {
+            AvasRecoveryJournal.event(context, "shell_recovery_receiver_complete",
+                    "request_id", id, "skipped", "healthy_service");
+            return;
+        }
+        boolean accepted = GuardRecovery.startService(context, "shell_helper_wake", id);
         Log.i(TAG, "recovery_receiver_complete accepted=" + accepted);
         AvasRecoveryJournal.event(context, "shell_recovery_receiver_complete",
-                "accepted", accepted);
+                "request_id", id, "accepted", accepted);
     }
 }

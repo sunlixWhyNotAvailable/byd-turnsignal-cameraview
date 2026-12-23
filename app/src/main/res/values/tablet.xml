@@ -3,7 +3,7 @@
     <string name="tablet_service">"Service mode"</string>
     <string name="tablet_safe">"Safe"</string>
     <string name="tablet_risky">"High risk"</string>
-    <string name="tablet_conditions">"You can lock the tablet only when the car is stationary in P and the Extend accessibility service is connected. Changing gear does not unlock it."</string>
+    <string name="tablet_conditions">"Locking requires a PIN, the Extend accessibility service and permission to display over other apps. Changing gear does not unlock the tablet."</string>
     <string name="tablet_safe_hint">"Enter your PIN to unlock. The lock also ends if the tablet restarts, the car is turned off and on again, or Extend crashes. Disconnecting the accessibility service also ends this session."</string>
     <string name="tablet_risky_hint">"If Extend, the tablet or the car restarts, the lock resumes until the original deadline. Save the one-time recovery code. Without your PIN or code, you must wait until the lock expires."</string>
     <string name="tablet_lock_behavior">"The panoramic view and cameras appear over the lock screen. Other widgets are hidden. Motion recording and remote viewing continue. If the accessibility service disconnects, the lock screen closes."</string>
@@ -28,7 +28,7 @@
     <string name="tablet_widget_gestures">"Drag the lock to move it. Its position is saved."</string>
     <string name="tablet_widget_error">"Could not display the lock widget. See the Extend log."</string>
     <string name="tablet_confirm_setup">"Set a PIN?"</string>
-    <string name="tablet_no_pin">"Set a PIN in Extend before locking."</string>
+    <string name="tablet_no_pin">"Set a PIN before locking."</string>
     <string name="tablet_confirm_lock">"Lock the tablet?"</string>
     <string name="tablet_confirm_timed">"High risk mode for %1$d h. The lock survives restarts. Extend will show a recovery code before locking."</string>
     <string name="tablet_recovery">"Recovery code"</string>
@@ -59,8 +59,11 @@
     <string name="tablet_image_only">"Image only, without text"</string>
     <string name="tablet_tap_hint">"Tap anywhere on the lock screen to enter your PIN."</string>
     <string name="tablet_backspace">"Delete last digit"</string>
-    <string name="tablet_not_ready">"Lock unavailable. Check accessibility, gear P and a confirmed speed of 0 km/h."</string>
+    <string name="tablet_not_ready">"The Extend accessibility service is disconnected."</string>
+    <string name="tablet_overlay_denied">"Extend does not have permission to display over other apps."</string>
+    <string name="tablet_prompt_changed">"Lock settings changed. Confirm the lock again."</string>
+    <string name="tablet_shade_warning">"Tablet locked. The notification shade may still be accessible."</string>
     <string name="tablet_vin_error">"Could not read the VIN. Check the Extend log."</string>
     <string name="tablet_storage_error">"Could not access secure storage."</string>
-    <string name="tablet_window_error">"Could not show the lock screen. Check overlay permission and the Extend log."</string>
+    <string name="tablet_window_error">"Could not open the lock screen. See the Extend log."</string>
 </resources>

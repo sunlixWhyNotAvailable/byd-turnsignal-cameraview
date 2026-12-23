@@ -139,14 +139,6 @@ fun BydExtendApp(
 ) {
     val context = LocalContext.current
     val appContext = context.applicationContext
-    val tabletRequest = com.byd.extend.TabletAccess.request
-    LaunchedEffect(tabletRequest, contentReady, state.activeTab) {
-        if (tabletRequest != null && contentReady) {
-            if (state.activeTab != RootTab.Signals) onAction(BydExtendUiAction.Navigate(RootTab.Signals))
-            else onAction(BydExtendUiAction.Select(
-                SelectionTarget.Simple(SelectionId.SignalsCategory), SignalsCategory.Tablet.ordinal))
-        }
-    }
     val motionArchiveState = remember(appContext) { MotionArchiveState.get(appContext) }
     val lifecycleOwner = LocalView.current.findViewTreeLifecycleOwner()
     val strings = remember(state.language, context) { UiStrings(state.language, context) }

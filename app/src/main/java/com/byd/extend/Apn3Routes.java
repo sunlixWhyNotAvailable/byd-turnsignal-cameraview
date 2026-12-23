@@ -359,24 +359,56 @@ final class Apn3Routes {
     }
 
 
-    /** Ordinary reconnect must not silently reuse an old generation retained by a live peer. */
+    // No route or writer lock is held during kernel lookups. A replacement row needs its own check.
+    final class PinScan {
+        private final JSONObject rows;
+        private final Set<String> pending;
+        private final Set<String> blocked;
+
+        PinScan(JSONObject snapshot) throws Exception {
+            rows = validate(snapshot);
+            pending = new LinkedHashSet<>(keys(rows));
+            blocked = new HashSet<>(pending);
+        }
+
+        Set<String> blocked() { return new HashSet<>(blocked); }
+
+        String next(Set<String> priority) {
+            if (pending.isEmpty()) return null;
+            for (String ip : priority) if (pending.contains(ip)) return ip;
+            return pending.iterator().next();
+        }
+
+        boolean check(String host) throws Exception {
+            long started = System.nanoTime();
+            if (!pending.remove(host)) throw new IllegalStateException("Unknown APN3 scan destination");
+            Apn3Link existing = Apn3Link.parse(rows.getJSONObject(host));
+            String path = kernel.selected(host, "", owner.uid);
+            kernel.timing("pinned_lookup", "uid=" + owner.uid + " elapsed_ms="
+                    + Apn3Timing.ms(System.nanoTime() - started));
+            if (path != null && existing.iface.equals(Apn3Packets.routeDevice(path))) return false;
+            return blocked.remove(host);
+        }
+
+        Set<String> finish() throws Exception {
+            JSONObject latest = validate(store.snapshot());
+            for (String ip : keys(latest)) {
+                JSONObject old = rows.optJSONObject(ip), now = latest.getJSONObject(ip);
+                if (old == null || !old.getString("generation").equals(now.getString("generation"))
+                        || !old.getString("state").equals(now.getString("state"))
+                        || !Apn3Link.parse(old).same(Apn3Link.parse(now))) blocked.add(ip);
+            }
+            return blocked();
+        }
+    }
+
+    PinScan pinScan() throws Exception { return new PinScan(store.snapshot()); }
+
     Set<String> pinned() throws Exception {
-        JSONObject rows = validate(store.snapshot());
-        Set<String> hosts = new HashSet<>();
-        for (String ip : keys(rows)) {
-            Apn3Link existing = Apn3Link.parse(rows.getJSONObject(ip));
-            String path = kernel.selected(ip, "", owner.uid);
-            if (path != null && existing.iface.equals(Apn3Packets.routeDevice(path))) hosts.add(ip);
-        }
-        // A destination introduced or replaced during the scan is unsafe until checked.
-        JSONObject latest = validate(store.snapshot());
-        for (String ip : keys(latest)) {
-            JSONObject old = rows.optJSONObject(ip), now = latest.getJSONObject(ip);
-            if (old == null || !old.getString("generation").equals(now.getString("generation"))
-                    || !old.getString("state").equals(now.getString("state"))
-                    || !Apn3Link.parse(old).same(Apn3Link.parse(now))) hosts.add(ip);
-        }
-        return hosts;
+        PinScan scan = pinScan();
+        String host;
+        while ((host = scan.next(Collections.emptySet())) != null) scan.check(host);
+        return scan.finish();
     }
 
     void recover() throws Exception { recover(true); }

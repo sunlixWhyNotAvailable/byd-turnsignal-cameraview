@@ -15,6 +15,17 @@ final class GuardRecovery {
             "com.byd.extend.action.WATCHDOG";
     static final String ACTION_SHELL_RECOVERY =
             "com.byd.extend.action.SHELL_RECOVERY";
+    static final String EXTRA_REQUEST_ID = "com.byd.extend.extra.RECOVERY_REQUEST_ID";
+
+    static String requestId(String source) {
+        return source + "-" + java.util.UUID.randomUUID();
+    }
+
+    static String readRequestId(Intent intent) {
+        String id = intent == null ? null : intent.getStringExtra(EXTRA_REQUEST_ID);
+        return id != null && id.matches("(avas|turn)-[a-f0-9-]{36}") ? id : "";
+    }
+
     static final String EXTRA_AVAS_PERIODIC = "com.byd.extend.extra.AVAS_PERIODIC";
     static final String KEY_AUTO_START = "auto_start_enabled";
     static final String KEY_USER_SHUTDOWN = "user_shutdown_active";
@@ -70,23 +81,34 @@ final class GuardRecovery {
     }
 
     static boolean startService(Context context, String reason) {
+        return startService(context, reason, "");
+    }
+
+    static boolean startService(Context context, String reason, String id) {
         if (!shouldRecover(context) || LegacySettingsImporter.blocksRuntime(context)) {
             Log.i(TAG, "recovery_gate_blocked reason=" + reason);
-            AvasRecoveryJournal.event(context, "recovery_gate_blocked", "reason", reason);
+            AvasRecoveryJournal.event(context, "recovery_gate_blocked", "reason", reason, "request_id", id,
+                    "shutdown", isUserShutdownActive(context), "auto_start", isAutoStartEnabled(context),
+                    "legacy_blocked", LegacySettingsImporter.blocksRuntime(context));
             return false;
         }
         Log.i(TAG, "recovery_gate_passed reason=" + reason);
-        AvasRecoveryJournal.event(context, "recovery_gate_passed", "reason", reason);
+        AvasRecoveryJournal.event(context, "recovery_gate_passed", "reason", reason, "request_id", id);
         try {
-            CameraHelperService.startPersistent(context, reason);
+            if (!CameraHelperService.startPersistent(context, reason, id)) {
+                AvasRecoveryJournal.event(context, "foreground_service_start_skipped",
+                        "reason", reason, "request_id", id, "cause", "recovery_no_longer_enabled");
+                return false;
+            }
             Log.i(TAG, "foreground_service_start_accepted reason=" + reason);
             AvasRecoveryJournal.event(context, "foreground_service_start_accepted",
-                    "reason", reason);
+                    "reason", reason, "request_id", id);
             return true;
         } catch (RuntimeException error) {
             Log.e(TAG, "foreground_service_start_failed reason=" + reason, error);
             AvasRecoveryJournal.event(context, "foreground_service_start_failed",
-                    "reason", reason, "error", error.toString());
+                    "reason", reason, "request_id", id, "error",
+                    com.byd.extend.remote.CameraViewingDiagnostics.describe(error));
             return false;
         }
     }

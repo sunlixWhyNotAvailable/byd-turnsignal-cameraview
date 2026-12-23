@@ -123,6 +123,42 @@ public class Apn3RoutesTest {
         assertEquals("DRAINING", snapshot().getString("phase"));
     }
 
+    @Test public void tunnelPathNeedsTheSamePowerGenerationAndRealInterface() {
+        String iface = "apn2_interface_up iface=ccmni1";
+        String link = "192.0.2.1/dns1";
+        Apn3Network.TunnelPath path = new Apn3Network.TunnelPath(7, 1, iface, link);
+        assertTrue(path.matches(new Apn3Network.TunnelPath(7, 1, iface, link)));
+        assertFalse(path.matches(new Apn3Network.TunnelPath(8, 1, iface, link)));
+        assertFalse(path.matches(new Apn3Network.TunnelPath(7, 0, iface, link)));
+        assertFalse(path.matches(new Apn3Network.TunnelPath(7, 1, null, "")));
+        assertFalse(path.matches(new Apn3Network.TunnelPath(7, 1, "wifi_network network=42", link)));
+        assertFalse(path.matches(new Apn3Network.TunnelPath(7, 1, iface, "192.0.2.2/dns1")));
+        assertFalse(path.matches(new Apn3Network.TunnelPath(7, 1, iface, "192.0.2.1/dns2")));
+    }
+
+    @Test public void onlySnapshotAddressesWaitAndRequestedAddressIsCheckedFirstForShell() throws Exception {
+        collector.begin(link);
+        collector.claim(DNS);
+        collector.claim(PEER);
+        kernel.uids.clear();
+        Apn3Routes.PinScan scan = extend.pinScan();
+        assertEquals(new HashSet<>(Arrays.asList(DNS, PEER)), scan.blocked());
+        assertTrue(kernel.uids.isEmpty());
+        String first = scan.next(Collections.emptySet());
+        String needed = first.equals(DNS) ? PEER : DNS;
+        assertEquals(needed, scan.next(Collections.singleton(needed)));
+        kernel.redirected = true;
+        assertTrue(scan.check(needed));
+        assertEquals(Collections.singleton(first), scan.blocked());
+        assertEquals(Collections.singleton(2000), kernel.uids);
+        kernel.redirected = false;
+        assertFalse(scan.check(first));
+        assertNull(scan.next(Collections.emptySet()));
+        assertEquals(Collections.singleton(first), scan.finish());
+        Files.write(dir.resolve(Apn3Store.FILE), "{}".getBytes(StandardCharsets.UTF_8));
+        assertThrows(org.json.JSONException.class, extend::pinScan);
+    }
+
     @Test public void pinnedScanTreatsNewlyAddedPeerPathAsUnavailable() throws Exception {
         extend.begin(link);
         extend.claim(DNS);

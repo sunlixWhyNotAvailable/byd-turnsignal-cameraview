@@ -59,14 +59,40 @@ public final class CameraOverlayPriorityPolicyTest {
         assertFalse(right.update(true, true, 0, 2, 5200));
     }
 
-    @Test public void presenceAloneDoesNotRaiseTheWarningOrChangeTheLegacyTurnFilter() {
+    @Test public void presenceOpensCameraButOnlyLevelTwoWarns() {
         int pulse = CameraShellProtocol.WARNING_MODE_PULSE;
         assertEquals(CameraShellProtocol.WARNING_EDGE_NONE,
                 BlindSpotOverlayController.warningEdge(pulse, true, 2, true, 1, true, 2));
         assertEquals(CameraShellProtocol.WARNING_EDGE_RIGHT,
                 BlindSpotOverlayController.warningEdge(pulse, true, 4, true, 1, true, 2));
-        assertEquals(0, BlindSpotOverlayController.desiredCameraMask(true, 2, 20, 0,
-                true, 0, 30, false, 0, 0, false, 0, false, 0, true, true, 1, true, 2));
+        for (int direction : new int[]{2, 4}) {
+            int side = CameraProfile.of(direction == 2 ? CameraProfile.REAR_LEFT : CameraProfile.REAR_RIGHT).bit();
+            for (int level : new int[]{0, 1, 2, 1, 0, -1}) {
+                assertEquals(level == 0 ? 0 : side,
+                        BlindSpotOverlayController.desiredCameraMask(true, direction, 20, 0,
+                            true, 0, 30, false, 0, 0, false, 0, false, 0, true,
+                            true, direction == 2 ? level : 2, true, direction == 4 ? level : 2));
+            }
+        }
+        assertEquals(CameraProfile.of(CameraProfile.REAR_RIGHT).bit(),
+                BlindSpotOverlayController.desiredCameraMask(true, 2, 20, 145,
+                        true, 0, 30, false, 0, 0, false, 0, true, 135, true, true, 0, true, 0));
+    }
+
+    @Test public void hazardRetainsIndependentObjectAndHoldWithoutArmingTurn() {
+        BlindObjectHold left = new BlindObjectHold();
+        BlindObjectHold right = new BlindObjectHold();
+        assertTrue(left.update(BlindSpotOverlayController.allowsBsd(true, 2), true, 1, 1, 0));
+        boolean hazard = BlindSpotOverlayController.allowsBsd(true, 6);
+        assertTrue(left.update(hazard, true, 1, 1, 50));
+        assertFalse(right.update(hazard, true, 0, 1, 50));
+        assertTrue(right.update(hazard, true, 2, 1, 75));
+        assertTrue(left.update(hazard, true, 0, 1, 100));
+        assertTrue(left.update(BlindSpotOverlayController.allowsBsd(true, 1), true, 0, 1, 1099));
+        assertFalse(left.update(hazard, true, 0, 1, 1100));
+        assertFalse(right.update(BlindSpotOverlayController.allowsBsd(false, 6), true, 2, 1, 1100));
+        for (int value : new int[]{-1, 0, 3, 5, 7, 8, 9, 10})
+            assertFalse(BlindSpotOverlayController.allowsBsd(true, value));
     }
 
     @Test public void unknownOrBlockedObjectCannotArmOrReviveAHold() {

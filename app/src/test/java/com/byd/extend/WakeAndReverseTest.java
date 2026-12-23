@@ -17,6 +17,47 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 33, application = Application.class)
 public class WakeAndReverseTest {
+    @Test public void shellWakeIdsAreOptionalAndShutdownStillStopsDelivery() throws Exception {
+        Application app = RuntimeEnvironment.getApplication();
+        String turn = GuardRecovery.requestId("turn");
+        String avas = GuardRecovery.requestId("avas");
+        assertNotEquals(turn, GuardRecovery.requestId("turn"));
+        List<String> command = java.util.Arrays.asList(TurnSignalShellMain.ShellBinder.recoveryCommand(10, turn));
+        assertEquals("10", command.get(command.indexOf("--user") + 1));
+        assertEquals(turn, command.get(command.indexOf(GuardRecovery.EXTRA_REQUEST_ID) + 1));
+        android.content.Intent wake = new android.content.Intent(GuardRecovery.ACTION_SHELL_RECOVERY);
+        assertEquals("", GuardRecovery.readRequestId(wake));
+        assertEquals("", GuardRecovery.readRequestId(wake.putExtra(GuardRecovery.EXTRA_REQUEST_ID, "untrusted")));
+        assertEquals(avas, GuardRecovery.readRequestId(wake.putExtra(GuardRecovery.EXTRA_REQUEST_ID, avas)));
+        app.getSharedPreferences("settings", 0).edit().putBoolean(GuardRecovery.KEY_USER_SHUTDOWN, true).commit();
+        new ShellRecoveryReceiver().onReceive(app, wake);
+        assertNull(org.robolectric.Shadows.shadowOf(app).getNextStartedService());
+        java.io.File log = new java.io.File(app.getExternalFilesDir(null), "captures/" + AvasRecoveryJournal.FILE_NAME);
+        String events = new String(java.nio.file.Files.readAllBytes(log.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(events.contains("shell_recovery_receiver_entered"));
+        assertTrue(events.contains("recovery_gate_blocked"));
+        assertTrue(events.contains(avas));
+        assertFalse(events.contains(turn));
+        assertFalse(events.contains("shell_recovery_foreground_started"));
+    }
+
+    @Test public void eachAcceptedRequestCarriesItsOwnIdButDoesNotProveServiceEntry() {
+        Application app = RuntimeEnvironment.getApplication();
+        String[] requests = { GuardRecovery.requestId("turn"), GuardRecovery.requestId("avas"), "" };
+        for (String id : requests) {
+            android.content.Intent wake = new android.content.Intent(GuardRecovery.ACTION_SHELL_RECOVERY);
+            if (!id.isEmpty()) wake.putExtra(GuardRecovery.EXTRA_REQUEST_ID, id);
+            new ShellRecoveryReceiver().onReceive(app, wake);
+        }
+        for (String id : requests) {
+            android.content.Intent start = org.robolectric.Shadows.shadowOf(app).getNextStartedService();
+            assertNotNull(start);
+            assertEquals(CameraHelperService.class.getName(), start.getComponent().getClassName());
+            assertEquals(id, GuardRecovery.readRequestId(start));
+        }
+        assertNull(org.robolectric.Shadows.shadowOf(app).getNextStartedService());
+    }
+
     @Test public void cameraGenerationPrecedesPowerGateInEitherOrder() {
         CameraWakeBoundary fence = new CameraWakeBoundary();
         CameraRuntimeLifetime<Object> lifetime = new CameraRuntimeLifetime<>();

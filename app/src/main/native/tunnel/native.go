@@ -56,6 +56,7 @@ type tunnelResult struct {
 	ErrorDetail    string `json:"errorDetail,omitempty"`
 	Diagnostic     string `json:"diagnostic,omitempty"`
 	NetworkFailure bool   `json:"networkFailure,omitempty"`
+	BlockedIP      string `json:"blockedIp,omitempty"`
 }
 
 type tunnelProvider interface {
@@ -525,6 +526,9 @@ func failureWithDiagnostic(code, stage string, err error, secrets ...string) tun
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, errSecureStore) {
 		result.NetworkFailure = false
+	} else if ip := egress.BlockedIP(err); ip != "" {
+		result.BlockedIP = ip
+		result.NetworkFailure = true
 	}
 	if err != nil {
 		result.ErrorDetail = nativeErrorDetail(stage, err, secrets...)

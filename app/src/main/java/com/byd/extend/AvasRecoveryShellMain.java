@@ -165,6 +165,7 @@ public final class AvasRecoveryShellMain {
                 // Run the independent radio check before any app recovery request.
                 checkWifiRetention(binder);
             }
+            String requestId = "";
             try {
                 if (cycleReady) {
                     // Logging alone must neither launch AVAS nor revive the app when Auto-start is OFF.
@@ -172,6 +173,8 @@ public final class AvasRecoveryShellMain {
                     if (command != null) {
                         journal("recovery_request_skipped", "reason", "previous_command_alive");
                     } else if (binder.recoveryEnabled && !binder.serviceAlive()) {
+                        requestId = GuardRecovery.requestId("avas");
+                        journal("recovery_broadcast_requested", "request_id", requestId);
                         // --async avoids holding a system_server Binder thread until receiver completion.
                         command = new ProcessBuilder(
                                 "/system/bin/cmd", "activity", "broadcast", "--async",
@@ -180,11 +183,12 @@ public final class AvasRecoveryShellMain {
                                 "--include-stopped-packages",
                                 "-a", GuardRecovery.ACTION_SHELL_RECOVERY,
                                 "--ez", GuardRecovery.EXTRA_AVAS_PERIODIC, "true",
+                                "--es", GuardRecovery.EXTRA_REQUEST_ID, requestId,
                                 "-n", COMPONENT).redirectErrorStream(true)
                                 .redirectOutput(new File("/dev/null")).start();
                         try {
                             boolean complete = command.waitFor(COMMAND_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-                            journal("recovery_request", "complete", complete,
+                            journal("recovery_request", "request_id", requestId, "complete", complete,
                                     "exit", complete ? command.exitValue() : -1,
                                     "request_enqueued", complete && command.exitValue() == 0);
                         } finally {
@@ -196,9 +200,9 @@ public final class AvasRecoveryShellMain {
                 Thread.currentThread().interrupt();
                 binder.running = false;
                 exitReason = "keepalive_interrupted";
-                journal("daemon_loop_interrupted", "error", diagnostic(interrupted));
+                journal("daemon_loop_interrupted", "request_id", requestId, "error", diagnostic(interrupted));
             } catch (Throwable failure) {
-                journal("recovery_request_failed", "error", summary(failure));
+                journal("recovery_request_failed", "request_id", requestId, "error", diagnostic(failure));
             }
             long remaining = PERIOD_MS - (SystemClock.elapsedRealtime() - started);
             while (binder.running && remaining > 0) {

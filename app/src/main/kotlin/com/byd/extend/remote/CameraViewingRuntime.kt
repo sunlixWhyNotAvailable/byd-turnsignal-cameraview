@@ -39,6 +39,13 @@ internal fun resolveViewerMirrorCabin(
     return (payloadValue as? Boolean) ?: persisted ?: current
 }
 
+internal fun tunnelRecovered(method: String, networkFailure: Boolean, running: Boolean,
+    attemptPath: String, path: String, blockedIp: String?, pinned: (String) -> Boolean): Boolean {
+    if (method == "vdo" || !networkFailure || running) return false
+    return blockedIp != null && !pinned(blockedIp) ||
+        attemptPath.startsWith("apn2_property_connect ") && path.startsWith("apn2_interface_up ")
+}
+
 /** Independent shell-process owner. Only the local app IPC can change profiles. */
 class CameraViewingRuntime(private val context: Context, directory: File, ownerUid: Int) : AutoCloseable {
     @Volatile private var ownerThread: Thread? = null
@@ -104,7 +111,7 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
                 lastPins = pins
                 if (!changed) CameraTunnelProvider.notifyNetworkChanged()
                 if (freed.isNotEmpty()) profiles.values.forEach { p ->
-                    if (p.retryOnNetwork && p.run == null && p.attemptPins.any { it in freed })
+                    if (p.method == "vdo" && p.retryOnNetwork && p.run == null && p.attemptPins.any { it in freed })
                         egressReconnect.add(p.method)
                 }
             }
@@ -133,11 +140,12 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
                 }
                 stopFailure?.let { throw it }
             }
-            if (!changed && apn3CanStart()) {
+            if (!changed) {
                 profiles.values.forEach { p ->
-                    if (enabled && !p.pendingRevoke &&
-                        (p.startPending || p.authorized &&
-                            (p.method in egressReconnect || apn3Ready() && p.retryOnNetwork))) {
+                    if (enabled && !p.pendingRevoke && (p.method == "vdo" || p.run == null) &&
+                        (p.startPending || p.authorized && (p.method in egressReconnect ||
+                            apn3Ready() && p.retryOnNetwork || recovered(p))) &&
+                        egressReady(p)) {
                         val interactive = p.startPending && p.startInteractive
                         egressReconnect.remove(p.method)
                         CameraViewingDiagnostics.detail("egress_profile_retry", p.method,
@@ -150,7 +158,9 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
         }
     }
     private fun apn3Ready() = com.byd.extend.Apn3Network.usingApn3()
-    private fun apn3CanStart(): Boolean = apn3.canStart()
+    private fun egressReady(p: Profile): Boolean = if (p.method == "vdo") apn3.canStart() else apn3.tunnelReady()
+    private fun recovered(p: Profile): Boolean = tunnelRecovered(p.method, p.retryOnNetwork, p.run != null,
+        p.attemptPath, apn3.tunnelNetwork(), p.blockedIp, apn3::nativePinned)
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             CameraTunnelProvider.notifyNetworkChanged()
@@ -241,6 +251,8 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
         var startInteractive = false
         var lastNetworkRetry = -1L
         var attemptPins = emptySet<String>()
+        var blockedIp: String? = null
+        var attemptPath = ""
         var lastNetworkDecision: String? = null
         val authorized get() = config.optBoolean("authorized")
         val pendingRevoke get() = config.optBoolean("revocationPending")
@@ -504,16 +516,26 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
         validate(p.method, p.config)
         stop(p)
         p.error = null
-        if (!apn3CanStart()) {
+        egressReconnect.remove(p.method)
+        val allowed = if (p.method == "vdo") apn3.canStart() else apn3.canStartTunnel()
+        if (!allowed) {
             p.startPending = true
             p.startInteractive = interactive
             p.phase = "connecting"
             CameraViewingDiagnostics.detail("egress_profile_wait", p.method, "generation=${p.generation}")
             return
         }
-        p.attemptPins = currentPins()
         val run = Run(++p.generation).also { p.run = it; it.interactive = interactive }
-        if (p.method == "vdo") { start(p, run); return }
+        if (p.method == "vdo") {
+            p.attemptPins = currentPins()
+            start(p, run)
+            return
+        }
+        p.attemptPath = apn3.tunnelNetwork()
+        p.lastNetworkRetry = networkEpoch
+        CameraViewingDiagnostics.verbose("tunnel_attempt", p.method, {
+            "generation=${run.generation} path=${p.attemptPath} epoch=$networkEpoch"
+        })
         val provider = CameraTunnelProvider(context, p.method, p.config.getString("name"), store,
             nativeDirectory, nativeLibrary).also { run.provider = it }
         provider.observeFailures { result -> execute(p, run) { providerResult(p, run, result) } }
@@ -525,7 +547,7 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
 
     private fun providerResult(p: Profile, run: Run, result: CameraTunnelResult) {
         result.errorCode?.let { throw RuntimeFailure(it,
-            IllegalStateException(result.errorDetail ?: "native provider returned $it without detail"), result.networkFailure) }
+            IllegalStateException(result.errorDetail ?: "native provider returned $it without detail"), result.networkFailure, result.blockedIp) }
         for (address in listOfNotNull(result.address, result.loginUrl)) {
             val uri = URI(address)
             require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null)
@@ -546,7 +568,12 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
                 save(p); p.login = null; p.authorizationRequest = 0
                 start(p, run)
             }
-            "serving" -> { p.phase = "ready"; p.url = result.address; p.login = null }
+            "serving" -> {
+                if (p.phase != "ready") CameraViewingDiagnostics.verbose("tunnel_ready", p.method, {
+                    "generation=${run.generation} epoch=$networkEpoch"
+                })
+                p.phase = "ready"; p.url = result.address; p.login = null
+            }
             else -> throw RuntimeFailure("not_authorized")
         }
         publish()
@@ -1210,6 +1237,7 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
     }
     private fun stop(p: Profile, awaitNetworkClose: Boolean = false) {
         p.retryOnNetwork = false
+        p.blockedIp = null
         p.startPending = false
         p.startInteractive = false
         val run = p.run
@@ -1378,10 +1406,20 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
                 capabilities?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) != true
             p.retryOnNetwork = enabled && p.authorized && !p.pendingRevoke &&
                 ((failure as? RuntimeFailure)?.networkFailure == true || offlineTimeout)
-            if (p.retryOnNetwork && p.attemptPins.any { it !in currentPins() }) {
+            p.blockedIp = (failure as? RuntimeFailure)?.blockedIp
+            if (p.method == "vdo" && p.retryOnNetwork && p.attemptPins.any { it !in currentPins() }) {
                 // The release notification can race a failed connect. Consume this edge once.
                 egressReconnect.add(p.method)
                 apn3.retryAfterUnpin()
+            } else if (p.retryOnNetwork && p.method != "vdo" && p.run == null) {
+                val generation = p.generation
+                // A route or DNS change may have arrived while this attempt was still running.
+                execute(p) {
+                    if (p.generation != generation || !enabled || !p.retryOnNetwork || p.run != null ||
+                        p.pendingRevoke || !p.authorized) return@execute
+                    if (recovered(p) && egressReady(p)) connect(p, false)
+                    else if (p.lastNetworkRetry != networkEpoch) activeNetwork?.let { retryStoppedProfiles(it, "late_failure") }
+                }
             }
             CameraViewingDiagnostics.detail("network_retry_decision", p.method,
                 "generation=${p.generation} error=$code retry=${p.retryOnNetwork} " +
@@ -1451,7 +1489,7 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
         }
     }
     private class RuntimeFailure(val code: String, cause: Throwable? = null,
-        val networkFailure: Boolean = false) : Exception(code, cause)
+        val networkFailure: Boolean = false, val blockedIp: String? = null) : Exception(code, cause)
     companion object {
         private val METHODS = listOf("vdo", "tailscale", "zrok")
         private fun randomProof() = ByteArray(32).also(SecureRandom()::nextBytes)

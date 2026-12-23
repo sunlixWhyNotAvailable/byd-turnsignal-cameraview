@@ -13,6 +13,10 @@ import android.view.Display
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.Window
+import androidx.core.view.doOnPreDraw
+import android.os.SystemClock
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
 import androidx.activity.ComponentDialog
@@ -25,31 +29,98 @@ internal class TabletStatusStrip(private val owner: AccessibilityService) {
     private var strip: View? = null
     private val windows get() = owner.getSystemService(WindowManager::class.java)
 
-    fun show(height: Int) {
-        if (height <= 0) { hide(); return }
-        if (strip?.layoutParams?.height == height) return
+    private var expectedWidth = 0
+    private var expectedHeight = 0
+    private var lastBounds = ""
+    private var report: ((Boolean) -> Unit)? = null
+
+    companion object {
+        fun deactivate(view: View): LayoutParams {
+            view.visibility = View.GONE
+            return (view.layoutParams as LayoutParams).apply {
+                alpha = 0f
+                flags = flags or LayoutParams.FLAG_NOT_TOUCHABLE
+            }
+        }
+
+        fun covers(attached: Boolean, left: Int, top: Int, width: Int, height: Int,
+            expectedWidth: Int, expectedHeight: Int) = attached && expectedWidth > 0 && expectedHeight > 0 &&
+            left <= 0 && top <= 0 && width + left >= expectedWidth && height + top >= expectedHeight
+    }
+
+    private fun checkBounds(view: View) {
+        if (strip !== view) return
+        val xy = IntArray(2)
+        view.getLocationOnScreen(xy)
+        val attached = view.isAttachedToWindow && view.isShown
+        val bounds = "attached=$attached left=${xy[0]} top=${xy[1]} width=${view.width} height=${view.height}" +
+            " expected=${expectedWidth}x$expectedHeight"
+        if (lastBounds == bounds) return
+        lastBounds = bounds
+        TabletAccess.event("strip_bounds", bounds)
+        report?.invoke(covers(attached, xy[0], xy[1], view.width, view.height, expectedWidth, expectedHeight))
+    }
+
+    fun show(width: Int, height: Int, onCoverage: (Boolean) -> Unit) {
+        if (height <= 0 || width <= 0) {
+            hide()
+            TabletAccess.event("strip_missing_insets", "width=$width height=$height")
+            onCoverage(false)
+            return
+        }
+        report = onCoverage
+        val current = strip
+        if (current?.parent != null && current.visibility == View.VISIBLE &&
+            expectedWidth == width && expectedHeight == height) return
+        expectedWidth = width
+        expectedHeight = height
+        lastBounds = ""
         val params = LayoutParams(LayoutParams.MATCH_PARENT, height, LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.OPAQUE).apply {
             gravity = Gravity.TOP or Gravity.START
             if (Build.VERSION.SDK_INT >= 30) setFitInsetsTypes(0)
         }
-        val current = strip
-        if (current != null) windows.updateViewLayout(current, params)
-        else {
+        if (current?.parent != null) {
+            windows.updateViewLayout(current, params)
+            current.visibility = View.VISIBLE
+            current.doOnPreDraw { checkBounds(current) }
+        } else {
             val view = View(owner).apply {
                 setBackgroundColor(android.graphics.Color.BLACK)
                 isClickable = true
                 isSoundEffectsEnabled = false
+                addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> checkBounds(v) }
+                addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                    override fun onViewAttachedToWindow(v: View) = Unit
+                    override fun onViewDetachedFromWindow(v: View) {
+                        if (strip === v) {
+                            strip = null
+                            report?.invoke(false)
+                        }
+                    }
+                })
             }
             windows.addView(view, params)
             strip = view
+            view.doOnPreDraw { checkBounds(view) }
         }
     }
 
     fun hide() {
+        report = null
         val current = strip ?: return
         try { windows.removeViewImmediate(current) }
-        catch (error: RuntimeException) { TabletAccess.failure("remove status strip", error) }
+        catch (error: RuntimeException) {
+            if (current.parent != null) {
+                try {
+                    windows.updateViewLayout(current, deactivate(current))
+                } catch (fallback: RuntimeException) {
+                    error.addSuppressed(fallback)
+                }
+            }
+            TabletAccess.failure("remove status strip", error)
+        }
+        TabletAccess.event("strip_removed", "detached=${current.parent == null}")
         if (current.parent == null) strip = null
     }
 }
@@ -96,27 +167,117 @@ internal class TabletWindows(private val app: android.app.Application) {
         }
     }
 
+    private var paused = false
+    private var covered: Boolean? = null
+    private var controlsBars: Boolean? = null
+    private var warned = false
+    private var removeControlsListener: (() -> Unit)? = null
+
+    private fun checkShade() {
+        if (paused || cover == null) return
+        if ((covered == false || controlsBars == false) && !warned) {
+            warned = true
+            TabletAccess.event("shade_unavailable", "coverage=$covered control=$controlsBars")
+            TabletAccess.notice(R.string.tablet_shade_warning)
+        } else if (covered == true && controlsBars == true) warned = false
+    }
+
+    @androidx.annotation.RequiresApi(30)
+    private fun watchControls(dialog: ComponentDialog) {
+        val controller = checkNotNull(dialog.window!!.insetsController)
+        controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        val listener = WindowInsetsController.OnControllableInsetsChangedListener { _, types ->
+            if (cover === dialog && !paused) {
+                val owned = types and WindowInsets.Type.statusBars() != 0
+                if (controlsBars != owned) {
+                    controlsBars = owned
+                    TabletAccess.event("status_control", "controlled=$owned")
+                    dialog.window!!.decorView.postOnAnimation { if (cover === dialog) checkShade() }
+                }
+            }
+        }
+        controller.addOnControllableInsetsChangedListener(listener)
+        removeControlsListener = { controller.removeOnControllableInsetsChangedListener(listener) }
+    }
+
+    private fun releaseStrip() {
+        try { removeControlsListener?.invoke() }
+        catch (error: RuntimeException) { TabletAccess.failure("release lock bar listener", error) }
+        removeControlsListener = null
+        owner?.tabletStrip?.hide()
+        controlsBars = null
+        covered = null
+    }
+
+    private fun applyCoverState(window: Window) {
+        // The OEM Activity can be below an app overlay. Keep the surface warm but transparent and inert.
+        window.attributes = window.attributes.apply {
+            val passThrough = LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_NOT_TOUCHABLE
+            flags = if (paused) flags or passThrough else flags and passThrough.inv()
+            alpha = if (paused) 0f else 1f
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun presented(dialog: ComponentDialog, started: Long) {
+        val decor = dialog.window!!.decorView
+        try {
+            if (Build.VERSION.SDK_INT >= 30) watchControls(dialog)
+            else decor.systemUiVisibility = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+        } catch (error: RuntimeException) {
+            TabletAccess.failure("set lock system bars behavior", error)
+            controlsBars = false
+        }
+        decor.requestApplyInsets()
+        decor.doOnPreDraw {
+            if (cover !== dialog || paused) return@doOnPreDraw
+            TabletAccess.event("cover_shown", "attached=${decor.isAttachedToWindow} size=${decor.width}x${decor.height}")
+            if (DiagnosticLogPolicy.extended()) TabletAccess.event("cover_timing",
+                "to_draw_ms=${SystemClock.elapsedRealtime() - started}")
+            checkShade()
+        }
+        decor.invalidate()
+    }
+
     fun show(service: WeatherRefreshAccessibilityService, lock: TabletSession,
         submit: (String, Boolean) -> Boolean?, failed: () -> Unit) {
         if (owner === service && visibility != null) return
         dismiss()
         owner = service
         // This receiver must also work before the camera helper has reconnected.
-        visibility = OemCameraVisibilityRuntime(app, main, { known, pano, _ ->
+        val runtime = OemCameraVisibilityRuntime(app, main, { known, pano, source ->
             if (owner === service && TabletAccess.session === lock) {
                 TabletAccess.checkExpiry()
                 if (TabletAccess.session !== lock) return@OemCameraVisibilityRuntime
-                if (known && pano || cameras.isNotEmpty()) hideCover()
-                else if (cover == null) open(service, lock, submit, failed)
+                val pause = known && pano || cameras.isNotEmpty()
+                val dialog = cover
+                if (dialog == null || paused != pause) {
+                    val started = SystemClock.elapsedRealtime()
+                    paused = pause
+                    if (pause) {
+                        TabletAccess.event("camera_pause", "pano=$pano legacy=${cameras.isNotEmpty()} source=$source")
+                        releaseStrip()
+                    } else if (dialog != null) TabletAccess.event("camera_resume", "source=$source")
+                    if (dialog == null) open(service, lock, submit, failed, started)
+                    else try {
+                        applyCoverState(checkNotNull(dialog.window))
+                        if (!paused) presented(dialog, started)
+                    } catch (error: RuntimeException) {
+                        TabletAccess.failure("switch lock camera priority", error)
+                        failed()
+                    }
+                }
             }
         }, { kind, fields ->
             if (fields.contains("error")) AvasRecoveryJournal.event(app, kind, *fields)
-        }).also { it.start() }
+        })
+        visibility = runtime
+        runtime.start()
     }
 
     @Suppress("DEPRECATION")
     private fun open(service: WeatherRefreshAccessibilityService, lock: TabletSession,
-        submit: (String, Boolean) -> Boolean?, failed: () -> Unit) {
+        submit: (String, Boolean) -> Boolean?, failed: () -> Unit, started: Long) {
         try {
             val context = windowContext(checkNotNull(display))
             val dialog = ComponentDialog(context, android.R.style.Theme_Material_NoActionBar)
@@ -129,6 +290,7 @@ internal class TabletWindows(private val app: android.app.Application) {
                 window.setDecorFitsSystemWindows(false)
                 window.attributes = window.attributes.apply { setFitInsetsTypes(0) }
             }
+            applyCoverState(window)
             window.setLayout(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
             val wallpaper = TabletWallpaperState(app, TabletAccess.prefs)
             val strings = TabletAccess.strings()
@@ -136,21 +298,29 @@ internal class TabletWindows(private val app: android.app.Application) {
             val content = ComposeView(dialog.context)
             content.setContent { TabletLockScreen(lock, wallpaper, colors, strings, submit) }
             window.decorView.setOnApplyWindowInsetsListener { view, insets ->
-                if (cover === dialog) try {
+                if (cover === dialog && !paused) try {
                     val top = if (Build.VERSION.SDK_INT >= 30)
                         insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top
                     else insets.stableInsetTop
-                    service.tabletStrip.show(top)
+                    val size = android.graphics.Point()
+                    display?.getRealSize(size)
+                    service.tabletStrip.show(size.x, top) { ok ->
+                        if (cover === dialog && !paused) {
+                            covered = ok
+                            checkShade()
+                        }
+                    }
                 } catch (error: RuntimeException) {
                     TabletAccess.failure("attach status strip", error)
-                    main.post { if (cover === dialog) failed() }
+                    covered = false
+                    checkShade()
                 }
                 view.onApplyWindowInsets(insets)
             }
             dialog.setContentView(content)
             cover = dialog
             dialog.show()
-            window.decorView.requestApplyInsets()
+            if (!paused) presented(dialog, started)
         } catch (error: RuntimeException) {
             TabletAccess.failure("show lock screen", error)
             failed()
@@ -158,7 +328,9 @@ internal class TabletWindows(private val app: android.app.Application) {
     }
 
     private fun hideCover() {
-        owner?.tabletStrip?.hide()
+        releaseStrip()
+        warned = false
+        paused = false
         val old = cover
         cover = null
         try { old?.dismiss() }

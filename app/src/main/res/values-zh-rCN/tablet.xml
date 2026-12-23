@@ -3,7 +3,7 @@
     <string name="tablet_service">"维修模式"</string>
     <string name="tablet_safe">"安全模式"</string>
     <string name="tablet_risky">"高风险模式"</string>
-    <string name="tablet_conditions">"仅当车辆停稳、处于 P 挡且 Extend 无障碍服务已连接时，才能锁定平板。切换挡位不会解锁。"</string>
+    <string name="tablet_conditions">"锁定平板需要设置 PIN、连接 Extend 无障碍服务并允许显示在其他应用上层。换挡不会解除锁定。"</string>
     <string name="tablet_safe_hint">"输入 PIN 码即可解锁。重启平板、将车辆断电后重新上电或 Extend 异常退出时也会解锁。无障碍服务断开时也会解锁。"</string>
     <string name="tablet_risky_hint">"重启 Extend、平板或车辆后，锁定将恢复并持续至原定结束时间。请保存一次性恢复码。如果没有 PIN 码或恢复码，需等待锁定到期。"</string>
     <string name="tablet_lock_behavior">"全景影像和摄像头画面会显示在锁屏画面上方，其他悬浮窗会隐藏。移动侦测录像和远程查看仍可使用。无障碍服务断开后，锁屏画面会消失。"</string>
@@ -28,7 +28,7 @@
     <string name="tablet_widget_gestures">"拖动锁形图标可移动悬浮窗，位置会自动保存。"</string>
     <string name="tablet_widget_error">"无法显示锁定悬浮窗。请查看Extend日志。"</string>
     <string name="tablet_confirm_setup">"设置 PIN 码？"</string>
-    <string name="tablet_no_pin">"锁定前请先在 Extend 设置 PIN 码。"</string>
+    <string name="tablet_no_pin">"锁定前请先设置 PIN 码。"</string>
     <string name="tablet_confirm_lock">"锁定平板？"</string>
     <string name="tablet_confirm_timed">"高风险模式，锁定 %1$d 小时。重启后仍保持锁定。锁定前Extend将显示恢复码。"</string>
     <string name="tablet_recovery">"恢复码"</string>
@@ -59,8 +59,11 @@
     <string name="tablet_image_only">"只显示图片，不显示文字"</string>
     <string name="tablet_tap_hint">"轻触锁屏背景的任意位置即可输入 PIN 码。"</string>
     <string name="tablet_backspace">"删除最后一位数字"</string>
-    <string name="tablet_not_ready">"无法锁定。请检查无障碍服务、P 挡和车速为 0 公里/小时的信号。"</string>
+    <string name="tablet_not_ready">"Extend 无障碍服务已断开。"</string>
+    <string name="tablet_overlay_denied">"Extend 没有在其他应用上层显示的权限。"</string>
+    <string name="tablet_prompt_changed">"锁定设置已更改，请重新确认锁定。"</string>
+    <string name="tablet_shade_warning">"平板已锁定，但仍可能可以下拉通知栏。"</string>
     <string name="tablet_vin_error">"无法读取 VIN。请查看 Extend 日志。"</string>
     <string name="tablet_storage_error">"无法访问安全存储。"</string>
-    <string name="tablet_window_error">"无法显示锁屏。请检查悬浮窗权限和 Extend 日志。"</string>
+    <string name="tablet_window_error">"无法显示锁屏界面。请查看 Extend 日志。"</string>
 </resources>

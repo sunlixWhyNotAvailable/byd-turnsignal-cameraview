@@ -8,7 +8,6 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.security.MessageDigest
 import java.security.SecureRandom
-import org.json.JSONObject
 
 // Belongs to the lock session, not to an individual keypad or its 10-second idle timer.
 internal data class PinAttempts(val failures: Int = 0, val blockedUntil: Long = 0L) {
@@ -107,55 +106,37 @@ internal class TabletSession(val until: Long = 0L, private val recovery: String?
 
 // Retain the unfinished prompt across Activity recreation, never in saved state or preferences.
 internal class TabletLockPrompt {
-    var confirm by mutableStateOf(false)
+    var widget by mutableStateOf(false)
+    var sharing = false
+    var shareFinished: (() -> Unit)? = null
     var code by mutableStateOf<String?>(null)
         private set
 
+    fun finishShare() {
+        val callback = shareFinished
+        shareFinished = null
+        sharing = false
+        callback?.invoke()
+    }
+
     fun prepare(pin: String) {
-        confirm = false
         if (code == null) code = TabletSession.newCode(pin)
     }
 
     fun clear() {
-        confirm = false
+        widget = false
+        sharing = false
+        shareFinished = null
         code = null
     }
 }
 
-internal class TabletParkingState {
-    private var connection = -1L
-    private var attachedAt = -1L
-    private var parked = false
-    private var stoppedAt = -1L
-
-    @Synchronized fun reset() {
-        connection = -1L
-        attachedAt = -1L
-        parked = false
-        stoppedAt = -1L
-    }
-
-    @Synchronized fun accept(kind: String, event: JSONObject) {
-        val source = event.optLong("process_session", -1L)
-        val sequence = event.optLong("event_sequence", -1L)
-        if (kind == "shell_callback_registered") {
-            reset()
-            connection = source
-            attachedAt = sequence
-            return
-        }
-        if (source < 0 || source != connection || attachedAt < 0 || sequence <= attachedAt) return
-        when (kind) {
-            "reverse_gear_state" -> parked = event.optBoolean("valid") && event.optBoolean("registered") &&
-                event.optBoolean("listener_ok") && event.opt("raw") == ReverseGearSessionPolicy.RAW_PARK
-            "reverse_gear_listener" -> if (!event.optBoolean("listener_ok") || !event.optBoolean("registered")) parked = false
-            "vehicle_state" -> stoppedAt = if (event.optBoolean("valid") &&
-                (event.opt("speed_kph") as? Number)?.toDouble() == 0.0) event.optLong("t_ms", -1L) else -1L
-            "telemetry_stopped" -> stoppedAt = -1L
-        }
-    }
-
-    // Gear is edge-triggered. Speed is published every 200 ms.
-    @Synchronized fun canStart(connected: Boolean, now: Long) =
-        connected && parked && stoppedAt >= 0 && now - stoppedAt in 0L..500L
+internal fun tabletLockRefusal(ready: Boolean, active: Boolean, pin: String,
+    serviceConnected: Boolean, overlayAllowed: Boolean): Int? = when {
+    !ready -> R.string.tablet_storage_error
+    active -> R.string.tablet_locked
+    !TabletSession.validPin(pin) -> R.string.tablet_no_pin
+    !serviceConnected -> R.string.tablet_not_ready
+    !overlayAllowed -> R.string.tablet_overlay_denied
+    else -> null
 }

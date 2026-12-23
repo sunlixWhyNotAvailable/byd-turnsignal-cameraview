@@ -58,32 +58,43 @@ internal fun LockConfirmation(p: UiPalette, s: UiStrings, setup: Boolean, onNo: 
 @Composable
 internal fun RecoveryCodeDialog(code: String, p: UiPalette, s: UiStrings, onCancel: () -> Unit, onLock: () -> Unit) {
     val context = LocalContext.current
+    Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false,
+        securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn)) {
+        RecoveryCodePanel(code, p, s, onCancel, onLock) {
+            context.startActivity(recoveryChooser(code, s.resource(R.string.share)))
+        }
+    }
+}
+
+internal fun recoveryChooser(code: String, title: String): Intent = Intent.createChooser(
+    Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, code), title)
+
+@Composable
+internal fun RecoveryCodePanel(code: String, p: UiPalette, s: UiStrings,
+    onCancel: () -> Unit, onLock: () -> Unit, onShare: () -> Unit) {
     var shareFailed by remember(code) { mutableStateOf(false) }
     val share = s.resource(R.string.share)
-    Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn)) {
-        LockPanel(p, s.resource(R.string.tablet_recovery)) {
-            Text(s.resource(R.string.tablet_code_hint), color = p.text, fontSize = 16.sp, lineHeight = 22.sp)
-            Box(Modifier.fillMaxWidth().background(p.field, RoundedCornerShape(8.dp))
-                .padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
-                Text(code, color = p.text, fontSize = 30.sp, fontFamily = FontFamily.Monospace, letterSpacing = 4.sp)
-            }
-            Text(s.resource(R.string.tablet_recovery_reset), color = p.yellow, fontSize = 15.sp)
-            if (shareFailed) Text(s.resource(R.string.tablet_code_share_error), color = p.red, fontSize = 14.sp)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                ActionButton(s.resource(R.string.cancel), colors = p, modifier = Modifier.weight(1f), onClick = onCancel)
-                ActionButton(share, p, Modifier.weight(1.25f), icon = Icons.Outlined.Share) {
-                    shareFailed = false
-                    try {
-                        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, code)
-                        context.startActivity(Intent.createChooser(send, share))
-                    } catch (error: RuntimeException) {
-                        TabletAccess.failure("Open recovery share chooser", error)
-                        shareFailed = true
-                    }
+    LockPanel(p, s.resource(R.string.tablet_recovery)) {
+        Text(s.resource(R.string.tablet_code_hint), color = p.text, fontSize = 16.sp, lineHeight = 22.sp)
+        Box(Modifier.fillMaxWidth().background(p.field, RoundedCornerShape(8.dp))
+            .padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
+            Text(code, color = p.text, fontSize = 30.sp, fontFamily = FontFamily.Monospace, letterSpacing = 4.sp)
+        }
+        Text(s.resource(R.string.tablet_recovery_reset), color = p.yellow, fontSize = 15.sp)
+        if (shareFailed) Text(s.resource(R.string.tablet_code_share_error), color = p.red, fontSize = 14.sp)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ActionButton(s.resource(R.string.cancel), colors = p, modifier = Modifier.weight(1f), onClick = onCancel)
+            ActionButton(share, p, Modifier.weight(1.25f), icon = Icons.Outlined.Share) {
+                shareFailed = false
+                try {
+                    onShare()
+                } catch (error: RuntimeException) {
+                    TabletAccess.failure("Open recovery share chooser", error)
+                    shareFailed = true
                 }
-                ActionButton(s.resource(R.string.tablet_start), colors = p, modifier = Modifier.weight(1.2f),
-                    primary = true, onClick = onLock)
             }
+            ActionButton(s.resource(R.string.tablet_start), colors = p, modifier = Modifier.weight(1.2f),
+                primary = true, onClick = onLock)
         }
     }
 }

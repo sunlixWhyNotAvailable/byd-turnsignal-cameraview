@@ -8,6 +8,7 @@ import android.os.*;
 import android.os.Process;
 import android.system.Os;
 import com.byd.extend.remote.CameraViewingDiagnostics;
+import com.byd.extend.remote.tunnel.CameraTunnelProvider;
 import java.io.*;
 import java.lang.reflect.*;
 import java.net.*;
@@ -74,6 +75,12 @@ public final class Apn3Network implements AutoCloseable {
     private final Object socketLock = new Object();
     private Apn3Link link;
     private volatile Set<String> pinned = Collections.emptySet();
+    // Null means the registry still needs validation. Never treat a failed read as an empty registry.
+    private volatile Set<String> nativePins = Collections.emptySet();
+    private final Set<String> requestedPins = ConcurrentHashMap.newKeySet();
+    private volatile long registryChange;
+    private volatile TunnelPath tunnelPath;
+    private boolean queued;
     private volatile boolean switching, retainUntilExit;
     private final Set<DatagramSocket> dnsSockets = new HashSet<>();
     private final Set<okhttp3.Call> turnCalls = new HashSet<>();
@@ -211,6 +218,11 @@ public final class Apn3Network implements AutoCloseable {
                     if (!Apn3Store.FILE.equals(path)) return;
                     synchronized (Apn3Network.this) {
                         if (closed) return;
+                        if (routes == null && !active && !switching) {
+                            invalidatePins();
+                            schedule();
+                            return;
+                        }
                         worker.execute(() -> {
                             try { if (!closed && store.changed()) schedule(); }
                             catch (Exception failure) { failure("registry_watch", failure); schedule(); }
@@ -333,6 +345,7 @@ public final class Apn3Network implements AutoCloseable {
                     + " previous_generation=" + previousRequest + " " + diagnosticState();
         }
         startAllowed = false;
+        tunnelPath = null;
         if (value != 2) setActive(false, "configure_mode_" + value);
         schedule();
         event("configuration", configuration);
@@ -342,12 +355,62 @@ public final class Apn3Network implements AutoCloseable {
         if (viewingEnabled == value) return;
         synchronized (diagnosticLock) { viewingEnabled = value; }
         if (mode == 2) startAllowed = false;
+        if (!value) tunnelPath = null;
         if (!value) setActive(false, "viewing_disabled");
         schedule();
         event("viewing_enabled", "enabled=" + value + " " + diagnosticSnapshot());
     }
     public boolean ready() { return active; }
     public boolean canStart() { return startAllowed && !closed && !switching; }
+    static final class TunnelPath {
+        final long generation;
+        final int power;
+        final String path;
+        private final String link;
+
+        TunnelPath(long generation, int power, String path, String link) {
+            this.generation = generation;
+            this.power = power;
+            this.path = path;
+            this.link = link;
+        }
+
+        boolean matches(TunnelPath current) {
+            return generation == current.generation && power == current.power && path != null
+                    && path.equals(current.path) && link.equals(current.link);
+        }
+    }
+
+    public boolean tunnelReady() {
+        return !closed && !switching && viewingEnabled && (active ? canStart()
+                : nativePins != null && (mode != 2 ? canStart() : tunnelPath != null));
+    }
+
+    // Called only for an actual zrok/Tailscale attempt, never for a running stream.
+    public boolean canStartTunnel() {
+        if (!tunnelReady()) return false;
+        if (active || mode != 2) return canStart();
+        TunnelPath expected = tunnelPath;
+        try {
+            if (expected != null && expected.matches(readTunnelPath(request))
+                    && expected == tunnelPath && tunnelReady()) return true;
+            schedule();
+        } catch (Exception error) { failure("tunnel_start_path", error); }
+        return false;
+    }
+
+    public static boolean validDestination(String address) { return Apn3Link.ipv4(address); }
+
+    public boolean nativePinned(String address) {
+        Set<String> pins = nativePins;
+        return !active && (pins == null || pins.contains(address));
+    }
+
+    public String tunnelNetwork() {
+        TunnelPath current = tunnelPath;
+        return active ? "apn3" : current == null ? "" : current.path;
+    }
+
     public static boolean usingApn3() { Apn3Network n = current; return n != null && n.active; }
 
     private String diagnosticState() {
@@ -388,9 +451,10 @@ public final class Apn3Network implements AutoCloseable {
         if (transition != null) event("eligibility", transition);
         return allowed;
     }
-    private boolean ordinary(boolean available, String reason) {
-        synchronized (diagnosticLock) { ordinaryReason = reason; }
-        return available;
+    private String ordinaryPath() throws Exception {
+        String path = readOrdinaryPath(null);
+        synchronized (diagnosticLock) { ordinaryReason = path == null ? "none" : path; }
+        return path;
     }
     private void observePowerValue(int value, String origin) {
         synchronized (diagnosticLock) {
@@ -403,17 +467,29 @@ public final class Apn3Network implements AutoCloseable {
     private synchronized void schedule() {
         if (closed || !initialized) return;
         wakeRevision++;
+        if (queued) return;
+        queued = true;
         if (timer != null) timer.cancel(false);
         timer = worker.schedule(this::reconcile, 0, TimeUnit.MILLISECONDS);
     }
 
     private void reconcile() {
         final long revision;
-        synchronized (this) { if (closed) return; revision = wakeRevision; }
-        boolean ordinary = mode != 2;
+        final long generation;
+        final int requestedMode;
+        synchronized (this) {
+            if (closed) return;
+            queued = false;
+            revision = wakeRevision;
+            generation = request;
+            requestedMode = mode;
+        }
+        boolean ordinary = requestedMode != 2;
+        int power = -1;
+        long started = SystemClock.elapsedRealtime();
         String operation = "ordinary_network";
         try {
-            if (mode == 2) ordinary = ordinaryAvailable();
+            if (requestedMode == 2) ordinary = ordinaryPath() != null;
             if (mode == 2 || receipt.exists() || Files.exists(SHARED.resolve(Apn3Store.FILE))) {
                 operation = "initialize";
                 initialize();
@@ -426,7 +502,7 @@ public final class Apn3Network implements AutoCloseable {
                 operation = "capability";
                 if (!checkCapability()) { gate(false, "capability_obsolete"); return; }
                 operation = "eligibility";
-                int power = MotionScreenControl.readPowerRaw();
+                power = MotionScreenControl.readPowerRaw();
                 observePowerValue(power, "get");
                 if (power != 0) offSince = -1;
                 else if (offSince < 0) offSince = SystemClock.elapsedRealtime();
@@ -449,6 +525,8 @@ public final class Apn3Network implements AutoCloseable {
                 powerSubscription = null;
             }
 
+            if (requestedMode != mode || generation != request) return;
+            if (!ordinary) tunnelPath = null;
             operation = "route_revalidation";
             boolean same = next != null && next.same(link);
             String reason = routes == null ? null : !same ? "network_changed" : !active ? "inactive"
@@ -492,6 +570,8 @@ public final class Apn3Network implements AutoCloseable {
                     return;
                 }
                 pinned = Collections.emptySet();
+                nativePins = Collections.emptySet();
+                requestedPins.clear();
                 announcedActive = true;
                 setActive(true, "reconcile_ready");
                 switching = false;
@@ -500,16 +580,33 @@ public final class Apn3Network implements AutoCloseable {
                 operation = "idle_recovery";
                 Apn3Routes idle = newSession();
                 idle.recover();
-                if (ordinary) refreshPinned(idle);
+                // A link can appear during release without a ConnectivityManager callback.
+                operation = "post_release_path";
+                TunnelPath expected = requestedMode == 2 ? readTunnelPath(generation) : null;
+                if (closed || requestedMode != mode || generation != request) return;
+                if (expected != null && (power != expected.power || ordinary && expected.path == null)) {
+                    tunnelPath = null;
+                    startAllowed = false;
+                    schedule();
+                    return;
+                }
+                if (ordinary || expected != null && expected.path != null) {
+                    operation = "ordinary_pins";
+                    if (!refreshPinned(idle, expected, started)) return;
+                }
             }
             startAllowed = (ordinary || active) && !switching;
             lastFailure = null;
         } catch (Throwable error) {
             startAllowed = false;
+            tunnelPath = null;
+            if (!active && store != null) invalidatePins();
             failure("reconcile_" + operation, error);
             try {
                 retire("reconcile_error operation=" + operation);
-                if (ordinary && store != null) refreshPinned(newSession());
+                if (ordinary && store != null && routes == null && !"ordinary_pins".equals(operation)) {
+                    refreshPinned(newSession(), null, started);
+                }
             } catch (Exception secondary) {
                 error.addSuppressed(secondary);
                 failure("cleanup_after_failure", error);
@@ -535,6 +632,7 @@ public final class Apn3Network implements AutoCloseable {
 
     private void stopConsumers() {
         startAllowed = false;
+        tunnelPath = null;
         switching = true;
         drainPending = true;
         cancelLookups();
@@ -553,11 +651,59 @@ public final class Apn3Network implements AutoCloseable {
         }
     }
 
-    private void refreshPinned(Apn3Routes idle) throws Exception {
-        Set<String> current = idle.pinned();
-        if (current.equals(pinned)) return;
-        pinned = current;
-        event("pinned", "unavailable_destinations=" + current);
+    private synchronized void invalidatePins() {
+        registryChange++;
+        nativePins = null;
+        CameraTunnelProvider.notifyNetworkChanged();
+    }
+
+    private boolean refreshPinned(Apn3Routes idle, TunnelPath expected, long started) throws Exception {
+        long version = registryChange;
+        Apn3Routes.PinScan scan = idle.pinScan();
+        Set<String> provisional = ConcurrentHashMap.newKeySet();
+        provisional.addAll(scan.blocked());
+        synchronized (this) {
+            if (version != registryChange || closed) return false;
+            if (expected != null && (mode != 2 || request != expected.generation)) return false;
+            if (nativePins != null && !nativePins.containsAll(provisional)) {
+                nativePins = null;
+                CameraTunnelProvider.notifyNetworkChanged();
+            }
+            nativePins = provisional;
+            requestedPins.retainAll(provisional);
+            tunnelPath = expected;
+        }
+        if (expected != null && viewingEnabled) {
+            CameraViewingDiagnostics.verbose("apn3_tunnel_start", "cellular", () ->
+                    "generation=" + expected.generation + " power=" + expected.power + " path=" + expected.path
+                    + " pending=" + provisional.size() + " elapsed_ms=" + (SystemClock.elapsedRealtime() - started));
+            listener.accept(status, false);
+        }
+        String address;
+        while ((address = scan.next(requestedPins)) != null) {
+            if (closed || version != registryChange || expected != null && expected != tunnelPath) return false;
+            if (scan.check(address)) {
+                synchronized (this) {
+                    if (version != registryChange || closed) return false;
+                    provisional.remove(address);
+                }
+                if (requestedPins.remove(address) && !closed) listener.accept(status, false);
+            }
+        }
+        Set<String> current = scan.finish();
+        synchronized (this) {
+            if (version != registryChange || closed) return false;
+            if (!current.equals(nativePins)) {
+                invalidatePins();
+                schedule();
+                return false;
+            }
+        }
+        if (!current.equals(pinned)) {
+            pinned = current;
+            event("pinned", "unavailable_destinations=" + current);
+        }
+        return true;
     }
 
     private void observePower() {
@@ -650,21 +796,49 @@ public final class Apn3Network implements AutoCloseable {
         return true;
     }
 
+    private TunnelPath readTunnelPath(long generation) throws Exception {
+        int power = MotionScreenControl.readPowerRaw();
+        StringBuilder identity = new StringBuilder();
+        String path = readOrdinaryPath(identity);
+        return new TunnelPath(generation, power, path, identity.toString());
+    }
+
+    // Only capture address/DNS identity for the selected uplink, and keep it out of diagnostics.
+    private static void describeLink(StringBuilder identity, Network network, LinkProperties properties) {
+        identity.append(network);
+        if (properties != null) identity.append(properties.getLinkAddresses()).append(properties.getDnsServers());
+    }
+
     @SuppressWarnings("deprecation")
-    private boolean ordinaryAvailable() throws Exception {
+    private String readOrdinaryPath(StringBuilder identity) throws Exception {
         ConnectivityManager manager = connectivity();
         NetworkInfo wifi = manager.getNetworkInfo(ConnectivityManager.TYPE_WIFI);
-        if (wifi != null && wifi.isConnected()) return ordinary(true, "wifi_info_connected");
-        for (Network network : manager.getAllNetworks()) {
+        boolean connected = wifi != null && wifi.isConnected();
+        if (connected && identity == null) return "wifi_info_connected";
+        Network[] networks = manager.getAllNetworks();
+        for (Network network : networks) {
             NetworkCapabilities c = manager.getNetworkCapabilities(network);
-            if (c != null && c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))
-                return ordinary(true, "wifi_network network=" + network);
+            if (c != null && c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                if (identity != null) describeLink(identity, network, manager.getLinkProperties(network));
+                return "wifi_network network=" + network;
+            }
         }
+        if (connected) return "wifi_info_connected";
         String apn2 = property("net.lte.apn2.ifname");
-        NetworkInterface apn2Device = apn2.isEmpty() ? null : NetworkInterface.getByName(apn2);
-        if (apn2Device != null && apn2Device.isUp()) return ordinary(true, "apn2_interface_up iface=" + apn2);
-        if ("connect".equals(property("net.lte.apn2.real_state"))) return ordinary(true, "apn2_property_connect iface=" + apn2);
-        return ordinary(false, "none");
+        NetworkInterface device = apn2.isEmpty() ? null : NetworkInterface.getByName(apn2);
+        boolean up = device != null && device.isUp();
+        if (!up && !"connect".equals(property("net.lte.apn2.real_state"))) return null;
+        if (identity != null && !apn2.isEmpty()) {
+            if (device != null) identity.append(device.getIndex()).append(addresses(device));
+            for (Network network : networks) {
+                LinkProperties properties = manager.getLinkProperties(network);
+                if (properties != null && apn2.equals(properties.getInterfaceName())) {
+                    describeLink(identity, network, properties);
+                    break;
+                }
+            }
+        }
+        return (up ? "apn2_interface_up iface=" : "apn2_property_connect iface=") + apn2;
     }
 
     private static List<String> addresses(NetworkInterface device) {
@@ -691,7 +865,7 @@ public final class Apn3Network implements AutoCloseable {
 
     private boolean stillAllowed(Apn3Link expected) throws Exception {
         return expected != null && viewingEnabled && !closed && mode == 2
-                && MotionScreenControl.readPowerRaw() == 0 && !ordinaryAvailable()
+                && MotionScreenControl.readPowerRaw() == 0 && ordinaryPath() == null
                 && expected.same(discover(expected.table));
     }
     private static String property(String key) throws Exception {
@@ -957,11 +1131,35 @@ public final class Apn3Network implements AutoCloseable {
     }
     /** JNI callback returns an exact failure string rather than discarding a Java exception. */
     public static String nativeState() { Apn3Network n = current; return n != null && n.active ? n.source : ""; }
+    // The watcher may have fenced the cache while a live tunnel is opening a new socket.
+    private Set<String> pinsForSocket() throws Exception {
+        long version = registryChange;
+        Set<String> pins = nativePins;
+        if (pins != null) return pins;
+        Set<String> snapshot = newSession().pinScan().blocked();
+        synchronized (this) {
+            if (version != registryChange || closed || switching || active)
+                throw new IOException("APN3 registry changed during socket preparation");
+            if (nativePins == null) nativePins = snapshot;
+            return nativePins;
+        }
+    }
+
     public static String prepareNative(String address) {
         Apn3Network n = current;
         if (n == null) return "";
         if (n.switching || n.closed) return "APN3 handover in progress";
-        if (!n.active) return n.pinned.contains(address) ? "Destination still routed through APN3: " + address : "";
+        if (!n.active) {
+            Set<String> pins;
+            try { pins = n.pinsForSocket(); }
+            catch (Exception error) {
+                n.failure("socket_registry", error);
+                return CellularRecovery.diagnosticDetail(error, "apn3_socket_registry");
+            }
+            if (!pins.contains(address)) return "";
+            n.requestedPins.add(address);
+            return "Destination still routed through APN3: " + address;
+        }
         try (Apn3Timing timing = new Apn3Timing()) {
             try { n.ensure(address, false); return ""; }
             finally { CameraViewingDiagnostics.verbose("apn3_native_timing", "cellular", timing::summary); }

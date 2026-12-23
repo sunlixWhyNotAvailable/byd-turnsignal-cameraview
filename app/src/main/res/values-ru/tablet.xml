@@ -3,7 +3,7 @@
     <string name="tablet_service">"Режим обслуживания"</string>
     <string name="tablet_safe">"Безопасный"</string>
     <string name="tablet_risky">"Опасный"</string>
-    <string name="tablet_conditions">"Заблокировать планшет можно только на неподвижном автомобиле в режиме P при подключённой службе специальных возможностей Extend. Смена передачи не снимает блокировку."</string>
+    <string name="tablet_conditions">"Для блокировки нужны PIN, подключённая служба специальных возможностей Extend и разрешение на показ поверх других приложений. Смена передачи не снимает блокировку."</string>
     <string name="tablet_safe_hint">"Введите PIN, чтобы разблокировать планшет. Блокировка также снимается после перезагрузки планшета, выключения и повторного включения автомобиля или аварийного завершения Extend. Отключение службы специальных возможностей также завершает сеанс."</string>
     <string name="tablet_risky_hint">"После перезапуска Extend, планшета или автомобиля блокировка восстановится до конца выбранного срока. Сохраните одноразовый код восстановления. Без PIN или кода придётся ждать до конца срока."</string>
     <string name="tablet_lock_behavior">"Панорама и камеры отображаются поверх заставки. Остальные виджеты скрыты. Запись Motion и удалённый просмотр продолжают работать. При отключении службы специальных возможностей заставка исчезнет."</string>
@@ -28,7 +28,7 @@
     <string name="tablet_widget_gestures">"Перетащите замок в нужное место. Положение сохранится."</string>
     <string name="tablet_widget_error">"Не удалось показать виджет блокировки. Подробности в журнале Extend."</string>
     <string name="tablet_confirm_setup">"Задать PIN?"</string>
-    <string name="tablet_no_pin">"Сначала задайте PIN в Extend."</string>
+    <string name="tablet_no_pin">"Чтобы заблокировать планшет, сначала задайте PIN."</string>
     <string name="tablet_confirm_lock">"Заблокировать планшет?"</string>
     <string name="tablet_confirm_timed">"Опасный режим на %1$d ч. Перезапуск не снимет блокировку. Перед блокировкой Extend покажет код восстановления."</string>
     <string name="tablet_recovery">"Код восстановления"</string>
@@ -59,8 +59,11 @@
     <string name="tablet_image_only">"Только картинка без текста"</string>
     <string name="tablet_tap_hint">"Коснитесь любого места на заставке, чтобы ввести PIN."</string>
     <string name="tablet_backspace">"Стереть последнюю цифру"</string>
-    <string name="tablet_not_ready">"Блокировка недоступна. Проверьте службу специальных возможностей, передачу P и подтверждённую скорость 0 км/ч."</string>
+    <string name="tablet_not_ready">"Служба специальных возможностей Extend отключена."</string>
+    <string name="tablet_overlay_denied">"У Extend нет разрешения на показ поверх других приложений."</string>
+    <string name="tablet_prompt_changed">"Параметры блокировки изменились. Подтвердите блокировку ещё раз."</string>
+    <string name="tablet_shade_warning">"Планшет заблокирован. Шторка уведомлений может оставаться доступной."</string>
     <string name="tablet_vin_error">"Не удалось прочитать VIN. Проверьте журнал Extend."</string>
     <string name="tablet_storage_error">"Нет доступа к защищённому хранилищу."</string>
-    <string name="tablet_window_error">"Не удалось показать заставку. Проверьте разрешение на показ поверх других приложений и журнал Extend."</string>
+    <string name="tablet_window_error">"Не удалось открыть экран блокировки. Подробности в журнале Extend."</string>
 </resources>
