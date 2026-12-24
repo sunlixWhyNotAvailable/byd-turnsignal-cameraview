@@ -98,7 +98,7 @@ public final class ClusterFullscreenControllerTest {
     }
 
     @Test public void sameBuildMustReplaceHelperWithoutLauncherCallback() {
-        assertEquals("protocol_mismatch", TurnSignalShellProtocol.compatibilityError(76, BuildConfig.VERSION_CODE));
+        assertEquals("protocol_mismatch", TurnSignalShellProtocol.compatibilityError(77, BuildConfig.VERSION_CODE));
         assertEquals("", TurnSignalShellProtocol.compatibilityError(TurnSignalShellProtocol.VERSION, BuildConfig.VERSION_CODE));
     }
 
@@ -118,7 +118,8 @@ public final class ClusterFullscreenControllerTest {
             }
         });
         Handler main = new Handler(Looper.getMainLooper());
-        ClusterFullscreenController controller = new ClusterFullscreenController(context, prefs, main,
+        ClusterFullscreenController controller = new ClusterFullscreenController(context, prefs,
+                new DashboardLink(main, (kind, fields) -> {}), main,
                 Binder.getCallingUid(), client::get, (kind, fields) -> {});
         try {
             controller.prepare("warm", false);
@@ -188,7 +189,8 @@ public final class ClusterFullscreenControllerTest {
         };
         java.util.List<String> events = new java.util.concurrent.CopyOnWriteArrayList<>();
         Handler main = new Handler(Looper.getMainLooper());
-        ClusterFullscreenController controller = new ClusterFullscreenController(context, prefs, main,
+        ClusterFullscreenController controller = new ClusterFullscreenController(context, prefs,
+                new DashboardLink(main, (kind, fields) -> {}), main,
                 Binder.getCallingUid(), () -> client, (kind, fields) -> events.add(kind));
         try {
             controller.prepare("bsd", false);
@@ -244,11 +246,11 @@ public final class ClusterFullscreenControllerTest {
                     ClusterSession session = new ClusterSession(alternative, restore);
                     session.initial = original;
                     session.prepare("bsd");
-                    assertEquals(0, session.begin(true));
+                    assertEquals(0, session.begin(true, 0));
                     assertTrue(session.shown("bsd"));
-                    int op = session.begin(true);
+                    int op = session.begin(true, 0);
                     assertEquals(original == 4 ? 0 : alternative ? 16 : 4, op);
-                    assertEquals(0, session.begin(true));
+                    assertEquals(0, session.begin(true, 0));
                     assertArrayEquals(new int[0], session.finish(4)); // no confirmed acquisition
                     session.acquired = op; // explicit input to the return policy
                     assertArrayEquals(alternative ? direct[original == 4 || restore ? original : 0]
@@ -285,10 +287,10 @@ public final class ClusterFullscreenControllerTest {
         session.prepare("mirror");
         session.remove("mirror");
         assertFalse(session.shown("mirror"));
-        assertEquals(0, session.begin(true));
+        assertEquals(0, session.begin(true, 0));
         session.prepare("mirror");
         session.shown("mirror");
-        assertEquals(16, session.begin(true));
+        assertEquals(16, session.begin(true, 0));
         for (String next : new String[]{"reverse", "diagram", "sr", "bsd"}) {
             session.prepare(next);
             assertTrue(session.remove("mirror"));
@@ -296,11 +298,11 @@ public final class ClusterFullscreenControllerTest {
             assertFalse(session.visible());
             assertTrue(session.shown(next));
             assertFalse(session.shown(next));
-            assertEquals(0, session.begin(true));
+            assertEquals(0, session.begin(true, 0));
             session.prepare("mirror");
             session.shown("mirror");
             session.remove(next);
-            assertEquals(0, session.begin(true));
+            assertEquals(0, session.begin(true, 0));
         }
         assertEquals(2, session.initial);
         session.remove("mirror");
@@ -312,7 +314,7 @@ public final class ClusterFullscreenControllerTest {
         s.initial = 2;
         s.prepare("reverse");
         s.shown("reverse");
-        assertEquals(4, s.begin(false));
+        assertEquals(4, s.begin(false, 0));
         assertFalse(s.fallback(16, true));
         assertFalse(s.fallback(4, false));
         assertFalse(s.fallback(18, false));

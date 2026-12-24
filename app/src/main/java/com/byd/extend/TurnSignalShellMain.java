@@ -200,6 +200,7 @@ public final class TurnSignalShellMain {
         private volatile boolean nonAvasStopped;
         private boolean guardDetachPending;
         private volatile CameraRuntimeHost cameraRuntime;
+        private final DashboardLink dashboard;
         private String cameraInitFailure;
         private String cameraOemIdentity;
         private long cameraRecoveryGeneration;
@@ -230,6 +231,9 @@ public final class TurnSignalShellMain {
                     "bydextend_guard_runtime", Process.THREAD_PRIORITY_DEFAULT);
             guardThread.start();
             guardHandler = new Handler(guardThread.getLooper());
+            HandlerThread clusterThread = new HandlerThread("cluster-control");
+            clusterThread.start();
+            dashboard = new DashboardLink(new Handler(clusterThread.getLooper()), this::emit);
             runtime = new TurnSignalGuardRuntime(
                     context, guardHandler, this::queueGuardEvent,
                     this::markStartupCleanupAttempted);
@@ -297,6 +301,7 @@ public final class TurnSignalShellMain {
             clearCallback();
             avasCloseWorker.shutdown();
             awaitTermination(avasCloseWorker);
+            dashboard.close();
             saveAwakeSession();
         }
 
@@ -405,6 +410,16 @@ public final class TurnSignalShellMain {
                     reply.writeString(marker);
                     return true;
                 }
+                if (code == TurnSignalShellProtocol.TX_DASHBOARD_CONNECT) {
+                    IBinder hud = data.readStrongBinder();
+                    int hudUid = data.readInt();
+                    if (hud == null || hudUid < Process.FIRST_APPLICATION_UID || data.dataAvail() != 0)
+                        throw new IllegalArgumentException("BYD HUD binder and UID required");
+                    IBinder display = shutdownRequested ? null : dashboard.connect(hud, hudUid);
+                    reply.writeNoException();
+                    reply.writeStrongBinder(display);
+                    return true;
+                }
                 if (code == TurnSignalShellProtocol.TX_CAMERA_RUNTIME) {
                     int position = data.dataPosition();
                     int requestedOperation = data.readInt();
@@ -436,7 +451,7 @@ public final class TurnSignalShellMain {
                         created = cameraRuntime == null || cameraRuntime.isStopped();
                         long recoveryGeneration = cameraRecoveryGeneration;
                         if (created) cameraRuntime = new CameraRuntimeHost(
-                                context, appUid, line -> {
+                                context, appUid, dashboard, line -> {
                                     if (DiagnosticLogPolicy.shouldPersist(DiagnosticLogPolicy.kind(line))) {
                                         DiagnosticLogPolicy.print(line);
                                         scheduleStdoutFlush();
@@ -787,6 +802,7 @@ public final class TurnSignalShellMain {
                             cameraRuntime = null;
                             if (avasRuntime != null) avasRuntime.setCameraTelemetryEnabled(false);
                         }
+                        dashboard.stop();
                         nonAvasStopped = true;
                         enqueueSteeringCleanup(true);
                         guardDetachPending = true;
@@ -1197,6 +1213,7 @@ public final class TurnSignalShellMain {
                 CameraRuntimeHost cameras = cameraRuntime;
                 if (cameras != null) cameras.shutdown();
                 cameraRuntime = null;
+                dashboard.stop();
                 musicRuntime.stop();
                 reverseGearRuntime.stop();
                 Thread steering = reverseSteeringRuntime.stop();

@@ -168,10 +168,16 @@ final class RearviewMirrorController {
 
     void settingsChanged() {
         freshCycle();
+        if (RearviewMirrorSettings.hidden(preferences)) hiddenByDriver();
         if (requestId != 0 && (!wanted()
                 || !Arrays.equals(requestConfiguration, runtimeConfiguration()))) {
             stop("settings_changed", wanted());
         } else evaluate();
+    }
+
+    private void hiddenByDriver() {
+        ClusterFullscreenController cluster = ClusterFullscreenController.of(context);
+        if (cluster != null) cluster.revoke(ClusterFullscreenController.MIRROR);
     }
 
     void oemVisibility(boolean known, boolean visible) {
@@ -269,7 +275,8 @@ final class RearviewMirrorController {
             CameraShellProtocol.OverlaySpec spec = buildSpec(expected, settings.activeFront());
             requestTarget = spec.target;
             ClusterFullscreenController cluster = ClusterFullscreenController.of(context);
-            if (requestTarget == CameraDisplayTarget.CLUSTER && cluster != null) cluster.prepare(this, false);
+            if (requestTarget == CameraDisplayTarget.CLUSTER && cluster != null)
+                cluster.prepare(this, false, ClusterFullscreenController.MIRROR);
             Display display = CameraDisplayTarget.resolve(context, spec.target);
             requestDisplayId = display == null ? -1 : display.getDisplayId();
             clusterChangePending = false;
@@ -430,6 +437,7 @@ final class RearviewMirrorController {
             } else if (matchesManualHideEvent(event, requestId, generation)) {
                 String language = AppLanguage.read(preferences);
                 RearviewMirrorSettings.setHidden(preferences, true);
+                hiddenByDriver();
                 try {
                     stop("manual_hide", false);
                 } finally {

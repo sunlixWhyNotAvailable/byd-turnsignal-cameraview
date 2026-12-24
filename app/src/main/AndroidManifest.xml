@@ -136,6 +136,17 @@
         </service>
 
         <service
+            android:name="com.byd.extend.DashboardCoordinationService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.byd.apps.dashboard.COORDINATION" />
+            </intent-filter>
+            <meta-data
+                android:name="com.byd.apps.dashboard.PROTOCOL_VERSION"
+                android:value="1" />
+        </service>
+
+        <service
             android:name="com.byd.extend.CompatibilityExportCleanupJob"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />

@@ -342,9 +342,17 @@ class DistanceWidgetController internal constructor(
     internal fun radarSnapshot(snapshot: ParkingRadarState.Snapshot) { radarPackets.offer(snapshot) }
     fun toggle() = dispatch {
         if (!settings.enabled) return@dispatch
+        val cluster = context.cluster
+        // HUD's mode may cover the widget: the first press brings it up instead of hiding it.
+        if (!settings.hiddenByButton && cluster?.claim(ClusterFullscreenController.DISTANCE) == true) {
+            event.accept("distance_button", arrayOf("hidden", false, "waiting", waitingForConditions, "display", "claimed"))
+            return@dispatch
+        }
         context.settings.edit().putBoolean(DistanceWidgetStore.HIDDEN, !settings.hiddenByButton).apply()
         settings = DistanceWidgetStore.forDisplay(context.settings)
         settingsDiagnostic()
+        if (settings.hiddenByButton) cluster?.revoke(ClusterFullscreenController.DISTANCE)
+        else cluster?.button(ClusterFullscreenController.DISTANCE)
         reconcile()
         event.accept("distance_button", arrayOf("hidden", settings.hiddenByButton,
             "waiting", waitingForConditions))
@@ -596,7 +604,8 @@ class DistanceWidgetController internal constructor(
             val cluster = context.cluster
             if (!host.clusterActive && settings.target == DistanceTarget.Cluster && cluster != null) {
                 host.clusterActive = true
-                cluster.prepare(host.view, false)
+                cluster.prepare(host.view, false,
+                    if (settings.format == DistanceDisplayFormat.Always) ClusterFullscreenController.DISTANCE else null)
                 if (!settings.usesSr) {
                     host.view.firstVisibleDraw = { cluster.shown(host.view) }
                     host.view.invalidate()

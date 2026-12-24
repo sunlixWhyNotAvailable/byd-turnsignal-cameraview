@@ -27,7 +27,7 @@ final class CameraRuntimeHost {
             VIEW_UPDATE_OUTPUT = 25, VIEW_MARK_CHANNEL_UNAVAILABLE = 26,
             VIEW_UPDATE_CABIN_MIRROR = 27, UPDATE_DISPLAY_STATE = 29, NATIVE_DIRECTION_ACK = 30, DISTANCE_PREVIEW = 31, DISTANCE_TOGGLE = 32,
             REFRESH_OEM_PACKAGE = 35, RECORDING_WIDGET_EDITOR = 36, SR_PREVIEW = 37, SR_PACKAGE = 38,
-            TABLET_WIDGETS_HIDDEN = 39;
+            TABLET_WIDGETS_HIDDEN = 39, MIRROR_BUTTON = 40;
     static final String CALLBACK = "com.byd.extend.ICameraRuntimeClient";
     static final int POWER_QUICKBOOT = 1, POWER_SCREEN_OFF = 2, POWER_SCREEN_ON = 3,
             POWER_USER_PRESENT = 4;
@@ -115,7 +115,7 @@ final class CameraRuntimeHost {
         }
     }; }
 
-    CameraRuntimeHost(Context system, int appUid, Consumer<String> journal,
+    CameraRuntimeHost(Context system, int appUid, DashboardLink dashboard, Consumer<String> journal,
             java.util.function.BiConsumer<Integer, Integer> platformSignal, Consumer<Runnable> flushShell,
             java.util.function.BiConsumer<CameraRuntimeHost, String> initializationFailed) throws Exception {
         this.appUid = appUid;
@@ -144,7 +144,7 @@ final class CameraRuntimeHost {
         thread.start();
         handler = new Handler(thread.getLooper());
         context.cluster = new ClusterFullscreenController(distanceIdentity, context.settings,
-                handler, appUid, lifetime::client, this::event);
+                dashboard, handler, appUid, lifetime::client, this::event);
         distanceThread.start();
         distanceHandler = new Handler(distanceThread.getLooper());
         distance = new DistanceWidgetController(context, distanceIdentity, distanceHandler, this::event,
@@ -172,7 +172,8 @@ final class CameraRuntimeHost {
         IBinder callback = operation == ATTACH ? data.readStrongBinder() : null;
         boolean flag = operation == ATTACH || operation == SETTINGS
                 || operation == VISIBILITY || operation == PREVIEW || operation == DISTANCE_PREVIEW
-                || operation == RECORDING_WIDGET_EDITOR || operation == TABLET_WIDGETS_HIDDEN ? data.readInt() != 0 : false;
+                || operation == RECORDING_WIDGET_EDITOR || operation == TABLET_WIDGETS_HIDDEN
+                || operation == MIRROR_BUTTON ? data.readInt() != 0 : false;
         boolean initialVisible = operation == ATTACH && data.readInt() != 0;
         boolean initialPreview = operation == ATTACH && data.readInt() != 0;
         int platformValue = operation == PANO || operation == POWER ? data.readInt() : 0;
@@ -211,6 +212,16 @@ final class CameraRuntimeHost {
                 distanceHandler.post(() -> {
                     if (lifetime.client() == owner) distance.visibility(operation == VISIBILITY && flag);
                 });
+            }
+            if (operation == MIRROR_BUTTON) {
+                // The flag means the button has just turned the mirror on.
+                boolean claimed = !flag && context.cluster.claim(ClusterFullscreenController.MIRROR);
+                if (flag) context.cluster.button(ClusterFullscreenController.MIRROR);
+                Bundle answer = new Bundle();
+                answer.putBoolean("claimed", claimed);
+                reply.writeNoException();
+                reply.writeBundle(answer);
+                return operation;
             }
             if (operation == SR_PACKAGE) {
                 distanceHandler.post(() -> {
@@ -1143,6 +1154,7 @@ final class CameraRuntimeHost {
 
     private void setVisibility(boolean next) {
         recordingWidget.appVisibility(next);
+        if (next) context.cluster.revoke(null);
         if (visible == next) return;
         visible = next;
         updateCameraVisibility();

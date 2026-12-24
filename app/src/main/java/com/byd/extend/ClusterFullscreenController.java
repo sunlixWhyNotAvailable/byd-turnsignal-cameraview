@@ -12,11 +12,23 @@ import android.os.Parcel;
 import android.os.SystemClock;
 import android.view.Display;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
-/** One selected instrument display per camera runtime. All state belongs to its handler. */
+/**
+ * One selected instrument display per camera runtime. All state belongs to the handler of DashboardLink;
+ * hide continuations run on the camera handler.
+ */
 final class ClusterFullscreenController implements DisplayManager.DisplayListener {
     static final String PREF_AUTO_ENABLED = "cluster_auto_fullscreen_enabled";
     static final boolean DEFAULT_AUTO_ENABLED = true;
@@ -33,24 +45,52 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
     }
 
     interface Events { void log(String kind, Object... fields); }
+    /** Permanent layers. Their names also identify the steering-wheel buttons that turn them on. */
+    static final String MIRROR = "mirror", DISTANCE = "distance";
     private static final long HIDE_LIMIT_MS = 450;
     // LauncherMap acknowledges a mode before the instrument reports it. Keep the known initial mode meanwhile.
     private static final long SETTLE_MS = 1_000;
     // The stock map process stops shortly after vehicle OFF and must not be started again.
     private static final long POWER_OFF_LIMIT_MS = 1_000;
+    // BYD HUD is sending its own commands: draw at once, but let them finish before switching.
+    private static final long HUD_COMMANDS_LIMIT_MS = 500;
+    // HUD waits 4 s for the end of a show.
+    private static final long HUD_REPLY_LIMIT_MS = 3_000;
     private final Context shell;
     private final SharedPreferences settings;
     private final Handler handler;
+    private final Handler cameras;
+    private final DashboardLink hud;
     private final Events events;
     private final int appUid;
     private final Supplier<IBinder> client;
     private final DisplayManager displays;
     private final ExecutorService io = Executors.newSingleThreadExecutor(r -> new Thread(r, "cluster-oem"));
     private final ExecutorService navigation = Executors.newSingleThreadExecutor(r -> new Thread(r, "cluster-read"));
+    private final Map<Object, Layer> layers = new HashMap<>();
+    private final Set<String> buttons = new HashSet<>();
+    /** Visible permanent layers that HUD's need keeps from switching the display. */
+    private volatile Set<String> drawnOnly = Collections.emptySet();
     private long sequence;
-    private Run run;
+    private volatile Run run;
+    private Show show;
     private boolean stopped;
     private volatile Ticket ticket;
+
+    private static final class Layer {
+        String permanent; // null for a temporary layer
+        boolean managed;  // Extend may switch the display for it
+        boolean visible;
+        boolean member;   // belongs to the show HUD is told about
+    }
+
+    /** What HUD knows. It ends when the last member layer is gone and every Extend command is over. */
+    private static final class Show {
+        final long id;
+        int kind, command;
+        boolean managed, hidden, releasing;
+        Show(long id) { this.id = id; }
+    }
 
     private static final class Run {
         final long id;
@@ -58,11 +98,16 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
         final ClusterSession state;
         final long start = now();
         int used;
-        IBinder service;
+        volatile IBinder service;
         boolean navigationReady, lookupComplete, pending, returning, poweringOff;
         volatile boolean ended;
         volatile boolean wantsFrame;
-        boolean ownsProjection; // OEM worker only
+        volatile boolean ownsProjection;
+        boolean settled;  // the initial mode was read while HUD was not changing it
+        boolean again;    // HUD commands ended after Extend had decided
+        boolean sent, lost;
+        int outcome;      // DashboardLink.REFUSED or UNKNOWN
+        long waitUntil;
         long closing;
         long closeId;
         Object closingKey;
@@ -76,15 +121,19 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
         }
     }
 
-    ClusterFullscreenController(Context shell, SharedPreferences settings, Handler handler,
+    ClusterFullscreenController(Context shell, SharedPreferences settings, DashboardLink hud, Handler cameras,
             int appUid, Supplier<IBinder> client, Events events) {
         this.shell = shell;
         this.settings = settings;
-        this.handler = handler;
+        this.hud = hud;
+        this.handler = hud.handler;
+        this.cameras = cameras;
         this.appUid = appUid;
         this.client = client;
         this.events = events;
         displays = (DisplayManager) shell.getSystemService(Context.DISPLAY_SERVICE);
+        displays.registerDisplayListener(this, handler);
+        hud.attach(this);
     }
 
     static ClusterFullscreenController of(Context context) {
@@ -110,16 +159,35 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
                 "operation", operation, "error", reason);
     }
 
-    void prepare(Object key, boolean reverse) {
-        if (Looper.myLooper() != handler.getLooper()) { handler.post(() -> prepare(key, reverse)); return; }
-        if (stopped || !ClusterSession.eligible(settings.getBoolean(PREF_AUTO_ENABLED, DEFAULT_AUTO_ENABLED),
-                settings.getBoolean(PREF_REVERSE_AUTO_SWITCH, DEFAULT_REVERSE_AUTO_SWITCH), reverse)) return;
+    private boolean elsewhere(Runnable work) {
+        if (Looper.myLooper() == handler.getLooper()) return false;
+        handler.post(work);
+        return true;
+    }
+
+    private Display cluster() {
+        Display display = CameraDisplayTarget.resolve(shell, CameraDisplayTarget.CLUSTER);
+        return display == null || display.getState() == Display.STATE_OFF ? null : display;
+    }
+
+    void prepare(Object key, boolean reverse) { prepare(key, reverse, null); }
+
+    /** @param permanent the name of a layer that stays for the whole trip, or null for a temporary one */
+    void prepare(Object key, boolean reverse, String permanent) {
+        if (elsewhere(() -> prepare(key, reverse, permanent)) || stopped) return;
+        Layer layer = layers.computeIfAbsent(key, ignored -> new Layer());
+        layer.permanent = permanent;
+        layer.managed |= ClusterSession.eligible(settings.getBoolean(PREF_AUTO_ENABLED, DEFAULT_AUTO_ENABLED),
+                settings.getBoolean(PREF_REVERSE_AUTO_SWITCH, DEFAULT_REVERSE_AUTO_SWITCH), reverse);
+        if (layer.managed && right(layer)) join(key);
+    }
+
+    private Run join(Object key) {
         if (run == null) {
-            Display display = CameraDisplayTarget.resolve(shell, CameraDisplayTarget.CLUSTER);
-            if (display == null || display.getState() == Display.STATE_OFF) return;
+            Display display = cluster();
+            if (display == null) return null;
             run = new Run(++sequence, display.getDisplayId(), new ClusterSession(
                     settings.getBoolean(PREF_ALTERNATIVE, false), settings.getBoolean(PREF_RESTORE, false)));
-            displays.registerDisplayListener(this, handler);
             snapshot(run);
         }
         Run r = run;
@@ -131,11 +199,23 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
             // This layer may never get a frame, so only shown() stops a return already under way.
             if (!r.returning) r.closing = 0;
         }
+        return r;
     }
 
     void shown(Object key) {
-        if (Looper.myLooper() != handler.getLooper()) { handler.post(() -> shown(key)); return; }
-        Run r = run;
+        if (elsewhere(() -> shown(key))) return;
+        Layer layer = layers.get(key);
+        if (layer == null) return;
+        if (!layer.visible) {
+            layer.visible = true;
+            layer.member = right(layer);
+        }
+        if (layer.member && layer.managed) enter(key, layer);
+        publish();
+    }
+
+    private void enter(Object key, Layer layer) {
+        Run r = join(key);
         if (r == null || !r.state.shown(key)) return;
         r.wantsFrame = true;
         if (r.returning) {
@@ -148,34 +228,45 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
             }
             if (!r.pending && r.state.acquired == 0) r.state.attempted = false;
         }
+        // A permanent layer keeps HUD's 17, a camera needs the whole display.
+        if (r.state.acquired == ClusterProjection.PARTIAL && layer.permanent == null) r.state.attempted = false;
         timing(r, "first_frame", r.start);
         advance(r);
     }
 
     /** Passing no continuation means the surface was lost or must disappear immediately. */
     void remove(Object key, Runnable hide) {
-        if (Looper.myLooper() != handler.getLooper()) { handler.post(() -> remove(key, hide)); return; }
+        if (elsewhere(() -> remove(key, hide))) return;
+        Layer layer = layers.remove(key);
         Run r = run;
         if (r != null && hide == null && r.closingKey != null && key == r.closingKey) {
             flushHide(r);
+            publish();
             return;
         }
-        if (r != null && r.state.remove(key)) {
-            r.wantsFrame = r.state.visible();
-            if (!r.wantsFrame && ticket != null && ticket.operation == ClusterSession.FULL
-                    && !ticket.dispatched) cancelTicket();
-        } else {
-            if (hide != null) hide.run();
+        if (layer != null && layer.visible && layer.permanent == null && !temporaryVisible()) recheck(null);
+        leave(key, hide);
+        publish();
+    }
+
+    private void leave(Object key, Runnable hide) {
+        Run r = run;
+        if (r == null || !r.state.remove(key)) {
+            onCameras(hide);
             return;
         }
+        r.wantsFrame = r.state.visible();
+        if (!r.wantsFrame && ticket != null && ticket.operation == ClusterSession.FULL
+                && !ticket.dispatched) cancelTicket();
         if (!r.state.empty() || r.returning) {
-            if (hide != null) hide.run();
+            onCameras(hide);
             return;
         }
         r.hide = hide;
         r.closingKey = key;
         r.closing = Math.max(1L, now());
         long stamp = r.closeId = ++sequence;
+        limitReply(r);
         // Coalesce an exchange of layers within this same camera decision.
         handler.post(() -> { if (run == r && r.closeId == stamp && r.closing != 0) advance(r); });
         // Only the picture has a deadline. The mode return continues without it.
@@ -184,12 +275,248 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
         }, HIDE_LIMIT_MS);
     }
 
+    private void onCameras(Runnable hide) { if (hide != null) cameras.post(hide); }
+
+    private boolean temporaryVisible() {
+        for (Layer layer : layers.values()) if (layer.visible && layer.permanent == null) return true;
+        return false;
+    }
+
+    /** A permanent layer may hold the display only when HUD needs nothing or the driver asked after HUD. */
+    private boolean right(Layer layer) {
+        return layer.permanent == null
+                || !hud.app && (hud.need == 0 || buttons.contains(layer.permanent));
+    }
+
+    /** @param name one permanent layer, or null for all of them */
+    private void recheck(String name) {
+        for (Map.Entry<Object, Layer> entry : new ArrayList<>(layers.entrySet())) {
+            Layer layer = entry.getValue();
+            if (layer.permanent == null || !layer.visible || name != null && !name.equals(layer.permanent)
+                    || layer.member == right(layer)) continue;
+            layer.member = !layer.member;
+            if (!layer.managed) continue;
+            if (layer.member) enter(entry.getKey(), layer); else leave(entry.getKey(), null);
+        }
+    }
+
+    /** The driver turned this permanent layer on with its button. */
+    void button(String name) {
+        if (elsewhere(() -> button(name))) return;
+        buttons.add(name);
+        recheck(name);
+        publish();
+    }
+
+    /** The driver hid the layer, or opened Extend when the name is null. */
+    void revoke(String name) {
+        if (elsewhere(() -> revoke(name))) return;
+        if (name == null) buttons.clear(); else buttons.remove(name);
+    }
+
+    /** Any thread. HUD's mode may cover this layer, so its button first shows it instead of hiding it. */
+    boolean claim(String name) {
+        if (!drawnOnly.contains(name)) return false;
+        button(name);
+        return true;
+    }
+
+    private void publish() {
+        boolean visible = false, temporary = false, managed = false;
+        Set<String> covered = new HashSet<>();
+        Run r = run;
+        boolean ending = r != null && (r.returning || r.closing != 0);
+        for (Map.Entry<Object, Layer> entry : layers.entrySet()) {
+            Layer layer = entry.getValue();
+            if (!layer.visible) continue;
+            if (layer.member) {
+                visible = true;
+                temporary |= layer.permanent == null;
+                managed |= r != null && r.state.tracks(entry.getKey());
+            } else if (layer.managed && !hud.app && hud.need != ClusterSession.FULL
+                    && hud.container() != ClusterProjection.SHOW) covered.add(layer.permanent);
+        }
+        drawnOnly = covered;
+        if (!visible) {
+            if (show != null && !show.hidden) handler.post(this::conceal);
+            return;
+        }
+        // A layer that is still preparing keeps the selected mode.
+        managed |= r != null && !ending && !r.state.empty() && r.state.acquired != 0;
+        // The mode returns before the remaining unmanaged layer gets a show of its own.
+        if (show != null && show.managed && !managed && ending) return;
+        if (show != null && show.releasing) {
+            hud.released(show.id, 0, 0, DashboardLink.UNKNOWN);
+            show = null;
+        }
+        int kind = temporary ? DashboardLink.TEMPORARY : DashboardLink.PERMANENT;
+        int command = managed ? r.state.acquired : 0;
+        if (show == null) show = new Show(hud.nextSession());
+        else if (!show.hidden && show.kind == kind && show.managed == managed && show.command == command) return;
+        show.kind = kind;
+        show.managed = managed;
+        show.command = command;
+        show.hidden = false;
+        hud.shown(show.id, kind, managed, command);
+    }
+
+    private void conceal() {
+        if (show == null || show.hidden) return;
+        for (Layer layer : layers.values()) if (layer.visible && layer.member) return;
+        Run r = run;
+        if (show.managed && r != null && !r.returning && !r.state.empty()) return; // a replacement is preparing
+        hideShow();
+        if (r == null || !show.managed || r.closing == 0) released(0, 0, DashboardLink.NOTHING);
+    }
+
+    private void hideShow() {
+        if (show == null || show.hidden) return;
+        show.hidden = true;
+        hud.hidden(show.id);
+    }
+
+    private void released(int initialMode, int remaining, int result) {
+        if (show == null) return;
+        hideShow();
+        long id = show.id;
+        show = null;
+        hud.released(id, initialMode, remaining, result);
+        publish(); // an unmanaged layer that stayed visible starts a show of its own
+    }
+
+    /** Every Extend command of this show is over. */
+    private void release(Run r) {
+        boolean lost = r.lost || r.poweringOff;
+        int remaining = r.state.acquired == ClusterProjection.PARTIAL ? ClusterProjection.SHOW : r.state.acquired;
+        boolean untouched = remaining == 0 && !r.sent && hud.leftFull;
+        if (untouched && r.state.initial == ClusterSession.FULL) remaining = ClusterSession.FULL;
+        int result = lost ? DashboardLink.DISPLAY_LOST : r.outcome != 0 ? r.outcome
+                : r.sent ? DashboardLink.DONE : DashboardLink.NOTHING;
+        r.sent = r.again = false;
+        r.outcome = 0;
+        r.state.acquired = 0;
+        r.state.kept = r.state.taken = false;
+        r.ownsProjection = false;
+        // A show can be over before its mode is read.
+        hud.leftFull = !lost && (remaining == ClusterSession.FULL || untouched && r.state.initial == 0);
+        if (!lost && remaining == ClusterProjection.SHOW) hud.holds(remaining);
+        released(r.settled ? r.state.initial : 0, remaining, result);
+    }
+
+    void hudConnected() {
+        if (show != null && !show.hidden) hud.shown(show.id, show.kind, show.managed, show.command);
+    }
+
+    /** Extend forgets the need and later removes only its own projection. */
+    void hudLost() {
+        if (run != null) run.state.kept = false;
+        publish();
+    }
+
+    void hudNeed(boolean fresh) {
+        if (!fresh) {
+            if (hud.need != 0) recheck(null);
+            publish();
+            return;
+        }
+        buttons.clear();
+        Run r = run;
+        boolean returning = show != null && (show.releasing || r != null && show.managed
+                && (r.returning || r.closing != 0 && r.state.empty()));
+        boolean permanentDrawn = false;
+        for (Layer layer : layers.values()) permanentDrawn |= layer.visible && layer.managed && layer.permanent != null;
+        int container = hud.container();
+        int decision = DashboardLink.decide(returning, show == null ? 0 : show.kind, show != null && show.managed,
+                r == null ? 0 : r.state.acquired, permanentDrawn && cluster() != null,
+                hud.need, container, hud.nativeMode(), hud.app);
+        // HUD must know the decision before anything that follows from it.
+        if (decision == DashboardLink.TAKE) {
+            hud.holds(0);
+            hud.decision(decision, container != 0 ? container : r == null ? 0 : r.state.acquired);
+            take(container);
+        } else if (decision == DashboardLink.ALREADY_FULL) {
+            r.state.kept = true;
+            hud.holds(r.state.acquired);
+            hud.decision(decision, r.state.acquired);
+        } else {
+            hud.decision(decision, show == null ? 0 : show.command);
+            if (decision == DashboardLink.WAIT) {
+                if (returning) shorten(r);
+                else if (show.managed && show.kind == DashboardLink.PERMANENT) recheck(null);
+            }
+        }
+        publish();
+    }
+
+    /** HUD needs nothing any more and leaves its projection to the layers that are still visible. */
+    private void take(int container) {
+        if (show != null) {
+            take(run, container);
+            return;
+        }
+        for (Map.Entry<Object, Layer> entry : new ArrayList<>(layers.entrySet())) {
+            Layer layer = entry.getValue();
+            if (!layer.visible || !layer.managed || layer.permanent == null) continue;
+            layer.member = true;
+            Run r = join(entry.getKey());
+            if (r == null) continue;
+            r.state.attempted = true; // the projection is already there
+            take(r, container);
+            enter(entry.getKey(), layer);
+        }
+    }
+
+    private static void take(Run r, int container) {
+        r.state.taken = true;
+        r.state.kept = false;
+        if (r.state.acquired == 0) r.state.acquired = container;
+        r.ownsProjection = true;
+    }
+
+    /** HUD has a new need and waits: finish what is already on its way and drop the rest. */
+    private void shorten(Run r) {
+        if (r == null || hud.need == 0 || !r.returning || r.poweringOff) return;
+        if (r.steps == null) r.steps = steps(r, 0);
+        else {
+            if (ticket != null && !ticket.dispatched) {
+                cancelTicket();
+                r.step--;
+            }
+            r.steps = Arrays.copyOf(r.steps, r.step);
+            limitReply(r);
+        }
+        advance(r);
+    }
+
+    private void limitReply(Run r) {
+        Ticket sent = ticket;
+        if (hud.need == 0 || sent == null) return;
+        handler.postDelayed(() -> {
+            if (ticket != sent) return;
+            cancelTicket();
+            completed(r, sent.operation, new ClusterFullscreenProtocol.Result(
+                    "no LauncherMap reply within 3000ms while HUD waits", false, sent.dispatched), sent.start);
+        }, HUD_REPLY_LIMIT_MS);
+    }
+
+    void hudCommands(boolean begin) {
+        Run r = run;
+        if (r != null && begin) {
+            // HUD selects another mode, so the one kept for a quick return is out of date.
+            if (r.state.empty() && !r.returning && r.closing == 0) finish(r);
+        } else if (r != null && !r.returning && r.state.visible()) {
+            r.again = r.state.attempted;
+            advance(r);
+        }
+        publish();
+    }
+
     private void flushHide(Run r) {
         Runnable hide = r.hide;
         r.hide = null;
         if (hide != null) {
             if (r.closing != 0) timing(r, "hide_requested", r.closing);
-            hide.run();
+            onCameras(hide);
         }
     }
 
@@ -206,8 +533,9 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
             if (r.ended) return;
             int mode = read(r);
             handler.post(() -> {
-                if (run != r || r.state.attempted) return;
+                if (run != r || r.state.attempted && r.navigationReady) return;
                 r.state.initial = mode;
+                r.settled = !hud.series && !hud.settling();
                 r.navigationReady = true;
                 timing(r, "snapshot", r.start);
                 advance(r);
@@ -215,15 +543,13 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
         });
         io.execute(() -> {
             if (r.ended) return;
-            IBinder service = null;
-            try { service = ClusterProjection.service(); }
+            // 18 may follow on this thread before the handler learns about the service.
+            try { r.service = ClusterProjection.service(); }
             catch (Exception | LinkageError failure) {
                 error(r, "auto_container_lookup", ClusterFullscreenProtocol.stackTrace(failure));
             }
-            IBinder available = service;
             handler.post(() -> {
                 if (run != r) return;
-                r.service = available;
                 r.lookupComplete = true;
                 timing(r, "auto_container_lookup", r.start);
                 advance(r);
@@ -245,17 +571,32 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
         if (run != r || r.pending || ticket != null) return;
         if (!r.returning) {
             if (!r.state.empty()) {
-                if (!r.navigationReady || (r.state.alternative && !r.lookupComplete)) return;
-                int op = r.state.begin(r.service != null);
+                if (!r.navigationReady || (r.state.alternative || hud.container() == ClusterProjection.PARTIAL)
+                        && !r.lookupComplete) return;
+                if (!r.state.visible() || waitForHud(r)) return;
+                int op;
+                if (r.again) {
+                    op = r.state.again(r.service != null, hud.container(), hud.nativeMode());
+                    if (hud.container() == ClusterProjection.SHOW) r.ownsProjection = false;
+                    publish();
+                } else {
+                    if (!r.state.attempted && hud.settling() && hud.nativeMode() != 0) {
+                        r.state.initial = hud.nativeMode();
+                        r.settled = false;
+                    }
+                    op = r.state.begin(r.service != null, hud.container());
+                }
+                r.again = false;
                 if (op != 0) dispatch(r, op);
                 return;
             }
-            if (r.state.acquired == 0) { finish(r); return; }
+            if (r.state.acquired == 0 && !r.state.taken) { finish(r); return; }
             r.returning = true;
             r.step = 0;
+            hideShow();
             // Nothing follows 18 at vehicle OFF, so it does not wait for a read.
-            if (r.state.restore && r.state.initial != 0
-                    && !(r.poweringOff && r.state.acquired == ClusterProjection.SHOW)) {
+            if ((hud.need == 0 || r.poweringOff) && r.state.restore && r.state.initial != 0
+                    && !(r.poweringOff && r.state.projection())) {
                 long closing = r.closeId;
                 navigation.execute(() -> {
                     if (r.ended) return;
@@ -282,8 +623,20 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
         advance(r);
     }
 
-    private static int[] steps(Run r, int current) {
-        return r.poweringOff ? r.state.atPowerOff(current) : r.state.finish(current);
+    private int[] steps(Run r, int current) {
+        return r.poweringOff ? r.state.atPowerOff(current) : r.state.end(hud.need, hud.method, current);
+    }
+
+    private boolean waitForHud(Run r) {
+        if (!hud.series || r.state.attempted) {
+            r.waitUntil = 0;
+            return false;
+        }
+        if (r.waitUntil == 0) {
+            r.waitUntil = now() + HUD_COMMANDS_LIMIT_MS;
+            handler.postDelayed(() -> { if (run == r) advance(r); }, HUD_COMMANDS_LIMIT_MS);
+        }
+        return now() < r.waitUntil;
     }
 
     /** The return is over. A layer that appears before the mode settles reuses the known initial mode. */
@@ -295,7 +648,7 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
         r.closingKey = null;
         r.returning = false;
         r.steps = null;
-        r.state.acquired = 0;
+        release(r);
         r.state.attempted = false;
         long stamp = r.closeId = ++sequence;
         if (settling) handler.postDelayed(() -> {
@@ -355,6 +708,8 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
         if (run != r) return;
         timing(r, "reply_" + op, started);
         if (!result.succeeded()) {
+            if (result.indeterminate) r.outcome = DashboardLink.UNKNOWN;
+            else if (r.outcome == 0) r.outcome = DashboardLink.REFUSED;
             if (op <= ClusterSession.FULL) error(r, "LauncherMap_" + op, result.state() + ": " + result.error);
             if (r.state.fallback(op, result.indeterminate)) {
                 dispatch(r, ClusterSession.FULL);
@@ -363,9 +718,15 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
             if (r.returning) { returned(r); return; }
         } else if (op == ClusterProjection.SHOW || op == ClusterSession.FULL) {
             r.used = op;
+            r.sent = true;
             r.state.acquired = op;
+            if (r.outcome == DashboardLink.REFUSED) r.outcome = 0; // the other method worked
+            if (op == ClusterProjection.SHOW && hud.container() == ClusterProjection.PARTIAL) hud.holds(0);
+            publish();
         } else {
-            r.state.acquired = 0;
+            r.sent = true;
+            // 18 removes a projection, but not a stock mode selected under it.
+            if (op != ClusterProjection.END || r.state.acquired != ClusterSession.FULL) r.state.acquired = 0;
             if (!r.returning) r.state.attempted = false;
         }
         advance(r);
@@ -451,9 +812,11 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
     }
 
     void clientChanged() {
+        if (elsewhere(this::clientChanged)) return;
         Ticket old = ticket;
         if (old == null || old.app == client.get()) return;
         ticket = null;
+        if (old.dispatched) old.owner.outcome = DashboardLink.UNKNOWN;
         error(old.owner, "LauncherMap_" + old.operation, "attachment lost; outcome indeterminate");
         if (old.owner.returning) returned(old.owner);
         else advance(old.owner);
@@ -463,28 +826,75 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
         if (run != r) return;
         run = null;
         r.ended = true;
+        if (ticket != null && ticket.dispatched) r.outcome = DashboardLink.UNKNOWN;
         cancelTicket();
-        displays.unregisterDisplayListener(this);
-        // Serialized behind an in-flight 16, even if the layer deadline or display loss came first.
-        if (r.service != null && r.state.alternative) io.execute(() -> {
-            if (!r.ownsProjection) return;
-            r.ownsProjection = false;
-            ClusterFullscreenProtocol.Result result = ClusterProjection.send(r.service, ClusterProjection.END);
-            if (!result.succeeded()) error(r, "auto_container_cleanup_18", result.error);
-        });
+        // HUD goes on using this projection for its own application.
+        if (!r.lost && !r.poweringOff && r.state.acquired == ClusterProjection.SHOW
+                && r.state.end(hud.need, hud.method, 0).length == 0) r.ownsProjection = false;
         events.log("cluster_switch_session", "session", r.id, "display", r.display,
                 "initial", r.state.initial, "alternative", r.state.alternative,
                 "restore", r.state.restore, "projection_service", r.service != null,
-                "accepted_operation", r.used, "power_off", r.poweringOff, "projection_owner_before", "unknown");
+                "accepted_operation", r.used, "power_off", r.poweringOff, "projection_owner_before",
+                r.state.taken ? "hud" : "unknown");
         flushHide(r);
+        if (!r.pending && !r.ownsProjection) {
+            release(r);
+            return;
+        }
+        hideShow();
+        Show ending = show;
+        if (ending != null) ending.releasing = true;
+        // Serialized behind an in-flight 16, even if the layer deadline or display loss came first.
+        io.execute(() -> {
+            ClusterFullscreenProtocol.Result result = null;
+            if (r.ownsProjection) {
+                r.ownsProjection = false;
+                result = ClusterProjection.send(r.service, ClusterProjection.END);
+                if (!result.succeeded()) error(r, "auto_container_cleanup_18", result.error);
+            }
+            ClusterFullscreenProtocol.Result cleanup = result;
+            handler.post(() -> {
+                if (ending == null || show != ending) return;
+                if (cleanup != null && !cleanup.succeeded()) {
+                    r.outcome = cleanup.indeterminate ? DashboardLink.UNKNOWN : DashboardLink.REFUSED;
+                    r.state.acquired = ClusterProjection.SHOW;
+                } else {
+                    r.sent |= cleanup != null;
+                    if (r.state.acquired != ClusterSession.FULL) r.state.acquired = 0;
+                }
+                release(r);
+            });
+        });
     }
 
-    void reset() { if (run != null) finish(run); }
+    /** The display or the whole vehicle is gone, and every projection with it. */
+    private void displayLost() {
+        hud.clearHeld();
+        layers.clear();
+        if (run != null) {
+            run.lost = true;
+            finish(run);
+        } else released(0, 0, DashboardLink.DISPLAY_LOST);
+        publish();
+    }
+
+    void reset() {
+        if (elsewhere(this::reset)) return;
+        displayLost();
+    }
 
     /** Vehicle OFF: hide at once and send at most one return command, without a retry after wake. */
     void powerOff() {
+        if (elsewhere(this::powerOff)) return;
+        hud.clearHeld();
+        layers.clear();
         Run r = run;
-        if (r == null || r.poweringOff) return;
+        if (r == null) {
+            released(0, 0, DashboardLink.DISPLAY_LOST);
+            publish();
+            return;
+        }
+        if (r.poweringOff) return;
         r.poweringOff = true;
         r.state.clear();
         r.wantsFrame = false;
@@ -500,18 +910,53 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
         }
         advance(r);
         handler.postDelayed(() -> { if (run == r && r.poweringOff) finish(r); }, POWER_OFF_LIMIT_MS);
+        publish();
     }
 
-    boolean controls(Object key) { return run != null && run.state.tracks(key); }
-    void shutdown() { stopped = true; reset(); io.shutdown(); navigation.shutdown(); }
+    boolean controls(Object key) {
+        Run r = run;
+        return r != null && r.state.tracks(key);
+    }
+
+    /** Runs on the camera handler: a pending picture disappears before its controller closes. */
+    void shutdown() {
+        FutureTask<Runnable> stop = new FutureTask<>(() -> {
+            Runnable hide = run == null ? null : run.hide;
+            if (run != null) run.hide = null;
+            stopped = true;
+            layers.clear();
+            if (run != null) finish(run); else released(0, 0, DashboardLink.NOTHING);
+            hud.detach(this);
+            displays.unregisterDisplayListener(this);
+            io.shutdown();
+            navigation.shutdown();
+            return hide;
+        });
+        if (!elsewhere(stop)) stop.run();
+        try {
+            Runnable hide = stop.get(1, TimeUnit.SECONDS);
+            if (hide != null) hide.run();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            events.log("cluster_switch_error", "operation", "shutdown",
+                    "error", ClusterFullscreenProtocol.stackTrace(interrupted));
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException failure) {
+            events.log("cluster_switch_error", "operation", "shutdown",
+                    "error", ClusterFullscreenProtocol.stackTrace(failure));
+        }
+    }
 
     @Override public void onDisplayAdded(int id) {}
     @Override public void onDisplayRemoved(int id) {
-        if (run != null && run.display == id && !run.poweringOff) reset();
+        if (run != null) {
+            if (run.display == id && !run.poweringOff) displayLost();
+        } else if (cluster() == null) displayLost();
     }
     @Override public void onDisplayChanged(int id) {
-        if (run == null || run.display != id || run.poweringOff) return;
-        Display current = displays.getDisplay(id);
-        if (current == null || current.getState() == Display.STATE_OFF) reset();
+        if (run != null) {
+            if (run.display != id || run.poweringOff) return;
+            Display current = displays.getDisplay(id);
+            if (current == null || current.getState() == Display.STATE_OFF) displayLost();
+        } else if (cluster() == null) displayLost();
     }
 }

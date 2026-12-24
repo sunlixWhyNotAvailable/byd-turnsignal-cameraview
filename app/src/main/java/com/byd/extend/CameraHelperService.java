@@ -1176,9 +1176,12 @@ public final class CameraHelperService extends Service {
         MirrorButtonState mirrorButton = null;
         if (ACTION_MIRROR_BUTTON.equals(action)) {
             RearviewMirrorSettings.Settings old = new RearviewMirrorSettings(settings).load();
+            // BYD HUD's mode may cover a visible mirror: the first press brings it up instead of hiding it.
+            boolean claimed = command.mirrorVisibilityAction && old.enabled && !old.manualHidden
+                    && cameraRuntime != null && cameraRuntime.mirrorButton(false);
             mirrorButton = resolveMirrorButtonAction(old.enabled, old.frontIntegrated,
                     old.showFront, old.manualHidden, command.mirrorSourceAction,
-                    command.mirrorVisibilityAction);
+                    command.mirrorVisibilityAction && !claimed);
             if (mirrorButton.changed()) {
                 SharedPreferences.Editor editor = settings.edit();
                 if (mirrorButton.sourceChanged) {
@@ -1339,6 +1342,7 @@ public final class CameraHelperService extends Service {
         } else if (ACTION_MIRROR_BUTTON.equals(action)
                 && mirrorButton != null && mirrorButton.changed()) {
             cameraRuntime.settingsChanged("mirror");
+            if (mirrorButton.visibilityChanged && !mirrorButton.manualHidden) cameraRuntime.mirrorButton(true);
         } else if (ACTION_MUSIC_SETTINGS_CHANGED.equals(action)) {
             helper.applyMusic(settings.getBoolean("music_visualizer_enabled", false),
                     settings.getBoolean("music_capture_focus_on_open", true),

@@ -25,7 +25,7 @@ final class CameraRuntimeClient {
     private final Consumer<String> events;
     private final SharedPreferences settings;
     private final String apkMarker;
-    private IBinder shell;
+    private volatile IBinder shell;
     private IBinder camera;
     private IBinder attemptedShell;
     private boolean terminalInitialization;
@@ -60,6 +60,10 @@ final class CameraRuntimeClient {
             connect();
         }
     };
+    private boolean dashboardRegistered;
+    private final BroadcastReceiver dashboardReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context ignored, Intent intent) { announceDashboard(); }
+    };
     private volatile boolean visible;
     private volatile boolean preview;
     private volatile boolean distancePreview;
@@ -79,6 +83,36 @@ final class CameraRuntimeClient {
             if (feedback) client.sendSceneFeedback(target, owner);
             else if (sceneTarget == target) client.sendSceneTarget();
         });
+    }
+    /** Any thread. Null means that Extend is not running and BYD HUD works on its own. */
+    static IBinder connectDashboard(IBinder hud, int hudUid) {
+        CameraRuntimeClient client = sceneClient;
+        IBinder target = client == null || client.attachment() == null ? null : client.shell;
+        if (target == null) return null;
+        Parcel data = Parcel.obtain(), reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(TurnSignalShellProtocol.DESCRIPTOR);
+            data.writeStrongBinder(hud);
+            data.writeInt(hudUid);
+            if (!target.transact(TurnSignalShellProtocol.TX_DASHBOARD_CONNECT, data, reply, 0))
+                throw new IllegalStateException("dashboard connection unsupported by attached helper");
+            reply.readException();
+            return reply.readStrongBinder();
+        } catch (Exception error) {
+            client.platformEvent("dashboard_connect_failed", "error",
+                    com.byd.extend.remote.CameraViewingDiagnostics.describe(error));
+            return null;
+        } finally { data.recycle(); reply.recycle(); }
+    }
+    /** BYD HUD connects only after this signal, so it never starts a stopped Extend. */
+    private void announceDashboard() {
+        if (attachment() == null || shell == null) return;
+        try {
+            context.sendBroadcast(new Intent(DashboardCoordinationService.READY).setPackage(DashboardLink.HUD_PACKAGE));
+        } catch (RuntimeException error) {
+            platformEvent("dashboard_ready_failed", "error",
+                    com.byd.extend.remote.CameraViewingDiagnostics.describe(error));
+        }
     }
     private synchronized void sendSceneFeedback(Bundle data, IBinder owner) {
         if (owner != null && owner == attachment() && distancePreview)
@@ -463,6 +497,16 @@ final class CameraRuntimeClient {
         if (connect()) command(CameraRuntimeHost.DISTANCE_TOGGLE, false, "", null);
     }
 
+    /**
+     * @param turnedOn the button has just turned the mirror on; false asks before hiding it
+     * @return true when the press only brings the covered mirror up on the instrument display
+     */
+    synchronized boolean mirrorButton(boolean turnedOn) {
+        if (camera == null) return false;
+        Bundle answer = command(CameraRuntimeHost.MIRROR_BUTTON, turnedOn, "", null);
+        return answer != null && answer.getBoolean("claimed");
+    }
+
     synchronized void toggleReverse() {
         if (!visible && camera != null) command(CameraRuntimeHost.TOGGLE_REVERSE, false, "", null);
     }
@@ -511,6 +555,17 @@ final class CameraRuntimeClient {
                 platformEvent("app_platform_listener", "registered", false, "error", error.toString());
             }
         }
+        if (!dashboardRegistered) {
+            try {
+                context.registerReceiver(dashboardReceiver,
+                        new IntentFilter(DashboardCoordinationService.READY), null, handler);
+                dashboardRegistered = true;
+            } catch (RuntimeException error) {
+                platformEvent("dashboard_receiver_failed", "error",
+                        com.byd.extend.remote.CameraViewingDiagnostics.describe(error));
+            }
+        }
+        announceDashboard();
         // Reconcile current state after a process gap; do not recreate live cameras or tracks.
         platformCommand(CameraRuntimeHost.POWER, 0, "");
         if (owner != attachment()) return;
@@ -629,6 +684,10 @@ final class CameraRuntimeClient {
             context.unregisterReceiver(platformReceiver);
             platformRegistered = false;
         }
+        if (dashboardRegistered) {
+            context.unregisterReceiver(dashboardReceiver);
+            dashboardRegistered = false;
+        }
         if (packageRegistered) {
             try { context.unregisterReceiver(packageReceiver); }
             catch (RuntimeException error) { failure("camera_package_receiver_cleanup_failed", error); }
@@ -685,7 +744,8 @@ final class CameraRuntimeClient {
             if (operation == CameraRuntimeHost.SETTINGS || operation == CameraRuntimeHost.VISIBILITY
                     || operation == CameraRuntimeHost.PREVIEW || operation == CameraRuntimeHost.DISTANCE_PREVIEW
                     || operation == CameraRuntimeHost.RECORDING_WIDGET_EDITOR
-                    || operation == CameraRuntimeHost.TABLET_WIDGETS_HIDDEN) data.writeInt(flag ? 1 : 0);
+                    || operation == CameraRuntimeHost.TABLET_WIDGETS_HIDDEN
+                    || operation == CameraRuntimeHost.MIRROR_BUTTON) data.writeInt(flag ? 1 : 0);
             if (operation == CameraRuntimeHost.PANO || operation == CameraRuntimeHost.POWER)
                 data.writeInt(platformValue);
             if (operation == CameraRuntimeHost.SETTINGS || operation == CameraRuntimeHost.PANO)
@@ -693,7 +753,7 @@ final class CameraRuntimeClient {
             if (!target.transact(TurnSignalShellProtocol.TX_CAMERA_RUNTIME, data, reply, 0))
                 throw new IllegalStateException("camera runtime command unsupported");
             reply.readException();
-            return operation == CameraRuntimeHost.SETTINGS
+            return operation == CameraRuntimeHost.SETTINGS || operation == CameraRuntimeHost.MIRROR_BUTTON
                     ? reply.readBundle(getClass().getClassLoader()) : Bundle.EMPTY;
         } catch (Exception error) {
             if (operation != CameraRuntimeHost.NATIVE_DIRECTION_ACK && operation != CameraRuntimeHost.SR_PREVIEW) { disconnect(); }

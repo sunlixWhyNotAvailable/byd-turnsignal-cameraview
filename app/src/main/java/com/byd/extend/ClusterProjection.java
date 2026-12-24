@@ -11,6 +11,7 @@ final class ClusterProjection {
     private static final String DESCRIPTOR = "android.os.IAutoContainer";
     private static final int NAVIGATION_TYPE = 0x40C03032;
     static final int SHOW = 16, END = 18;
+    static final int PARTIAL = 17; // only BYD HUD sends it
 
     private static void requireShell() {
         if (Process.myUid() != 2000 || Binder.getCallingUid() != Process.myUid())
