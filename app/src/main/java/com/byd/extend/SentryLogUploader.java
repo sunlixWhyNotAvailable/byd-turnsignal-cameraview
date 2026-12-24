@@ -21,7 +21,7 @@ import java.util.zip.ZipFile;
 final class SentryLogUploader {
     /** Sentry accepts up to 40 MB per request; a larger ZIP is sent as several raw parts. */
     static final int PART_BYTES = 39_000_000;
-    static final long CONFIRMATION_MS = 120_000L;
+    static final long CONFIRMATION_MS = 480_000L;
 
     static final class Result {
         final String phase, eventId, detail;
