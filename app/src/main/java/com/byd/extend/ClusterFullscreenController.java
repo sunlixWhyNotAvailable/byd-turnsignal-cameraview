@@ -34,6 +34,10 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
 
     interface Events { void log(String kind, Object... fields); }
     private static final long HIDE_LIMIT_MS = 450;
+    // LauncherMap acknowledges a mode before the instrument reports it. Keep the known initial mode meanwhile.
+    private static final long SETTLE_MS = 1_000;
+    // The stock map process stops shortly after vehicle OFF and must not be started again.
+    private static final long POWER_OFF_LIMIT_MS = 1_000;
     private final Context shell;
     private final SharedPreferences settings;
     private final Handler handler;
@@ -55,7 +59,7 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
         final long start = now();
         int used;
         IBinder service;
-        boolean navigationReady, lookupComplete, pending, returning;
+        boolean navigationReady, lookupComplete, pending, returning, poweringOff;
         volatile boolean ended;
         volatile boolean wantsFrame;
         boolean ownsProjection; // OEM worker only
@@ -120,19 +124,12 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
         }
         Run r = run;
         r.state.prepare(key);
+        r.poweringOff = false;
         if (r.closing != 0) {
-            r.closing = 0;
-            r.closingKey = null;
-            if (r.returning) {
-                r.returning = false;
-                r.steps = null;
-                if (ticket != null) {
-                    if (ticket.dispatched) r.state.acquired = 0;
-                    cancelTicket();
-                }
-                if (!r.pending && r.state.acquired == 0) r.state.attempted = false;
-            }
             flushHide(r);
+            r.closingKey = null;
+            // This layer may never get a frame, so only shown() stops a return already under way.
+            if (!r.returning) r.closing = 0;
         }
     }
 
@@ -141,6 +138,16 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
         Run r = run;
         if (r == null || !r.state.shown(key)) return;
         r.wantsFrame = true;
+        if (r.returning) {
+            r.closing = 0;
+            r.returning = false;
+            r.steps = null;
+            if (ticket != null) {
+                if (ticket.dispatched) r.state.acquired = 0;
+                cancelTicket();
+            }
+            if (!r.pending && r.state.acquired == 0) r.state.attempted = false;
+        }
         timing(r, "first_frame", r.start);
         advance(r);
     }
@@ -150,22 +157,19 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
         if (Looper.myLooper() != handler.getLooper()) { handler.post(() -> remove(key, hide)); return; }
         Run r = run;
         if (r != null && hide == null && r.closingKey != null && key == r.closingKey) {
-            finish(r);
+            flushHide(r);
             return;
         }
         if (r != null && r.state.remove(key)) {
             r.wantsFrame = r.state.visible();
-            if (!r.wantsFrame && ticket != null && !ticket.dispatched) cancelTicket();
+            if (!r.wantsFrame && ticket != null && ticket.operation == ClusterSession.FULL
+                    && !ticket.dispatched) cancelTicket();
         } else {
             if (hide != null) hide.run();
             return;
         }
-        if (!r.state.empty()) {
+        if (!r.state.empty() || r.returning) {
             if (hide != null) hide.run();
-            return;
-        }
-        if (hide == null) {
-            finish(r);
             return;
         }
         r.hide = hide;
@@ -174,10 +178,9 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
         long stamp = r.closeId = ++sequence;
         // Coalesce an exchange of layers within this same camera decision.
         handler.post(() -> { if (run == r && r.closeId == stamp && r.closing != 0) advance(r); });
-        handler.postDelayed(() -> {
-            if (run != r || r.closeId != stamp || r.closing == 0) return;
-            error(r, "return", "deadline " + HIDE_LIMIT_MS + "ms; outcome indeterminate");
-            finish(r);
+        // Only the picture has a deadline. The mode return continues without it.
+        if (hide != null) handler.postDelayed(() -> {
+            if (run == r && r.closeId == stamp && r.closing != 0) flushHide(r);
         }, HIDE_LIMIT_MS);
     }
 
@@ -240,34 +243,69 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
 
     private void advance(Run r) {
         if (run != r || r.pending || ticket != null) return;
-        if (!r.state.empty()) {
-            if (!r.navigationReady || (r.state.alternative && !r.lookupComplete)) return;
-            int op = r.state.begin(r.service != null);
-            if (op != 0) dispatch(r, op);
-            return;
-        }
         if (!r.returning) {
+            if (!r.state.empty()) {
+                if (!r.navigationReady || (r.state.alternative && !r.lookupComplete)) return;
+                int op = r.state.begin(r.service != null);
+                if (op != 0) dispatch(r, op);
+                return;
+            }
             if (r.state.acquired == 0) { finish(r); return; }
             r.returning = true;
             r.step = 0;
-            if (r.state.restore && r.state.initial != 0) {
+            // Nothing follows 18 at vehicle OFF, so it does not wait for a read.
+            if (r.state.restore && r.state.initial != 0
+                    && !(r.poweringOff && r.state.acquired == ClusterProjection.SHOW)) {
                 long closing = r.closeId;
                 navigation.execute(() -> {
                     if (r.ended) return;
                     int current = read(r);
-                    handler.post(() -> {
-                        if (run != r || r.closeId != closing || !r.returning || r.steps != null) return;
-                        r.steps = r.state.finish(current);
-                        advance(r);
-                    });
+                    handler.post(() -> plan(r, closing, current));
                 });
+                handler.postDelayed(() -> {
+                    if (run != r || r.closeId != closing || !r.returning || r.steps != null) return;
+                    error(r, "return", "navigation read exceeded 500ms; current mode unknown");
+                    plan(r, closing, 0);
+                }, 500);
                 return;
             }
-            r.steps = r.state.finish(0);
+            r.steps = steps(r, 0);
         }
         if (r.steps == null) return;
-        if (r.step == r.steps.length) finish(r);
+        if (r.step == r.steps.length) returned(r);
         else dispatch(r, r.steps[r.step++]);
+    }
+
+    private void plan(Run r, long closing, int current) {
+        if (run != r || r.closeId != closing || !r.returning || r.steps != null) return;
+        r.steps = steps(r, current);
+        advance(r);
+    }
+
+    private static int[] steps(Run r, int current) {
+        return r.poweringOff ? r.state.atPowerOff(current) : r.state.finish(current);
+    }
+
+    /** The return is over. A layer that appears before the mode settles reuses the known initial mode. */
+    private void returned(Run r) {
+        boolean settling = r.step > 0 && r.steps[r.step - 1] <= ClusterSession.FULL;
+        if (r.poweringOff || (r.state.empty() && !settling)) { finish(r); return; }
+        flushHide(r);
+        r.closing = 0;
+        r.closingKey = null;
+        r.returning = false;
+        r.steps = null;
+        r.state.acquired = 0;
+        r.state.attempted = false;
+        long stamp = r.closeId = ++sequence;
+        if (settling) handler.postDelayed(() -> {
+            if (run == r && r.closeId == stamp && r.state.empty()) finish(r);
+        }, SETTLE_MS);
+        else {
+            // Someone may have selected another mode, so the waiting layer needs a new reading.
+            r.navigationReady = false;
+            snapshot(r);
+        }
     }
 
     private void dispatch(Run r, int op) {
@@ -322,7 +360,7 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
                 dispatch(r, ClusterSession.FULL);
                 return;
             }
-            if (r.returning) { finish(r); return; }
+            if (r.returning) { returned(r); return; }
         } else if (op == ClusterProjection.SHOW || op == ClusterSession.FULL) {
             r.used = op;
             r.state.acquired = op;
@@ -417,7 +455,7 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
         if (old == null || old.app == client.get()) return;
         ticket = null;
         error(old.owner, "LauncherMap_" + old.operation, "attachment lost; outcome indeterminate");
-        if (old.owner.returning) finish(old.owner);
+        if (old.owner.returning) returned(old.owner);
         else advance(old.owner);
     }
 
@@ -437,18 +475,42 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
         events.log("cluster_switch_session", "session", r.id, "display", r.display,
                 "initial", r.state.initial, "alternative", r.state.alternative,
                 "restore", r.state.restore, "projection_service", r.service != null,
-                "accepted_operation", r.used, "projection_owner_before", "unknown");
+                "accepted_operation", r.used, "power_off", r.poweringOff, "projection_owner_before", "unknown");
         flushHide(r);
     }
 
     void reset() { if (run != null) finish(run); }
+
+    /** Vehicle OFF: hide at once and send at most one return command, without a retry after wake. */
+    void powerOff() {
+        Run r = run;
+        if (r == null || r.poweringOff) return;
+        r.poweringOff = true;
+        r.state.clear();
+        r.wantsFrame = false;
+        if (ticket != null && ticket.operation == ClusterSession.FULL && !ticket.dispatched) cancelTicket();
+        flushHide(r);
+        r.closingKey = null;
+        r.closing = Math.max(1L, now());
+        r.closeId = ++sequence;
+        // Once a navigation command was sent, finish that sequence: 1 must still be followed by 2.
+        if (r.returning && (r.step == 0 || r.steps[r.step - 1] > ClusterSession.FULL)) {
+            r.returning = false;
+            r.steps = null;
+        }
+        advance(r);
+        handler.postDelayed(() -> { if (run == r && r.poweringOff) finish(r); }, POWER_OFF_LIMIT_MS);
+    }
+
     boolean controls(Object key) { return run != null && run.state.tracks(key); }
     void shutdown() { stopped = true; reset(); io.shutdown(); navigation.shutdown(); }
 
     @Override public void onDisplayAdded(int id) {}
-    @Override public void onDisplayRemoved(int id) { if (run != null && run.display == id) reset(); }
+    @Override public void onDisplayRemoved(int id) {
+        if (run != null && run.display == id && !run.poweringOff) reset();
+    }
     @Override public void onDisplayChanged(int id) {
-        if (run == null || run.display != id) return;
+        if (run == null || run.display != id || run.poweringOff) return;
         Display current = displays.getDisplay(id);
         if (current == null || current.getState() == Display.STATE_OFF) reset();
     }

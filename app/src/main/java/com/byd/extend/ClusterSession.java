@@ -26,6 +26,7 @@ final class ClusterSession {
     boolean shown(Object key) { return Boolean.FALSE.equals(layers.replace(key, true)); }
     boolean remove(Object key) { return layers.remove(key) != null; }
     boolean empty() { return layers.isEmpty(); }
+    void clear() { layers.clear(); }
     boolean visible() { return layers.containsValue(true); }
 
     int begin(boolean serviceAvailable) {
@@ -46,9 +47,17 @@ final class ClusterSession {
         // unchanged underneath an AutoContainer projection.
         boolean changed = current != NONE && current != FULL && current != initial;
         if (changed) return own ? new int[]{ClusterProjection.END} : new int[0];
-        if (!restore || initial == NONE || initial == FULL || (!own && current == initial))
+        // LauncherMap applies an accepted mode later, so a readback equal to initial can still be old.
+        if (!restore || initial == NONE || initial == FULL)
             return own ? new int[]{ClusterProjection.END} : new int[0];
         if (initial == 2) return own ? new int[]{ClusterProjection.END, 1, 2} : new int[]{1, 2};
         return own ? new int[]{ClusterProjection.END, initial} : new int[]{initial};
+    }
+
+    /** Only one command is likely to get through at vehicle OFF. A lone 1 would lose the TBT card. */
+    int[] atPowerOff(int current) {
+        int[] steps = finish(current);
+        if (steps.length < 2) return steps;
+        return new int[]{steps[acquired == ClusterProjection.SHOW ? 0 : steps.length - 1]};
     }
 }

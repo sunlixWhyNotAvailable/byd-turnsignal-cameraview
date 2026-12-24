@@ -1387,7 +1387,7 @@ final class CameraRuntimeHost {
                 }
             }
             helper.setVehiclePowerOff(!vehiclePower.ordinaryAllowed());
-            if (known && off) context.cluster.reset();
+            if (known && off) context.cluster.powerOff();
             if (lifetime.started() && changed) applyVehiclePower();
             if (lifetime.started()) send(EVENT, vehiclePowerStateLine, null);
         });

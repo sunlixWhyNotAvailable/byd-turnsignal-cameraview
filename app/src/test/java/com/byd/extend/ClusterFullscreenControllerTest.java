@@ -172,13 +172,64 @@ public final class ClusterFullscreenControllerTest {
         }
     }
 
+    @Test public void hideDeadlineAndNewLayerKeepAnUnansweredModeCommandUntilVehicleOff() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        SharedPreferences prefs = context.getSharedPreferences("cluster-return", Context.MODE_PRIVATE);
+        prefs.edit().clear().commit();
+        int display = ShadowDisplayManager.addDisplay("w1920dp-h720dp-land-mdpi", "XDJAScreenProjection_1");
+        AtomicReference<Bundle> request = new AtomicReference<>();
+        IBinder client = new Binder() {
+            @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
+                data.enforceInterface(CameraRuntimeHost.CALLBACK);
+                Bundle command = data.readBundle(getClass().getClassLoader());
+                if (!command.getBoolean("cancel")) request.set(command);
+                return true; // received only, no LauncherMap response
+            }
+        };
+        java.util.List<String> events = new java.util.concurrent.CopyOnWriteArrayList<>();
+        Handler main = new Handler(Looper.getMainLooper());
+        ClusterFullscreenController controller = new ClusterFullscreenController(context, prefs, main,
+                Binder.getCallingUid(), () -> client, (kind, fields) -> events.add(kind));
+        try {
+            controller.prepare("bsd", false);
+            controller.shown("bsd");
+            Shadows.shadowOf(main.getLooper()).idleFor(Duration.ofMillis(510));
+            Bundle command = request.getAndSet(null);
+            assertEquals(4, command.getInt("operation"));
+            assertTrue(exchange(command, ClusterLauncherClient.DISPATCH, 0));
+            int[] hidden = {0};
+            controller.remove("bsd", () -> hidden[0]++);
+            Shadows.shadowOf(main.getLooper()).idleFor(Duration.ofMillis(460));
+            assertEquals(1, hidden[0]);
+            assertFalse(events.contains("cluster_switch_session"));
+            controller.prepare("mirror", false);
+            controller.shown("mirror");
+            Shadows.shadowOf(main.getLooper()).idleFor(Duration.ofMillis(510));
+            assertTrue(current(command, 0));
+            assertNull(request.get()); // the first command still owns the switch
+            controller.powerOff();
+            assertFalse(controller.controls("mirror"));
+            Shadows.shadowOf(main.getLooper()).idleFor(Duration.ofMillis(1_010));
+            assertTrue(events.contains("cluster_switch_session"));
+            assertFalse(exchange(command, ClusterLauncherClient.DISPATCH, 0));
+            assertNull(request.get());
+        } finally {
+            controller.shutdown();
+            ShadowDisplayManager.removeDisplay(display);
+        }
+    }
+
     private static boolean current(Bundle command, int offset) throws Exception {
+        return exchange(command, ClusterLauncherClient.CURRENT, offset);
+    }
+
+    private static boolean exchange(Bundle command, int code, int offset) throws Exception {
         Parcel data = Parcel.obtain(), reply = Parcel.obtain();
         try {
             data.writeInterfaceToken(ClusterLauncherClient.REPLY);
             data.writeLong(command.getLong("session"));
             data.writeLong(command.getLong("request") + offset);
-            assertTrue(command.getBinder("reply").transact(ClusterLauncherClient.CURRENT, data, reply, 0));
+            assertTrue(command.getBinder("reply").transact(code, data, reply, 0));
             reply.readException();
             return reply.readInt() == 1;
         } finally { data.recycle(); reply.recycle(); }
@@ -203,6 +254,29 @@ public final class ClusterFullscreenControllerTest {
                     assertArrayEquals(alternative ? direct[original == 4 || restore ? original : 0]
                             : stock[restore ? original : 0], session.finish(4));
                 }
+    }
+
+    @Test public void oldReadbackStillReturnsAndVehicleOffSendsOneCommand() {
+        int[][] normal = {{}, {1}, {1, 2}, {3}, {}};
+        int[][] off = {{}, {1}, {2}, {3}, {}};
+        for (int original = 0; original <= 4; original++) {
+            ClusterSession session = new ClusterSession(false, true);
+            session.initial = original;
+            session.acquired = 4;
+            assertArrayEquals(normal[original], session.finish(original));
+            assertArrayEquals(off[original], session.atPowerOff(original));
+            assertArrayEquals(off[original], session.atPowerOff(4));
+            session.acquired = 16;
+            assertArrayEquals(new int[]{18}, session.atPowerOff(4));
+        }
+        ClusterSession manual = new ClusterSession(false, true);
+        manual.initial = 2;
+        manual.acquired = 4;
+        assertArrayEquals(new int[0], manual.atPowerOff(3));
+        ClusterSession disabled = new ClusterSession(false, false);
+        disabled.initial = 2;
+        disabled.acquired = 4;
+        assertArrayEquals(new int[0], disabled.atPowerOff(4));
     }
 
     @Test public void replacementUsesOneSnapshotAndLateFramesCannotStart() {
