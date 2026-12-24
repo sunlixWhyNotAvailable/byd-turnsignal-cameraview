@@ -804,6 +804,10 @@ public final class CameraProbeActivity extends ComponentActivity
     };
     private boolean logExportInProgress;
     private boolean compatibilityExportInProgress;
+    private String compatibilityProgressText;
+    /** A finished export waits here while the app is off screen or another window is open. */
+    private File finishedCompatibilityArchive;
+    private final Runnable continueCompatibilityExport = this::continueCompatibilityExport;
     private boolean exportArchiveToDocument;
     private File pendingArchiveDocument;
     private File pendingPresetDocument;
@@ -1256,6 +1260,7 @@ public final class CameraProbeActivity extends ComponentActivity
             record("background_start_settings_returned");
         }
         advanceStartupAuthorizationFlow();
+        continueCompatibilityExport();
     }
 
     @Override
@@ -1416,6 +1421,8 @@ public final class CameraProbeActivity extends ComponentActivity
         CompatibilityBundleExporter.ExportControl exportControl =
                 compatibilityExportControl;
         if (exportControl != null) exportControl.cancel();
+        mainHandler.removeCallbacks(continueCompatibilityExport);
+        if (finishedCompatibilityArchive != null) finishedCompatibilityArchive.delete();
         if (diagnosticExportControl != null) diagnosticExportControl.cancel();
         clearRuntimeDialog();
         resumeTabWarmup.clear();
@@ -1914,6 +1921,10 @@ public final class CameraProbeActivity extends ComponentActivity
         if (productionUi == null || runtimeDialogOwner == RuntimeDialogOwner.NONE) return false;
         DialogUiState dialog = productionUi.getState().getDialog();
         if (dialog == null || !dialog.getManaged()) return false;
+        if (command == CommandId.HideDialog) {
+            if (dialog.getHideLabel() != null) clearRuntimeDialog();
+            return true;
+        }
         boolean confirm = command == CommandId.ConfirmDialog;
         if (!confirm && command != CommandId.DismissDialog && command != CommandId.CancelOperation) {
             return false;
@@ -2666,6 +2677,10 @@ public final class CameraProbeActivity extends ComponentActivity
     }
 
     private void confirmCompatibilityBundleExport(boolean saveAs) {
+        if (compatibilityExportInProgress && compatibilityExportControl != null) {
+            showCompatibilityExportProgress();
+            return;
+        }
         if (logShareBlocksUi() || compatibilityExportInProgress
                 || shutdownRequested || activityDestroyed) return;
         showRuntimeDialog(RuntimeDialogOwner.COMPATIBILITY, DialogKind.Message,
@@ -2680,6 +2695,8 @@ public final class CameraProbeActivity extends ComponentActivity
                 || shutdownRequested || activityDestroyed) return;
         compatibilityExportInProgress = true;
         exportArchiveToDocument = saveAs;
+        compatibilityProgressText = runtimeText(R.string.runtime_car_compat_prepare);
+        productionUi.setCompatibilityExporting(true);
         publishSettingsOperation(SettingsOperation.Compatibility,
                 runtimeText(R.string.runtime_car_compat_forming),
                 StatusTone.Warning, true, true);
@@ -2714,18 +2731,20 @@ public final class CameraProbeActivity extends ComponentActivity
     }
 
     private void showCompatibilityExportProgress() {
-        showRuntimeDialog(RuntimeDialogOwner.COMPATIBILITY, DialogKind.Progress,
-                runtimeText(R.string.runtime_car_compat_title),
-                runtimeText(R.string.runtime_car_compat_prepare), true, null,
-                runtimeText(R.string.runtime_cancel), "", null, this::cancelCompatibilityBundleExport);
+        if (!showRuntimeDialog(RuntimeDialogOwner.COMPATIBILITY, DialogKind.Progress,
+                runtimeText(R.string.runtime_car_compat_title), compatibilityProgressText, true, null,
+                runtimeText(R.string.runtime_cancel), "", null, this::cancelCompatibilityBundleExport)) return;
+        productionUi.showDialog(productionUi.getState().getDialog().withHide(runtimeText(R.string.dialog_hide)));
+        if (compatibilityExportControl.isCancellationRequested()) updateRuntimeProgress(
+                RuntimeDialogOwner.COMPATIBILITY, compatibilityProgressText, false);
     }
 
     private void cancelCompatibilityBundleExport() {
         CompatibilityBundleExporter.ExportControl control = compatibilityExportControl;
         if (control == null || control.isCancellationRequested()) return;
         control.cancel();
-        updateRuntimeProgress(RuntimeDialogOwner.COMPATIBILITY,
-                runtimeText(R.string.runtime_car_compat_canceling), false);
+        compatibilityProgressText = runtimeText(R.string.runtime_car_compat_canceling);
+        updateRuntimeProgress(RuntimeDialogOwner.COMPATIBILITY, compatibilityProgressText, false);
         publishSettingsOperation(SettingsOperation.Compatibility,
                 runtimeText(R.string.runtime_car_compat_canceling), StatusTone.Warning, true);
         record("compatibility_bundle_export", "state", "cancel_requested");
@@ -2736,6 +2755,7 @@ public final class CameraProbeActivity extends ComponentActivity
                 || compatibilityExportControl == null
                 || compatibilityExportControl.isCancellationRequested()) return;
         String text = localizedCompatibilityExportProgressText(progress);
+        compatibilityProgressText = text;
         updateRuntimeProgress(RuntimeDialogOwner.COMPATIBILITY, text, true);
         publishSettingsOperation(SettingsOperation.Compatibility,
                 text, StatusTone.Warning, true);
@@ -2773,8 +2793,38 @@ public final class CameraProbeActivity extends ComponentActivity
         return (value / (1024L * 1024L)) + " MiB";
     }
 
+    private void continueCompatibilityExport() {
+        mainHandler.removeCallbacks(continueCompatibilityExport);
+        File archive = finishedCompatibilityArchive;
+        // onResume calls this again.
+        if (archive == null || !activityResumed) return;
+        if (!compatibilityResultWindowAvailable()) {
+            mainHandler.postDelayed(continueCompatibilityExport, 500);
+            return;
+        }
+        finishedCompatibilityArchive = null;
+        boolean retained = archive.isFile();
+        finishCompatibilityBundleExport(compatibilityExportControl, retained ? archive : null, retained ? null
+                : new java.io.IOException("Compatibility ZIP expired while waiting for the app window"));
+    }
+
+    private boolean compatibilityResultWindowAvailable() {
+        return activityResumed && !LogShareRuntime.get(this).isModalVisible()
+                && (productionUi == null || productionUi.getState().getDialog() == null
+                || runtimeDialogOwner == RuntimeDialogOwner.COMPATIBILITY);
+    }
+
     private void finishCompatibilityBundleExport(
             CompatibilityBundleExporter.ExportControl control, File archive, Throwable error) {
+        if (archive != null && error == null && !activityDestroyed && !shutdownRequested
+                && (control == null || !control.isCancellationRequested())
+                && !compatibilityResultWindowAvailable()) {
+            finishedCompatibilityArchive = archive;
+            record("compatibility_bundle_export", "state", "waiting_for_window", "resumed", activityResumed);
+            continueCompatibilityExport();
+            return;
+        }
+        if (productionUi != null) productionUi.setCompatibilityExporting(false);
         if (exportArchiveToDocument && archive != null && error == null
                 && (control == null || !control.isCancellationRequested())
                 && activityResumed && !activityDestroyed && !shutdownRequested) {
@@ -4667,7 +4717,7 @@ public final class CameraProbeActivity extends ComponentActivity
 
     private void selectProductionTab(int tab) {
         if ((settingsTransferInProgress || settingsReloadPending
-                || logExportInProgress || compatibilityExportInProgress)
+                || logExportInProgress)
                 && !(legacyRuntimeBlocked && tab == TAB_SETTINGS)) return;
         if (!isValidTab(tab)) tab = TAB_GUARD;
         int previous = selectedTab;

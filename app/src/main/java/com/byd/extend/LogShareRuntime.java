@@ -71,15 +71,21 @@ public final class LogShareRuntime {
     private void changed() { main.post(() -> observers.forEach(Runnable::run)); }
 
     public synchronized long cooldownSeconds() {
-        long latest = 0;
-        for (JSONObject state : states.values()) latest = Math.max(latest, state.optLong("upload_at"));
-        return latest == 0 ? 0 : Math.max(0, (latest + 30_000 - SystemClock.elapsedRealtime() + 999) / 1000);
+        long latest = 0, now = SystemClock.elapsedRealtime();
+        for (JSONObject state : states.values()) {
+            // A later value was recorded before the last reboot.
+            if (state.optLong("upload_at") <= now) latest = Math.max(latest, state.optLong("upload_at"));
+        }
+        return latest == 0 ? 0 : Math.max(0, (latest + 30_000 - now + 999) / 1000);
     }
     public synchronized boolean canPrepare() {
         return !loading && states.values().stream().noneMatch(s -> LogShareFiles.preparing(s.optString("phase"))
                 || s.optString("phase").equals("oversized") || s.optString("phase").equals("partial"));
     }
-    public synchronized boolean canSend() { return canPrepare() && cooldownSeconds() == 0; }
+    public synchronized boolean canSend() {
+        return canPrepare() && cooldownSeconds() == 0 && states.values().stream().noneMatch(s ->
+                LogShareFiles.uploading(s.optString("phase")) || s.optString("phase").equals("upload_failed"));
+    }
     synchronized boolean active() { return states.values().stream().anyMatch(s -> LogShareFiles.active(s.optString("phase"))); }
 
     public synchronized void begin(String destination, String comment, String fallbackTitle) {
@@ -181,8 +187,7 @@ public final class LogShareRuntime {
                     JSONObject remote = LogShareShellClient.call(helper, LogShareShellHost.STATUS, job.id, null, null, null);
                     writeRemoteState(dir, remote);
                 } else if ((!job.remote || localAction) && job.active) {
-                    JSONObject state = LogShareFiles.read(dir);
-                    synchronized (this) { states.put(job.id, state); }
+                    publish(job.id, LogShareFiles.read(dir));
                 }
                 Job current = find(job.id);
                 if (current != null && !current.compatibility && LogShareFiles.available(current.phase)
@@ -203,7 +208,11 @@ public final class LogShareRuntime {
                         job.id, null, null, part);
             } else try (InputStream in = new FileInputStream(new File(dir, "archive.zip"));
                         OutputStream out = new FileOutputStream(part)) { LogShareFiles.copy(in, out); }
-            if (!part.renameTo(target)) throw new IOException("Cannot publish shared archive");
+            // The user may have confirmed sending or cancelled while a large archive was being copied.
+            Job current = find(job.id);
+            if (current == null || !LogShareFiles.available(current.phase)) {
+                if (!part.delete()) LogShareFiles.diagnostic(dir, "cleanup", "Cannot remove unused archive copy");
+            } else if (!part.renameTo(target)) throw new IOException("Cannot publish shared archive");
         } finally { synchronized (this) { fetching.remove(job.id); } }
     }
 
@@ -346,9 +355,12 @@ public final class LogShareRuntime {
     }
 
     public void cancel(String id) {
+        setUi(id, "stopping", true);
         jobs.execute(() -> {
             Job job = find(id);
-            if (job == null || !job.preparing) return;
+            if (job == null || !job.unfinished) return;
+            // No worker is running after the final failure: only its archive is left.
+            if (!job.active) { finish(id, "cancelled", null); return; }
             try {
                 boolean localAction;
                 boolean handingOff;
@@ -356,10 +368,53 @@ public final class LogShareRuntime {
                     localAction = ui.getOrDefault(id, new JSONObject()).optBoolean("local_action");
                     handingOff = handoffs.contains(id);
                 }
-                if (job.remote && !localAction && !handingOff) LogShareShellClient.call(LogShareShellClient.available(), LogShareShellHost.CANCEL, id, null, null, null);
-                else LogShareFiles.cancelPreparation(LogShareFiles.directory(root, id));
-            } catch (Exception error) { failure(id, "cancel", error); }
+                File dir = LogShareFiles.directory(root, id);
+                JSONObject state;
+                if (job.remote && !localAction && !handingOff) state = LogShareShellClient.call(
+                        LogShareShellClient.available(), LogShareShellHost.CANCEL, id, null, null, null);
+                else { LogShareFiles.cancel(dir); state = LogShareFiles.read(dir); }
+                // The worker finished just before the command; only its archive is left.
+                if (LogShareFiles.resumable(state.optString("phase"))) finish(id, "cancelled", null);
+            } catch (Exception error) { setUi(id, "stopping", false); failure(id, "cancel", error); }
         });
+    }
+
+    /** Confirms splitting, retries a failed part, or ends the countdown early. */
+    public void send(String id) {
+        setUi(id, "hidden", false); setUi(id, "stopping", false);
+        jobs.execute(() -> {
+            Job job = find(id);
+            if (job == null || !job.canRetry && !job.phase.equals("oversized")) return;
+            try {
+                File dir = LogShareFiles.directory(root, id);
+                boolean start = false;
+                if (job.remote) writeRemoteState(dir, LogShareShellClient.call(LogShareShellClient.available(),
+                        LogShareShellHost.SEND, id, null, null, null));
+                else {
+                    start = LogShareFiles.resume(dir);
+                    publish(id, LogShareFiles.read(dir));
+                }
+                changed();
+                observeActiveJobs();
+                File copy = archive(id);
+                if (copy.isFile() && !copy.delete()) LogShareFiles.diagnostic(dir, "cleanup", "Cannot remove unused archive copy");
+                if (start) try { new LogShareWorker(dir).run(false); }
+                catch (Exception error) { failure(id, "app_worker", error); }
+                finally { refresh(false); }
+            } catch (Exception error) {
+                // The archive still waits for the user; an unavailable helper must not discard it.
+                try {
+                    File dir = LogShareFiles.directory(root, id);
+                    writeState(dir, LogShareFiles.read(dir).put("detail", LogShareFiles.diagnostic(dir, "send", error)));
+                } catch (Exception secondary) {
+                    error.addSuppressed(secondary); android.util.Log.e("BydExtendLogShare", "send", error);
+                }
+            }
+        });
+    }
+
+    public void showHidden() {
+        for (Job job : snapshots()) if (job.inProgress && job.hidden) setUi(job.id, "hidden", false);
     }
 
     public void hide(String id) { setUi(id, "hidden", true); }
@@ -464,9 +519,17 @@ public final class LogShareRuntime {
     }
     private synchronized void writeState(File dir, JSONObject state) throws IOException {
         LogShareFiles.write(dir, state);
-        try { states.put(dir.getName(), new JSONObject(state.toString())); }
+        try { publish(dir.getName(), new JSONObject(state.toString())); }
         catch (org.json.JSONException error) { throw new IOException("Cannot publish operation state", error); }
         changed();
+    }
+
+    /** A hidden card returns only when something went wrong and the user may be needed. */
+    private synchronized void publish(String id, JSONObject state) {
+        JSONObject previous = states.put(id, state);
+        String phase = state.optString("phase");
+        if (LogShareFiles.failed(phase) && (previous == null || !phase.equals(previous.optString("phase"))))
+            setUi(id, "hidden", false);
     }
 
     private synchronized void writeRemoteState(File dir, JSONObject state) throws IOException {
@@ -484,7 +547,7 @@ public final class LogShareRuntime {
             JSONObject state = new File(dir, "state.json").isFile() ? LogShareFiles.read(dir) : new JSONObject().put("id", id);
             Job job = find(id);
             state.put("phase", error instanceof CompatibilityBundleExporter.CancellationException ? "cancelled"
-                    : job != null && (job.remote || job.phase.equals("uploading")) ? "unconfirmed" : "failed");
+                    : job != null && (job.remote || LogShareFiles.uploading(job.phase)) ? "unconfirmed" : "failed");
             state.put("detail", LogShareFiles.diagnostic(dir, operation, error));
             writeState(dir, state);
         } catch (Exception secondary) { error.addSuppressed(secondary); android.util.Log.e("BydExtendLogShare", operation, error); }
@@ -512,8 +575,11 @@ public final class LogShareRuntime {
                         cleanupPendingSave(dir, state, interrupted);
                         LogShareFiles.retainSaveFailure(state, false, System.currentTimeMillis());
                         state.put("detail", LogShareFiles.diagnostic(dir, "save_interrupted", interrupted));
-                    } else state.put("phase", state.optString("phase").equals("uploading") ? "unconfirmed" : "failed")
-                            .put("detail", "Application worker interrupted; no automatic resend");
+                    } else {
+                        LogShareFiles.interrupted(dir, state);
+                        state.put("detail", "Application worker interrupted; no automatic resend");
+                        extra.put("hidden", false);
+                    }
                     LogShareFiles.write(dir, state);
                 }
                 synchronized (this) { states.put(dir.getName(), state); ui.put(dir.getName(), extra); }
@@ -608,10 +674,13 @@ public final class LogShareRuntime {
     public static final class Job {
         public final String id, title, comment, phase, detail, eventId, destination, path;
         public final long logcatExpected, logcatArchived;
-        public final long createdAt, startedAt, endedAt, bytes, total, retryExpiresAt;
+        public final long createdAt, startedAt, endedAt, bytes, total, retryExpiresAt, retryAt;
+        public final int part, parts;
         private final String archiveName;
         public final boolean active, preparing, hidden, handled, remote, coverageKnown, systemLogs,
-                sourceErrors, shareRequested, compatibility;
+                sourceErrors, shareRequested, compatibility,
+                /** Can be hidden and stopped. A final failure is unfinished too: the user retries or stops. */
+                unfinished, canRetry, inProgress, stopping, automatic, unconfirmed;
         Job(JSONObject state, JSONObject ui) {
             if (ui == null) ui = new JSONObject();
             id = state.optString("id"); title = state.optString("title"); comment = state.optString("comment");
@@ -622,10 +691,17 @@ public final class LogShareRuntime {
             logcatExpected = state.optLong("logcat_expected", -1);
             logcatArchived = state.optLong("logcat_archived");
             retryExpiresAt = state.optLong("save_retry_expires_at");
+            retryAt = state.optLong("retry_at");
+            part = Math.max(1, state.optInt("part")); parts = SentryLogUploader.parts(bytes);
+            automatic = state.optBoolean("automatic"); unconfirmed = state.optBoolean("unconfirmed");
             active = LogShareFiles.active(phase); preparing = LogShareFiles.preparing(phase);
+            unfinished = active || phase.equals("upload_failed");
+            canRetry = phase.equals("offline") || phase.equals("upload_failed");
+            stopping = active && ui.optBoolean("stopping");
             hidden = ui.optBoolean("hidden"); handled = ui.optBoolean("handled"); remote = ui.optBoolean("remote");
             archiveName = state.optString("compatibility");
             compatibility = !archiveName.isEmpty();
+            inProgress = !compatibility && (unfinished || phase.equals("oversized") || phase.equals("partial"));
             coverageKnown = state.has("system_source_errors");
             sourceErrors = state.optInt("system_source_errors") > 0;
             systemLogs = state.optBoolean("system_logs"); shareRequested = ui.optBoolean("share_requested");

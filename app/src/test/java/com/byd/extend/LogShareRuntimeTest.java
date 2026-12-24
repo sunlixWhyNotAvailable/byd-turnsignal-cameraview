@@ -73,4 +73,39 @@ public class LogShareRuntimeTest {
         assertFalse(result.has("event_id"));
         assertEquals(3, new File(dir, "archive.zip").length());
     }
+
+    @Test public void largeArchiveWaitsForConfirmationBeforeAnyUpload() throws Exception {
+        File dir = LogShareFiles.directory(RuntimeEnvironment.getApplication().getFilesDir(), LogShareFiles.newId());
+        LogShareFiles.write(dir, new JSONObject().put("id", dir.getName()).put("destination", "developer"));
+        try (java.io.RandomAccessFile snapshot = new java.io.RandomAccessFile(new File(dir, "snapshot.zip"), "rw")) {
+            snapshot.setLength(39_000_001);
+        }
+        new LogShareWorker(dir).run(false);
+        JSONObject state = LogShareFiles.read(dir);
+        assertEquals("oversized", state.getString("phase"));
+        assertFalse(state.has("upload_at") || state.has("event_id"));
+        assertEquals(39_000_001, new File(dir, "archive.zip").length());
+        LogShareRuntime.Job job = new LogShareRuntime.Job(state, null);
+        assertEquals(2, job.parts);
+        assertTrue(job.inProgress);
+        assertFalse(job.unfinished);
+    }
+
+    @Test public void stopBeforeAResumedUploadSendsNothingAndRemovesTheArchive() throws Exception {
+        File dir = LogShareFiles.directory(RuntimeEnvironment.getApplication().getFilesDir(), LogShareFiles.newId());
+        LogShareFiles.write(dir, new JSONObject().put("id", dir.getName()).put("destination", "developer")
+                .put("phase", "upload_failed").put("part", 3));
+        File archive = new File(dir, "archive.zip");
+        try (java.util.zip.ZipOutputStream out = new java.util.zip.ZipOutputStream(new java.io.FileOutputStream(archive))) {
+            out.putNextEntry(new java.util.zip.ZipEntry("manifest.json")); out.closeEntry();
+        }
+        assertTrue(LogShareFiles.resume(dir));
+        LogShareFiles.cancel(dir);
+        assertTrue(new File(dir, "cancel").exists());
+        new LogShareWorker(dir).run(false);
+        JSONObject state = LogShareFiles.read(dir);
+        assertEquals("cancelled", state.getString("phase"));
+        assertFalse(state.has("event_id"));
+        assertFalse(archive.exists());
+    }
 }

@@ -9,6 +9,7 @@ import java.util.concurrent.*;
 
 /** Finite shell-UID job. No camera/vehicle initialization and no app-owned Context. */
 public final class LogShareWorker {
+    static final long OFFLINE_RETRY_MS = 30_000L;
     private final File dir;
     private final JSONObject state;
     private long lastProgress;
@@ -34,7 +35,6 @@ public final class LogShareWorker {
                 state.put("pid_start", LogShareShellHost.processStart(android.os.Process.myPid()));
                 state.put("boot", LogShareShellHost.bootId());
             }
-            save("archiving");
             CompatibilityBundleExporter.ExportControl control = new CompatibilityBundleExporter.ExportControl(progress -> {
                 long now = SystemClock.elapsedRealtime();
                 if (now - lastProgress < 1000) return;
@@ -44,59 +44,115 @@ public final class LogShareWorker {
                     save("archiving");
                 } catch (Exception e) { LogShareFiles.diagnostic(dir, "progress", e); }
             }, () -> new File(dir, "cancel").exists());
-            File snapshot = new File(dir, "snapshot.zip");
-            File archive;
-            String logcatFailure = state.optString("logcat_failure");
-            if (shell) {
-                try (DiagnosticLogExporter.LogcatSnapshot logcat = new DiagnosticLogExporter.LogcatSnapshot(
-                        new File(ContinuousLogcatRecorder.LOG_PATH))) {
-                    archive = DiagnosticLogExporter.export(dir, new DiagnosticLogExporter.Snapshot(snapshot),
-                            DiagnosticLogExporter.deviceIdentity(), this::textCommand, this::streamCommand,
-                            state.getLong("created_at"), control, logcat);
-                    logcat.recordCoverage(state);
-                    if (logcat.failure() != null) logcatFailure =
-                            LogShareFiles.diagnostic(dir, "read_continuous_logcat", logcat.failure());
-                }
-                File target = new File(dir, "archive.zip");
-                if (!archive.renameTo(target)) throw new IOException("Cannot publish prepared log archive");
-                archive = target;
-            } else {
-                archive = new File(dir, "archive.zip");
-                if (!snapshot.renameTo(archive)) throw new IOException("Cannot publish app log archive");
+            // A job resumed by the user already has its archive.
+            if (state.optString("phase").equals("uploading") || prepare(shell, control)) send(control);
+        } catch (Throwable error) {
+            String before = state.optString("phase");
+            state.put("detail", LogShareFiles.diagnostic(dir, "worker_" + before, error));
+            if (error instanceof CompatibilityBundleExporter.CancellationException) save("cancelled");
+            else {
+                JSONObject lost = new JSONObject(state.toString());
+                LogShareFiles.interrupted(dir, lost);
+                state.put("unconfirmed", lost.optBoolean("unconfirmed"));
+                save(lost.getString("phase"));
             }
+            if (!LogShareFiles.needsArchive(state.optString("phase"))) LogShareFiles.cleanupArchive(dir);
+        }
+    }
+
+    /** Returns true when the archive can be sent without asking the user. */
+    private boolean prepare(boolean shell, CompatibilityBundleExporter.ExportControl control) throws Exception {
+        save("archiving");
+        File snapshot = new File(dir, "snapshot.zip");
+        File archive;
+        String logcatFailure = state.optString("logcat_failure");
+        if (shell) {
+            try (DiagnosticLogExporter.LogcatSnapshot logcat = new DiagnosticLogExporter.LogcatSnapshot(
+                    new File(ContinuousLogcatRecorder.LOG_PATH))) {
+                archive = DiagnosticLogExporter.export(dir, new DiagnosticLogExporter.Snapshot(snapshot),
+                        DiagnosticLogExporter.deviceIdentity(), this::textCommand, this::streamCommand,
+                        state.getLong("created_at"), control, logcat);
+                logcat.recordCoverage(state);
+                if (logcat.failure() != null) logcatFailure =
+                        LogShareFiles.diagnostic(dir, "read_continuous_logcat", logcat.failure());
+            }
+            File target = new File(dir, "archive.zip");
+            if (!archive.renameTo(target)) throw new IOException("Cannot publish prepared log archive");
+            archive = target;
+        } else {
+            archive = new File(dir, "archive.zip");
+            if (!snapshot.renameTo(archive)) throw new IOException("Cannot publish app log archive");
+        }
+        CompatibilityBundleExporter.checkCancelled(control);
+        state.put("bytes", archive.length()).put("total", archive.length()).put("path", "");
+        if (!logcatFailure.isEmpty()) {
+            state.put("detail", logcatFailure);
+            transition(control, "partial");
+            return false;
+        }
+        if (!"developer".equals(state.getString("destination"))) { transition(control, "ready"); return false; }
+        if (SentryLogUploader.parts(archive.length()) > 1) { transition(control, "oversized"); return false; }
+        return true;
+    }
+
+    /** A failed part gets one automatic attempt; after that the archive waits for the user. */
+    private void send(CompatibilityBundleExporter.ExportControl control) throws Exception {
+        File archive = new File(dir, "archive.zip");
+        SentryLogUploader.validate(archive);
+        int parts = SentryLogUploader.parts(archive.length());
+        boolean automatic = false;
+        state.put("upload_at", SystemClock.elapsedRealtime());
+        for (int part = Math.min(parts, Math.max(1, state.optInt("part"))); part <= parts; ) {
+            state.put("part", part).put("automatic", automatic);
+            transition(control, "uploading");
+            LogShareFiles.event(dir, "upload_part", "part=" + part + "/" + parts + " automatic=" + automatic);
+            SentryLogUploader.Result result = upload(archive, part, parts, control);
+            state.put("event_id", result.eventId).put("detail", result.detail);
+            if (result.phase.equals("success")) { part++; automatic = false; continue; }
             CompatibilityBundleExporter.checkCancelled(control);
-            state.put("bytes", archive.length()).put("total", archive.length()).put("path", "");
-            if (!logcatFailure.isEmpty()) {
-                state.put("detail", logcatFailure);
-                save("partial");
+            LogShareFiles.diagnostic(dir, "upload_part", "part=" + part + "/" + parts + " automatic=" + automatic
+                    + " outcome=" + result.phase + " " + result.detail);
+            if (automatic) {
+                state.put("unconfirmed", result.phase.equals("unconfirmed"));
+                transition(control, "upload_failed");
                 return;
             }
-            if (!"developer".equals(state.getString("destination"))) { save("ready"); return; }
-            if (archive.length() >= SentryLogUploader.MAX_ZIP_BYTES) { save("oversized"); return; }
-            SentryLogUploader.validate(archive);
-            synchronized (LogShareFiles.class) {
-                try (FileOutputStream lockFile = new FileOutputStream(new File(dir, "transition.lock"), true);
-                        java.nio.channels.FileLock ignored = lockFile.getChannel().lock()) {
-                    CompatibilityBundleExporter.checkCancelled(control);
-                    state.put("upload_at", SystemClock.elapsedRealtime());
-                    save("uploading");
-                }
-            }
-            SentryLogUploader.Result result = SentryLogUploader.upload(dir, archive,
-                    state.getString("title"), state.optString("comment"), state.optBoolean("system_logs"), eventId -> {
-                        try { state.put("event_id", eventId); save("uploading"); }
-                        catch (Exception e) { LogShareFiles.diagnostic(dir, "persist_event_id", e); }
-                    });
-            state.put("event_id", result.eventId).put("detail", result.detail);
-            save(result.phase);
-            LogShareFiles.cleanupArchive(dir);
-        } catch (Throwable error) {
-            String phase = error instanceof CompatibilityBundleExporter.CancellationException ? "cancelled"
-                    : state.optString("phase").equals("uploading") ? "unconfirmed" : "failed";
-            state.put("detail", LogShareFiles.diagnostic(dir, "worker_" + state.optString("phase"), error));
-            save(phase);
-            LogShareFiles.cleanupArchive(dir);
+            automatic = SentryLogUploader.reachable(dir) || awaitConnection(control);
         }
+        save("success");
+        LogShareFiles.cleanupArchive(dir);
+    }
+
+    private SentryLogUploader.Result upload(File archive, int part, int parts,
+            CompatibilityBundleExporter.ExportControl control) throws Exception {
+        return SentryLogUploader.upload(dir, archive, part, parts, state.getString("title"),
+                state.optString("comment"), state.optBoolean("system_logs"), control::isCancellationRequested, eventId -> {
+                    try { state.put("event_id", eventId); save("uploading"); }
+                    catch (Exception e) { LogShareFiles.diagnostic(dir, "persist_event_id", e); }
+                });
+    }
+
+    /** Returns true after the countdown and false when the user retries earlier. */
+    private boolean awaitConnection(CompatibilityBundleExporter.ExportControl control) throws Exception {
+        long retryAt = SystemClock.elapsedRealtime() + OFFLINE_RETRY_MS;
+        state.put("retry_at", retryAt);
+        transition(control, "offline");
+        while (SystemClock.elapsedRealtime() < retryAt) {
+            CompatibilityBundleExporter.checkCancelled(control);
+            if (new File(dir, "retry").exists()) return false;
+            SystemClock.sleep(250);
+        }
+        return true;
+    }
+
+    private void transition(CompatibilityBundleExporter.ExportControl control, String phase) throws Exception {
+        LogShareFiles.locked(dir, () -> {
+            CompatibilityBundleExporter.checkCancelled(control);
+            File retry = new File(dir, "retry");
+            if (retry.exists() && !retry.delete()) throw new IOException("Cannot consume the retry command");
+            save(phase);
+            return null;
+        });
     }
 
     private void save(String phase) throws Exception {

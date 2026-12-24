@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 
 /** Each manual operation owns its files until its consumer releases them. */
 final class LogShareFiles {
@@ -44,9 +45,21 @@ final class LogShareFiles {
     static boolean preparing(String phase) {
         return phase.equals("waiting") || phase.equals("copying") || phase.equals("archiving");
     }
-    static boolean active(String phase) { return preparing(phase) || phase.equals("uploading"); }
+    /** "offline" is the countdown before the automatic attempt. */
+    static boolean uploading(String phase) { return phase.equals("uploading") || phase.equals("offline"); }
+    static boolean active(String phase) { return preparing(phase) || uploading(phase); }
     static boolean needsArchive(String phase) {
-        return active(phase) || available(phase);
+        return active(phase) || available(phase) || resumable(phase);
+    }
+
+    /** The archive waits for the user: to confirm splitting, or to retry a failed part. */
+    static boolean resumable(String phase) {
+        return phase.equals("oversized") || phase.equals("upload_failed");
+    }
+
+    static boolean failed(String phase) {
+        return phase.equals("failed") || phase.equals("upload_failed") || phase.equals("unconfirmed")
+                || phase.equals("save_failed") || phase.equals("save_fallback");
     }
 
     static boolean available(String phase) {
@@ -95,13 +108,49 @@ final class LogShareFiles {
         return true;
     }
 
-    static synchronized void cancelPreparation(File dir) throws IOException {
+    /** The worker may be another process, so phase changes and user commands share one file lock. */
+    static synchronized <T> T locked(File dir, Callable<T> change) throws Exception {
         try (FileOutputStream lockFile = new FileOutputStream(new File(dir, "transition.lock"), true);
                 java.nio.channels.FileLock ignored = lockFile.getChannel().lock()) {
-            if (preparing(read(dir).optString("phase"))) {
-                try (FileOutputStream marker = new FileOutputStream(new File(dir, "cancel"))) { marker.getFD().sync(); }
-            }
+            return change.call();
         }
+    }
+
+    private static void mark(File dir, String name) throws IOException {
+        try (FileOutputStream marker = new FileOutputStream(new File(dir, name))) { marker.getFD().sync(); }
+    }
+
+    /** Asks the running worker to stop; an operation without a worker is finished by its owner. */
+    static void cancel(File dir) throws Exception {
+        locked(dir, () -> {
+            if (active(read(dir).optString("phase"))) mark(dir, "cancel");
+            return null;
+        });
+    }
+
+    /** Continues an upload on the user's command. Returns true when a new worker must be started. */
+    static boolean resume(File dir) throws Exception {
+        return locked(dir, () -> {
+            JSONObject state = read(dir);
+            String phase = state.optString("phase");
+            if (phase.equals("offline")) { mark(dir, "retry"); return false; }
+            // The countdown has just ended or the command was repeated.
+            if (uploading(phase)) return false;
+            if (!resumable(phase)) throw new IOException("Upload is not waiting for the user: " + phase);
+            if (!new File(dir, "archive.zip").isFile()) throw new IOException("Prepared upload archive is missing");
+            state.put("phase", "uploading").put("detail", "");
+            state.remove("ended_at"); state.remove("unconfirmed");
+            write(dir, state);
+            return true;
+        });
+    }
+
+    /** A lost upload keeps its archive, so the user can still retry or stop it. */
+    static void interrupted(File dir, JSONObject state) throws org.json.JSONException {
+        boolean uploading = uploading(state.optString("phase"));
+        state.put("phase", !uploading ? "failed"
+                : new File(dir, "archive.zip").isFile() ? "upload_failed" : "unconfirmed");
+        if (uploading) state.put("unconfirmed", true);
     }
 
     static String title(String version, String comment, String fallback) {

@@ -312,6 +312,9 @@ private fun FormScope.CameraOutputSettings(state: SettingsUiState, strings: UiSt
     return this
 }
 
+private fun com.byd.extend.LogShareRuntime.Job.preparesArchive() =
+    inProgress && phase != "uploading" && phase != "offline" && phase != "upload_failed"
+
 @Composable
 private fun FormScope.LogSettings(state: SettingsUiState, strings: UiStrings, colors: UiPalette,
     onAction: (BydExtendUiAction) -> Unit): FormScope {
@@ -327,18 +330,24 @@ private fun FormScope.LogSettings(state: SettingsUiState, strings: UiStrings, co
         }
         row("actions") { SettingsActionRow(strings.text("Діагностичні логи", "Diagnostic logs"),
             strings.text("Поділитися або очистити локальну історію", "Share or clear local history"), colors) {
+            val jobs = rememberLogShareJobs()
+            val inProgress = jobs.any { it.inProgress }
+            val available = state.logOperation.enabled && !state.logOperation.pending && !state.compatibilityExporting
+            val context = androidx.compose.ui.platform.LocalContext.current
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                ActionButton(strings.text("Поділитись", "Share"), colors, Modifier.width(190.dp),
-                    icon = Icons.Outlined.Share, primary = true,
-                    enabled = state.logOperation.enabled && !state.logOperation.pending) {
-                    onAction(BydExtendUiAction.Run(CommandId.ShareLogs))
+                ActionButton(if (inProgress) strings.resource(com.byd.extend.R.string.show_progress)
+                    else strings.text("Поділитись", "Share"), colors, Modifier.width(190.dp),
+                    icon = Icons.Outlined.Share.takeUnless { inProgress }, primary = true,
+                    enabled = if (inProgress) jobs.any { it.inProgress && it.hidden } else available) {
+                    if (inProgress) com.byd.extend.LogShareRuntime.get(context.applicationContext).showHidden()
+                    else onAction(BydExtendUiAction.Run(CommandId.ShareLogs))
                 }
                 ActionButton(strings.text("Зберегти як…", "Save as…", "另存为…"), colors, Modifier.width(190.dp),
-                    mainBackground = true, enabled = state.logOperation.enabled && !state.logOperation.pending) {
+                    mainBackground = true, enabled = available && jobs.none { it.preparesArchive() }) {
                     onAction(BydExtendUiAction.Run(CommandId.SaveLogs))
                 }
                 ActionButton(strings.text("Очистити логи", "Clear logs"), colors, Modifier.width(190.dp),
-                    enabled = state.logOperation.enabled && !state.logOperation.pending, mainBackground = true) {
+                    enabled = available, mainBackground = true) {
                     onAction(BydExtendUiAction.Run(CommandId.ClearLogs))
                 }
             }
@@ -367,15 +376,18 @@ private fun FormScope.LogSettings(state: SettingsUiState, strings: UiStrings, co
         row("compatibility") { SettingsActionRow(strings.text("Експортувати конфігурацію", "Export configuration", "导出配置"),
             strings.resource(com.byd.extend.R.string.system_details_for_compatibility_checks),
             colors, verticalPadding = 8.dp) {
+            val exporting = state.compatibilityExporting
+            val jobs = rememberLogShareJobs()
+            val available = state.compatibilityOperation.enabled && !state.compatibilityOperation.pending &&
+                jobs.none { it.preparesArchive() }
             Row(Modifier.width(586.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ActionButton(strings.text("Поділитись", "Share"), colors, Modifier.width(190.dp),
-                    icon = Icons.Outlined.Share, primary = true,
-                    enabled = state.compatibilityOperation.enabled && !state.compatibilityOperation.pending) {
+                ActionButton(if (exporting) strings.resource(com.byd.extend.R.string.show_progress)
+                    else strings.text("Поділитись", "Share"), colors, Modifier.width(190.dp),
+                    icon = Icons.Outlined.Share.takeUnless { exporting }, primary = true, enabled = exporting || available) {
                     onAction(BydExtendUiAction.Run(CommandId.ShareCompatibilityPackage))
                 }
                 ActionButton(strings.text("Зберегти як…", "Save as…", "另存为…"), colors, Modifier.width(190.dp),
-                    mainBackground = true,
-                    enabled = state.compatibilityOperation.enabled && !state.compatibilityOperation.pending) {
+                    mainBackground = true, enabled = available) {
                     onAction(BydExtendUiAction.Run(CommandId.SaveCompatibilityPackage))
                 }
             }
@@ -387,16 +399,16 @@ private fun FormScope.LogSettings(state: SettingsUiState, strings: UiStrings, co
             Row(Modifier.width(586.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ActionButton(strings.text("Поділитись", "Share"), colors, Modifier.width(190.dp),
                     icon = Icons.Outlined.Share, primary = true,
-                    enabled = state.presetOperation.enabled && !state.presetOperation.pending) {
+                    enabled = state.presetOperation.enabled && !state.presetOperation.pending && !state.compatibilityExporting) {
                     onAction(BydExtendUiAction.Run(CommandId.ExportCameraPresets))
                 }
                 ActionButton(strings.text("Зберегти як…", "Save as…", "另存为…"), colors, Modifier.width(190.dp),
                     mainBackground = true,
-                    enabled = state.presetOperation.enabled && !state.presetOperation.pending) {
+                    enabled = state.presetOperation.enabled && !state.presetOperation.pending && !state.compatibilityExporting) {
                     onAction(BydExtendUiAction.Run(CommandId.SaveCameraPresets))
                 }
                 ActionButton(strings.text("Завантажити", "Load"), colors, Modifier.width(190.dp),
-                    enabled = state.presetOperation.enabled && !state.presetOperation.pending) {
+                    enabled = state.presetOperation.enabled && !state.presetOperation.pending && !state.compatibilityExporting) {
                     onAction(BydExtendUiAction.Run(CommandId.LoadCameraPresets))
                 }
             }

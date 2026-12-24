@@ -207,4 +207,6 @@
     <string name="avas_test_unavailable">Служба відтворення недоступна</string>
     <string name="avas_test_failed">Не вдалося відтворити звук</string>
     <string name="avas_exterior_unavailable">Зовнішнє відтворення звуку недоступне на цій версії системи. Ви можете використовувати відтворення в салоні.</string>
+    <string name="dialog_hide">Сховати</string>
+    <string name="show_progress">Показати прогрес</string>
 </resources>

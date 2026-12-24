@@ -51,6 +51,20 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/** Current log operations for a screen outside the share window. */
+@Composable
+internal fun rememberLogShareJobs(): List<LogShareRuntime.Job> {
+    val context = LocalContext.current
+    val runtime = remember(context.applicationContext) { LogShareRuntime.get(context.applicationContext) }
+    var revision by remember { mutableIntStateOf(0) }
+    DisposableEffect(runtime) {
+        val listener = Runnable { revision++ }
+        runtime.observe(listener)
+        onDispose { runtime.removeObserver(listener) }
+    }
+    return remember(revision) { runtime.snapshots() }
+}
+
 @Composable
 internal fun LogShareUi(colors: UiPalette, strings: UiStrings) {
     val context = LocalContext.current
@@ -135,6 +149,21 @@ internal fun LogShareUi(colors: UiPalette, strings: UiStrings) {
         val seconds = ((if (job.active) now else job.endedAt.takeIf { it > 0 } ?: now) - job.startedAt).coerceAtLeast(0) / 1000
         return strings.resource(R.string.log_share_card_summary, String.format(strings.locale, "%.2f", job.bytes / 1_000_000.0), seconds)
     }
+    fun status(job: LogShareRuntime.Job): String {
+        val split = job.parts > 1
+        val seconds = ((job.retryAt - now + 999) / 1000).coerceIn(0, 30)
+        return when {
+            job.stopping -> strings.resource(R.string.runtime_car_compat_canceling)
+            job.phase == "offline" -> if (split) strings.resource(R.string.log_share_offline_part, job.part, job.parts, seconds)
+                else strings.resource(R.string.log_share_offline, seconds)
+            job.phase == "uploading" && job.automatic -> if (split) strings.resource(R.string.log_share_retrying_part, job.part, job.parts)
+                else strings.resource(R.string.log_share_retrying)
+            job.phase == "uploading" && split -> strings.resource(R.string.log_share_uploading_part, job.part, job.parts)
+            job.phase == "upload_failed" && job.unconfirmed -> strings.resource(R.string.log_share_unconfirmed)
+            job.phase == "upload_failed" && split -> strings.resource(R.string.log_share_failed_part, job.part, job.parts)
+            else -> strings.resource(phaseLabel(job.phase, job.destination))
+        }
+    }
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.align(Alignment.BottomEnd).padding(end = 18.dp, bottom = 92.dp)
             .heightIn(max = 370.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -145,9 +174,9 @@ internal fun LogShareUi(colors: UiPalette, strings: UiStrings) {
                     Text(strings.resource(if (job.compatibility) R.string.runtime_car_compat_title else R.string.log_share_upload_title) + " · " + SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(job.createdAt)),
                         color = colors.text, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (job.active) CircularProgressIndicator(Modifier.size(26.dp), color = colors.accent)
+                        if (job.active && job.phase != "offline") CircularProgressIndicator(Modifier.size(26.dp), color = colors.accent)
                         Column(Modifier.weight(1f)) {
-                            Text(strings.resource(phaseLabel(job.phase, job.destination)), color = if (job.phase == "success") colors.green else colors.text,
+                            Text(status(job), color = if (job.phase == "success") colors.green else colors.text,
                                 fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text(if (job.phase == "saved" && job.path.isNotEmpty()) job.path else summary(job),
                                 color = colors.muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -156,9 +185,16 @@ internal fun LogShareUi(colors: UiPalette, strings: UiStrings) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
                         if (job.phase == "save_failed" && runtime.canRetrySave(job.id))
                             ActionButton(strings.resource(R.string.log_share_retry_save), colors, Modifier.weight(1f)) { runtime.retrySave(job.id) }
-                        ActionButton(strings.resource(R.string.log_share_details), colors, Modifier.width(105.dp)) { detailsId = job.id }
-                        if (job.preparing) ActionButton(strings.resource(R.string.log_share_stop), colors, Modifier.width(105.dp)) { runtime.cancel(job.id) }
-                        else if (!job.needsConfirmation()) ActionButton(strings.resource(R.string.update_dialog_close), colors, Modifier.width(105.dp)) { runtime.hide(job.id) }
+                        if (job.canRetry) ActionButton(strings.resource(R.string.log_share_repeat), colors, Modifier.weight(1f),
+                            primary = true, enabled = !job.stopping) { runtime.send(job.id) }
+                        // With Retry there are four buttons: the others take only the width of their text.
+                        val width = if (job.canRetry) Modifier else Modifier.width(105.dp)
+                        ActionButton(strings.resource(R.string.log_share_details), colors, width) { detailsId = job.id }
+                        if (!job.needsConfirmation()) ActionButton(
+                            strings.resource(if (job.unfinished) R.string.dialog_hide else R.string.update_dialog_close),
+                            colors, width) { runtime.hide(job.id) }
+                        if (job.unfinished) ActionButton(strings.resource(R.string.log_share_stop), colors, width,
+                            enabled = !job.stopping) { runtime.cancel(job.id) }
                     }
                 }
             } }
@@ -230,19 +266,21 @@ internal fun LogShareUi(colors: UiPalette, strings: UiStrings) {
     }
     jobs.firstOrNull { it.needsConfirmation() && !it.shareRequested }?.let { job ->
         val partial = job.phase == "partial"
-        if (!open && detailsId == null) ShareModal(if (partial) 640.dp else 560.dp, colors, { runtime.finish(job.id, "cancelled", null) }) {
-            Heading(strings.resource(if (partial) R.string.log_share_partial else R.string.log_share_limit_title), colors, true)
+        if (!open && detailsId == null) ShareModal(640.dp, colors, { runtime.finish(job.id, "cancelled", null) }) {
+            Heading(strings.resource(if (partial) R.string.log_share_partial else R.string.log_share_split_title), colors,
+                if (partial) colors.red else colors.yellow)
             if (partial) Text(strings.resource(R.string.log_share_partial_size, job.logcatArchived,
                 job.logcatExpected.takeIf { it >= 0 }?.toString() ?: "—"), color = colors.text, fontSize = 16.sp)
             Text(if (partial) strings.resource(R.string.log_share_partial_body)
-                else strings.resource(R.string.log_share_limit_body, job.bytes / 1_000_000), color = colors.text, fontSize = 16.sp)
+                else strings.resource(R.string.log_share_split_body, job.bytes / 1_000_000, job.parts), color = colors.text, fontSize = 16.sp)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
                 if (partial) ActionButton(strings.resource(R.string.log_share_repeat), colors, Modifier.weight(1f),
                     primary = true, enabled = job.destination != "developer" || runtime.cooldownSeconds() == 0L) {
                     runtime.retryPartial(job.id, titleFallback())
-                }
+                } else ActionButton(strings.resource(R.string.log_share_developer), colors, Modifier.width(210.dp),
+                    primary = true) { runtime.send(job.id) }
                 ActionButton(strings.resource(if (job.destination == "save") R.string.log_share_save_as else R.string.log_share_other_app),
-                    colors, Modifier.width(220.dp), primary = !partial, enabled = runtime.archiveReady(job.id)) { runtime.anotherApp(job.id) }
+                    colors, Modifier.width(if (partial) 220.dp else 190.dp), enabled = runtime.archiveReady(job.id)) { runtime.anotherApp(job.id) }
                 ActionButton(strings.resource(R.string.runtime_cancel), colors, Modifier.width(140.dp)) { runtime.finish(job.id, "cancelled", null) }
             }
         }
@@ -250,7 +288,7 @@ internal fun LogShareUi(colors: UiPalette, strings: UiStrings) {
     jobs.firstOrNull { it.id == detailsId }?.let { job ->
         ShareModal(560.dp, colors, { detailsId = null }) {
             Heading(strings.resource(if (job.compatibility) R.string.runtime_car_compat_title else R.string.log_share_title), colors)
-            Text(strings.resource(phaseLabel(job.phase, job.destination)), color = colors.text, fontSize = 16.sp)
+            Text(status(job), color = colors.text, fontSize = 16.sp)
             Text(job.title, color = colors.text, fontSize = 15.sp)
             if (job.comment.isNotEmpty()) Text(job.comment, color = colors.text, fontSize = 15.sp)
             Text(summary(job), color = colors.muted, fontSize = 14.sp)
@@ -258,7 +296,7 @@ internal fun LogShareUi(colors: UiPalette, strings: UiStrings) {
                 Text(strings.resource(if (job.systemLogs) R.string.log_share_incomplete_sources
                     else R.string.log_share_app_only), color = colors.yellow, fontSize = 14.sp)
             }
-            if (job.eventId.isNotEmpty()) Text("Event ID: ${job.eventId}", color = colors.muted, fontSize = 13.sp)
+            if (job.eventId.isNotEmpty()) Text(if (job.parts > 1) "ID: ${job.id}" else "Event ID: ${job.eventId}", color = colors.muted, fontSize = 13.sp)
             if (job.detail.isNotEmpty()) Text(job.detail, color = colors.muted, fontSize = 13.sp)
             if (job.path.isNotEmpty()) Text(job.path, color = colors.muted, fontSize = 13.sp)
             if (!job.compatibility) Text(strings.resource(R.string.log_share_close_hint), color = colors.muted, fontSize = 13.sp)
@@ -276,7 +314,8 @@ private fun phaseLabel(phase: String, destination: String) = when (phase) {
     "uploading" -> R.string.log_share_uploading
     "success" -> R.string.log_share_success
     "partial" -> R.string.log_share_partial
-    "oversized" -> R.string.log_share_oversized
+    "oversized" -> R.string.log_share_split_title
+    "upload_failed" -> R.string.log_share_failed
     "cancelled" -> R.string.log_share_cancelled
     "shared" -> R.string.log_share_shared
     "saved" -> R.string.log_share_saved
@@ -289,8 +328,8 @@ private fun phaseLabel(phase: String, destination: String) = when (phase) {
 }
 
 @Composable
-private fun Heading(text: String, colors: UiPalette, error: Boolean = false) {
-    Text(text, color = if (error) colors.red else colors.text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+private fun Heading(text: String, colors: UiPalette, color: androidx.compose.ui.graphics.Color = colors.text) {
+    Text(text, color = color, fontSize = 22.sp, fontWeight = FontWeight.Bold)
 }
 
 @Composable

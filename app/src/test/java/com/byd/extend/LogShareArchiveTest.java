@@ -217,7 +217,7 @@ public class LogShareArchiveTest {
         assertEquals(0, cache.list().length);
     }
 
-    @Test public void uploadValidationChecksRealZipAndExactSizeLimit() throws Exception {
+    @Test public void uploadValidationChecksRealZip() throws Exception {
         File valid = temporary.newFile("valid.zip");
         try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(valid))) {
             out.putNextEntry(new ZipEntry("manifest.json")); out.write("{}".getBytes(StandardCharsets.UTF_8)); out.closeEntry();
@@ -228,9 +228,93 @@ public class LogShareArchiveTest {
         assertThrows(IOException.class, () -> SentryLogUploader.validate(empty));
         Files.write(empty.toPath(), "not a ZIP".getBytes(StandardCharsets.UTF_8));
         assertThrows(IOException.class, () -> SentryLogUploader.validate(empty));
-        try (RandomAccessFile sized = new RandomAccessFile(valid, "rw")) { sized.setLength(39_000_000); }
-        IOException error = assertThrows(IOException.class, () -> SentryLogUploader.validate(valid));
-        assertTrue(error.getMessage().contains("38,999,999"));
+    }
+
+    @Test public void uploadPartsJoinedInOrderRestoreTheArchive() throws Exception {
+        long limit = 39_000_000L;
+        long[][] counts = {{1, 1}, {limit, 1}, {limit + 1, 2}, {300_000_000L, 8}, {1_000_000_000L, 26}};
+        for (long[] expected : counts) assertEquals(expected[1], SentryLogUploader.parts(expected[0]));
+        File archive = temporary.newFile("large.zip");
+        try (RandomAccessFile out = new RandomAccessFile(archive, "rw")) {
+            for (long offset : new long[]{0, limit - 1, limit, 2 * limit - 1, 2 * limit, 2 * limit + 4}) {
+                out.seek(offset); out.write((int) (offset % 251) + 1);
+            }
+        }
+        java.security.MessageDigest joined = java.security.MessageDigest.getInstance("SHA-256");
+        long size = 0;
+        assertEquals(3, SentryLogUploader.parts(archive.length()));
+        for (int part = 1; part <= 3; part++) {
+            byte[] bytes = SentryLogUploader.part(archive, part);
+            assertTrue(bytes.length <= limit);
+            joined.update(bytes); size += bytes.length;
+        }
+        java.security.MessageDigest original = java.security.MessageDigest.getInstance("SHA-256");
+        try (InputStream in = new FileInputStream(archive)) {
+            byte[] buffer = new byte[64 * 1024]; int n;
+            while ((n = in.read(buffer)) != -1) original.update(buffer, 0, n);
+        }
+        assertEquals(archive.length(), size);
+        assertArrayEquals(original.digest(), joined.digest());
+        assertThrows(IOException.class, () -> SentryLogUploader.part(archive, 4));
+    }
+
+    @Test public void partReportKeepsTheGroupAndIdentifiesItsBytes() throws Exception {
+        io.sentry.SentryEvent event = SentryLogUploader.event("operation", "Logs", "", true);
+        SentryLogUploader.describePart(event, "Logs", 3, 8, 300_000_000L, "abc".getBytes(StandardCharsets.UTF_8));
+        assertEquals("Logs (3/8)", event.getMessage().getMessage());
+        assertEquals("3/8", event.getTag("upload_part"));
+        assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", event.getExtras().get("part_sha256"));
+        assertEquals(java.util.Collections.singletonList("manual-diagnostic-upload:operation"), event.getFingerprints());
+    }
+
+    private File job(String phase, boolean archive) throws Exception {
+        File dir = LogShareFiles.directory(temporary.newFolder(), LogShareFiles.newId());
+        LogShareFiles.write(dir, new JSONObject().put("phase", phase).put("ended_at", 5).put("unconfirmed", true));
+        if (archive) Files.write(new File(dir, "archive.zip").toPath(), new byte[]{1});
+        return dir;
+    }
+
+    @Test public void userCommandContinuesOnlyAnUploadThatWaits() throws Exception {
+        for (String phase : new String[]{"oversized", "upload_failed"}) {
+            File dir = job(phase, true);
+            assertTrue(LogShareFiles.resume(dir));
+            JSONObject state = LogShareFiles.read(dir);
+            assertEquals("uploading", state.getString("phase"));
+            assertFalse(state.has("ended_at") || state.has("unconfirmed"));
+            assertFalse("a repeated command must not start a second worker", LogShareFiles.resume(dir));
+            assertFalse(new File(dir, "retry").exists());
+        }
+        File waiting = job("offline", true);
+        assertFalse(LogShareFiles.resume(waiting));
+        assertTrue(new File(waiting, "retry").exists());
+        assertThrows(IOException.class, () -> LogShareFiles.resume(job("success", true)));
+        File missing = job("upload_failed", false);
+        assertThrows(IOException.class, () -> LogShareFiles.resume(missing));
+        assertEquals("upload_failed", LogShareFiles.read(missing).getString("phase"));
+    }
+
+    @Test public void stopReachesEveryStageWithARunningWorker() throws Exception {
+        for (String phase : new String[]{"waiting", "copying", "archiving", "uploading", "offline"}) {
+            File dir = job(phase, true);
+            LogShareFiles.cancel(dir);
+            assertTrue(phase, new File(dir, "cancel").exists());
+        }
+        for (String phase : new String[]{"upload_failed", "oversized", "success"}) {
+            File dir = job(phase, true);
+            LogShareFiles.cancel(dir);
+            assertFalse(phase, new File(dir, "cancel").exists());
+        }
+    }
+
+    @Test public void lostUploadStaysRetryableOnlyWhileItsArchiveExists() throws Exception {
+        String[][] outcomes = {{"uploading", "upload_failed", "unconfirmed"}, {"offline", "upload_failed", "unconfirmed"},
+                {"archiving", "failed", "failed"}};
+        for (String[] outcome : outcomes) for (boolean archive : new boolean[]{true, false}) {
+            JSONObject state = new JSONObject().put("phase", outcome[0]);
+            LogShareFiles.interrupted(job(outcome[0], archive), state);
+            assertEquals(outcome[archive ? 1 : 2], state.getString("phase"));
+        }
+        assertTrue(LogShareFiles.needsArchive("upload_failed"));
     }
 
     @Test public void reportPreservesCommentWhileTitleUsesUnicodeCodePoints() throws Exception {

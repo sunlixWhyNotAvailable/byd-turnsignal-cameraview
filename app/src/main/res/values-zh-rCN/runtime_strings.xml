@@ -207,4 +207,6 @@
     <string name="avas_test_unavailable">播放服务不可用</string>
     <string name="avas_test_failed">无法播放声音</string>
     <string name="avas_exterior_unavailable">该系统版本不支持车外播放声音。您可以使用车内播放。</string>
+    <string name="dialog_hide">隐藏</string>
+    <string name="show_progress">查看进度</string>
 </resources>

@@ -292,6 +292,7 @@ enum class CommandId {
     DismissDialog,
     ConfirmDialog,
     CancelOperation,
+    HideDialog,
     MirrorSavePreset,
     MirrorLoadPreset,
     MirrorCopyRearToFront,
@@ -774,6 +775,7 @@ data class SettingsUiState(
     val updateOperation: OperationUiState = OperationUiState(),
     val logOperation: OperationUiState = OperationUiState(),
     val compatibilityOperation: OperationUiState = OperationUiState(),
+    val compatibilityExporting: Boolean = false,
     val presetOperation: OperationUiState = OperationUiState(),
     val importOperation: OperationUiState = OperationUiState(),
     val restoreLegacyAccessVisible: Boolean = false,
@@ -842,7 +844,11 @@ data class DialogUiState @JvmOverloads constructor(
     val updateStatusIsError: Boolean = false,
     val updateAvailableVersion: String? = null,
     val updateHistoryWarning: String? = null,
+    /** The operation continues while its progress window is hidden. */
+    val hideLabel: String? = null,
 ) {
+    fun withHide(label: String): DialogUiState = copy(hideLabel = label)
+
     fun withArchiveProgress(message: String, processed: Long, total: Long,
         finalizing: Boolean, cancellable: Boolean, dismissLabel: String?): DialogUiState =
         withRuntimeProgress(message, if (finalizing || total < 0) null

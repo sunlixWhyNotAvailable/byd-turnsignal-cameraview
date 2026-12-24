@@ -1007,7 +1007,8 @@ private fun AppDialog(
         else CommandId.DismissDialog
     val notesScroll = rememberScrollState()
     Dialog(onDismissRequest = {
-        if (state.cancellable) onAction(BydExtendUiAction.Run(dismissCommand))
+        if (state.hideLabel != null) onAction(BydExtendUiAction.Run(CommandId.HideDialog))
+        else if (state.cancellable) onAction(BydExtendUiAction.Run(dismissCommand))
     }, properties = DialogProperties(
         usePlatformDefaultWidth = false,
         dismissOnClickOutside = captureDialog,
@@ -1145,9 +1146,11 @@ private fun AppDialog(
                     onAction(BydExtendUiAction.Run(if (state.kind == DialogKind.Progress) CommandId.CancelOperation
                     else CommandId.DismissDialog))
                 }
-            } else if ((state.cancellable && state.dismissLabel != null) ||
+            } else if (state.hideLabel != null || (state.cancellable && state.dismissLabel != null) ||
                 (state.confirmVisible && state.confirmLabel != null)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+                    if (state.hideLabel != null) ActionButton(state.hideLabel, colors, Modifier.width(138.dp),
+                        primary = true) { onAction(BydExtendUiAction.Run(CommandId.HideDialog)) }
                     if (state.confirmVisible && state.confirmLabel != null) ActionButton(
                         state.confirmLabel,
                         colors,

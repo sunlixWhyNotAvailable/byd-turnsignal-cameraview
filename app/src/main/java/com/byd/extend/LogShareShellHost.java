@@ -13,7 +13,7 @@ import java.util.concurrent.Executors;
 
 /** Reached only after the common helper verifies the exact application UID. */
 final class LogShareShellHost {
-    static final int START = 1, STATUS = 2, CANCEL = 3, ARCHIVE = 4, RELEASE = 5;
+    static final int START = 1, STATUS = 2, CANCEL = 3, ARCHIVE = 4, RELEASE = 5, SEND = 6;
     private final File root;
     private final ExecutorService staging = Executors.newCachedThreadPool(r -> new Thread(r, "log-share-staging"));
     private final Set<String> stagingIds = new HashSet<>();
@@ -46,7 +46,14 @@ final class LogShareShellHost {
                 }
             } finally { if (descriptor != null) descriptor.close(); }
         } else if (action == CANCEL) {
-            LogShareFiles.cancelPreparation(dir);
+            LogShareFiles.cancel(dir);
+        } else if (action == SEND) {
+            if (stagingIds.contains(id) && LogShareFiles.resumable(LogShareFiles.read(dir).optString("phase")))
+                throw new IOException("Previous log worker is still finishing");
+            if (LogShareFiles.resume(dir)) {
+                stagingIds.add(id);
+                staging.execute(() -> work(dir));
+            }
         } else if (action == ARCHIVE) {
             JSONObject state = status(dir);
             if (!LogShareFiles.available(state.optString("phase"))) throw new IOException("Archive is not ready");
@@ -75,8 +82,14 @@ final class LogShareShellHost {
                 LogShareFiles.diagnostic(dir, "helper_flush", "Existing helper journal flush not confirmed within 5000ms");
             if (new File(dir, "cancel").exists()) {
                 JSONObject state = LogShareFiles.read(dir).put("phase", "cancelled");
-                LogShareFiles.write(dir, state); LogShareFiles.cleanupArchive(dir); return;
+                LogShareFiles.write(dir, state); LogShareFiles.cleanupArchive(dir); removeStaging(dir); return;
             }
+        } catch (Exception error) { failed(dir, "shell_worker", error); removeStaging(dir); return; }
+        work(dir);
+    }
+
+    private void work(File dir) {
+        try {
             String apk = System.getenv("CLASSPATH");
             if (apk == null || apk.isEmpty()) throw new IOException("Shell CLASSPATH unavailable");
             java.lang.Process child = new ProcessBuilder("/system/bin/app_process", "/system/bin",
@@ -105,8 +118,8 @@ final class LogShareShellHost {
             if (pid <= 0 || !bootId().equals(state.optString("boot"))
                     || !processStart(pid).equals(state.optString("pid_start"))) {
                 String old = state.optString("phase");
-                state.put("phase", old.equals("uploading") ? "unconfirmed" : "failed")
-                        .put("detail", "Log worker no longer running; previous phase=" + old);
+                LogShareFiles.interrupted(dir, state);
+                state.put("detail", "Log worker no longer running; previous phase=" + old);
                 LogShareFiles.write(dir, state);
                 LogShareFiles.diagnostic(dir, "worker_lost", state.optString("detail"));
             }
@@ -117,10 +130,10 @@ final class LogShareShellHost {
     private synchronized void failed(File dir, String operation, Exception error) {
         try {
             JSONObject state = LogShareFiles.read(dir);
-            state.put("detail", LogShareFiles.diagnostic(dir, operation, error))
-                    .put("phase", state.optString("phase").equals("uploading") ? "unconfirmed" : "failed");
+            state.put("detail", LogShareFiles.diagnostic(dir, operation, error));
+            LogShareFiles.interrupted(dir, state);
             LogShareFiles.write(dir, state);
-            LogShareFiles.cleanupArchive(dir);
+            if (!LogShareFiles.needsArchive(state.optString("phase"))) LogShareFiles.cleanupArchive(dir);
         } catch (Exception secondary) { LogShareFiles.diagnostic(dir, operation + "_status", secondary); }
     }
 

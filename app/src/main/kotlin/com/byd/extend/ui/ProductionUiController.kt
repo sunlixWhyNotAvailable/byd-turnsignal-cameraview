@@ -626,6 +626,7 @@ class ProductionUiController @JvmOverloads constructor(
                 updateOperation = old.settings.updateOperation,
                 logOperation = old.settings.logOperation,
                 compatibilityOperation = old.settings.compatibilityOperation,
+                compatibilityExporting = old.settings.compatibilityExporting,
                 presetOperation = old.settings.presetOperation,
                 importOperation = old.settings.importOperation,
                 feedback = if (fresh.legacyRuntimeBlocked) fresh.settings.feedback
@@ -816,6 +817,10 @@ class ProductionUiController @JvmOverloads constructor(
     }
 
     fun showDialog(dialog: DialogUiState?) { state = state.copy(dialog = dialog) }
+
+    fun setCompatibilityExporting(exporting: Boolean) {
+        state = state.copy(settings = state.settings.copy(compatibilityExporting = exporting))
+    }
 
     /** Initial navigation only; retain each camera/editor's independent saved state. */
     fun selectInstallationSettings() {
@@ -1144,7 +1149,8 @@ class ProductionUiController @JvmOverloads constructor(
             CommandId.OpenWeatherAttribution,
             CommandId.Shutdown,
             CommandId.DismissDialog,
-            CommandId.CancelOperation -> true
+            CommandId.CancelOperation,
+            CommandId.HideDialog -> true
             CommandId.ConfirmDialog -> pendingDialogCommand == null ||
                 pendingDialogCommand!!.allowedInLegacyHandover()
             else -> false
@@ -1320,7 +1326,7 @@ class ProductionUiController @JvmOverloads constructor(
     private fun interceptDialogCommand(command: CommandId): Boolean {
         if (state.dialog?.managed == true) {
             if (command == CommandId.ConfirmDialog || command == CommandId.DismissDialog ||
-                command == CommandId.CancelOperation) {
+                command == CommandId.CancelOperation || command == CommandId.HideDialog) {
                 backend.onProductionUiAction(BydExtendUiAction.Run(command))
             }
             // An active modal owns its commands, including late duplicate taps underneath it.

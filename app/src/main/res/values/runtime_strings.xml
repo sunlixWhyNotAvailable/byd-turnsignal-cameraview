@@ -207,4 +207,6 @@
     <string name="avas_test_unavailable">Playback service unavailable</string>
     <string name="avas_test_failed">Could not play sound</string>
     <string name="avas_exterior_unavailable">External audio playback is unavailable on this system version. You can play sound inside the cabin.</string>
+    <string name="dialog_hide">Hide</string>
+    <string name="show_progress">Show progress</string>
 </resources>
