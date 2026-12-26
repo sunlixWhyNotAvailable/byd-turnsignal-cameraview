@@ -127,6 +127,56 @@ class TabletUiTest {
         }
     }
 
+    @Test fun openShadeIsClosedOnlyDuringTheLockAndWarnsWhenItStays() {
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        setAccessState("ready", false)
+        TabletAccess.initialize(app)
+        awaitStorage()
+        val service = Robolectric.buildService(WeatherRefreshAccessibilityService::class.java).get()
+        val lock = TabletSession.start(System.currentTimeMillis(), null, null)
+        setAccessState("session", lock)
+        val windows = TabletWindows(app)
+        val toasts = { org.robolectric.shadows.ShadowToast.shownToastCount() }
+        fun shade(visible: Boolean) =
+            android.provider.Settings.System.putInt(app.contentResolver, "expand_view_visible", if (visible) 1 else 0)
+        fun pass(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
+        try {
+            windows.show(service, lock, { _, _ -> false }) { fail("Cover creation failed") }
+            settle()
+            org.robolectric.shadows.ShadowToast.reset()
+            // Closed after the first or second request, then opened again: every opening starts over.
+            repeat(4) {
+                shade(true)
+                pass(600)
+                shade(false)
+                pass(100)
+            }
+            pass(3_000)
+            assertEquals(0, toasts())
+            shade(true)
+            pass(1_400)
+            assertEquals(0, toasts())
+            pass(1_600)
+            assertEquals(1, toasts())
+            assertEquals(TabletAccess.strings().resource(R.string.tablet_shade_warning),
+                org.robolectric.shadows.ShadowToast.getTextOfLatestToast())
+            shade(false)
+            shade(true)
+            pass(100)
+            windows.dismiss()
+            pass(3_000)
+            shade(false)
+            shade(true)
+            pass(3_000)
+            assertEquals(1, toasts())
+        } finally {
+            windows.dismiss()
+            shade(false)
+            setAccessState("session", null)
+            settle()
+        }
+    }
+
     private fun setAccessState(name: String, value: Any?) {
         val field = TabletAccess::class.java.getDeclaredField(name + "$" + "delegate").apply { isAccessible = true }
         @Suppress("UNCHECKED_CAST")

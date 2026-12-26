@@ -2,6 +2,7 @@ package com.byd.extend
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
+import android.database.ContentObserver
 import android.graphics.PixelFormat
 import android.graphics.drawable.ColorDrawable
 import android.hardware.display.DisplayManager
@@ -136,6 +137,11 @@ internal class TabletStatusStrip(private val owner: AccessibilityService) {
 }
 
 internal class TabletWindows(private val app: android.app.Application) {
+    private companion object {
+        const val SHADE_VISIBLE = "expand_view_visible"
+        const val SHADE_ATTEMPTS = 3
+    }
+
     private val main = Handler(Looper.getMainLooper())
     private val display get() = app.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
     private fun windowContext(display: Display): Context {
@@ -210,6 +216,45 @@ internal class TabletWindows(private val app: android.app.Application) {
         }
         controller.addOnControllableInsetsChangedListener(listener)
         removeControlsListener = { controller.removeOnControllableInsetsChangedListener(listener) }
+    }
+
+    private var shade: ContentObserver? = null
+
+    private fun shadeVisible() = Settings.System.getInt(app.contentResolver, SHADE_VISIBLE, 0) == 1
+
+    /**
+     * Over an app that hides the status bar, the system hands the second top swipe from our strip
+     * to the bar, whatever window lies above it. The BYD shade reports itself in this setting.
+     */
+    private fun watchShade() {
+        val observer = object : ContentObserver(main) {
+            override fun onChange(selfChange: Boolean) {
+                if (shade !== this) return
+                main.removeCallbacksAndMessages(this)
+                if (shadeVisible()) closeShade(this, 1) else TabletAccess.event("shade_closed")
+            }
+        }
+        app.contentResolver.registerContentObserver(Settings.System.getUriFor(SHADE_VISIBLE), false, observer)
+        shade = observer
+    }
+
+    private fun closeShade(observer: ContentObserver, attempt: Int) {
+        if (shade !== observer || !shadeVisible()) return
+        if (attempt > SHADE_ATTEMPTS) {
+            TabletAccess.event("shade_stays_open")
+            TabletAccess.notice(R.string.tablet_shade_warning)
+            return
+        }
+        TabletAccess.event("shade_close", "attempt=$attempt camera=$paused control=$controlsBars")
+        try {
+            // The accessibility action covers only the stock Android panel, not the BYD shade.
+            val bar = checkNotNull(app.getSystemService("statusbar"))
+            bar.javaClass.getMethod("collapsePanels").invoke(bar)
+        } catch (error: Exception) {
+            TabletAccess.failure("close status shade", error)
+        }
+        // SystemUI drops the request while the shade is opening (100 ms). Closing takes 300 ms.
+        main.postAtTime({ closeShade(observer, attempt + 1) }, observer, SystemClock.uptimeMillis() + 500)
     }
 
     private fun releaseStrip() {
@@ -331,6 +376,7 @@ internal class TabletWindows(private val app: android.app.Application) {
             dialog.setContentView(content)
             cover = dialog
             dialog.show()
+            watchShade()
             presented(dialog, started)
         } catch (error: RuntimeException) {
             TabletAccess.failure("show lock screen", error)
@@ -339,6 +385,8 @@ internal class TabletWindows(private val app: android.app.Application) {
     }
 
     private fun hideCover() {
+        shade?.let(app.contentResolver::unregisterContentObserver)
+        shade = null
         releaseStrip()
         warned = false
         paused = false
