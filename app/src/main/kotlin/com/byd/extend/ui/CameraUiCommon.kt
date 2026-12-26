@@ -168,7 +168,12 @@ internal fun FormScope.CameraProfileControls(
     placementExtra: @Composable FormScope.() -> FormScope = { this },
     parameters: @Composable FormScope.() -> FormScope,
 ): FormScope {
-    var stage by rememberSaveable(profile) { mutableStateOf(CalibrationStage.Original) }
+    val example = LocalGuideFocus.current?.step?.example
+    var stage by rememberSaveable(profile) { mutableStateOf(when (example) {
+        GuideExample.Correction -> CalibrationStage.Correction
+        GuideExample.Output -> CalibrationStage.Output
+        else -> CalibrationStage.Original
+    }) }
     val calibration = state.calibration
     fun profileNumber(field: ProfileNumber, value: String, sessionId: Long? = null) {
         onAction(BydExtendUiAction.CommitNumber(NumberTarget.Profile(profile, field), value, sessionId))

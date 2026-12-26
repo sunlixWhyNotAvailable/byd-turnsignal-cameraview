@@ -89,7 +89,7 @@ private fun DebugHeader(
     colors: UiPalette,
     onAction: (BydExtendUiAction) -> Unit,
 ) {
-    Column(Modifier.width(400.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.width(400.dp).guideAnchor("diagnostics"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         PageTitle(strings.tabs[7], strings.text("Ручні перевірки поворотників та камер",
             "Manual turn-signal and camera checks"), colors)
         Panel(colors, Modifier.fillMaxWidth()) {
@@ -110,7 +110,7 @@ private fun SignalDiagnostics(
     modifier: Modifier,
 ) {
     Section(strings.text("Ручне керування • тільки P", "Manual control • P only"), colors,
-        modifier) {
+        modifier.guideAnchor("signal-manual")) {
         Text(strings.text("Доступно із вимкненим захистом поворотників та селектором у P.",
             "Available with the turn-signal guard disabled and the selector in P."), color = colors.muted, fontSize = 13.sp)
         val commands = listOf(
@@ -156,7 +156,7 @@ private fun CameraDiagnostics(
         Column(Modifier.width(400.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             DebugHeader(state, modeIndicatorPosition, strings, colors, onAction)
             Section(diagnosticGroupTitle(direct, state.avmOrientation), colors,
-                Modifier.weight(1f).fillMaxWidth()) {
+                Modifier.weight(1f).fillMaxWidth().guideAnchor(if (direct) "direct-list" else "avm-list")) {
             if (!direct) {
                 Segmented(listOf(strings.text("Горизонтально", "Horizontal"),
                     strings.text("Вертикально", "Vertical")), state.avmOrientation.ordinal,

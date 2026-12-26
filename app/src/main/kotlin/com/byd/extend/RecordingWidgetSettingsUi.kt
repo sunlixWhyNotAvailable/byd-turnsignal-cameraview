@@ -28,6 +28,19 @@ import androidx.compose.ui.window.DialogProperties
 
 @Composable
 internal fun MotionRecordingWidgetSettingsUi(palette: UiPalette, strings: UiStrings, lockWidget: Boolean = false) {
+    if (com.byd.extend.ui.LocalGuideFocus.current != null) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                SwitchLine(strings.resource(if (lockWidget) R.string.tablet_widget else R.string.motion_record_widget),
+                    strings.resource(if (lockWidget) R.string.tablet_widget_hint else R.string.motion_record_widget_hint),
+                    false, {}, palette)
+            }
+            ActionButton(strings.resource(R.string.motion_record_widget_appearance), colors = palette,
+                modifier = Modifier.width(190.dp)) {}
+        }
+        return
+    }
     val context = LocalContext.current
     val preferences = remember { context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE) }
     var recording by remember { mutableStateOf(RecordingWidgetStore.read(preferences)) }

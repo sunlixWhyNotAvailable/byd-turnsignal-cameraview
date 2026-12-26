@@ -62,8 +62,9 @@ private val taskShape = RoundedCornerShape(8.dp)
 @Composable
 internal fun TaskManagerScreen(p: UiPalette, s: UiStrings, adbReady: Boolean) {
     val context = LocalContext.current
+    val demo = LocalGuideFocus.current != null
     val prefs = remember(context) { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
-    var background by remember { mutableStateOf(prefs.getBoolean(TaskMonitorLink.SETTING, false)) }
+    var background by remember { mutableStateOf(!demo && prefs.getBoolean(TaskMonitorLink.SETTING, false)) }
     var paused by remember { mutableStateOf(false) }
     var filter by rememberSaveable { mutableIntStateOf(0) }
     var sort by rememberSaveable { mutableStateOf(TaskColumn.Cpu) }
@@ -73,13 +74,18 @@ internal fun TaskManagerScreen(p: UiPalette, s: UiStrings, adbReady: Boolean) {
     val list = rememberLazyListState()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val packages = remember(context, s) { TaskPackages(context) }
-    var snapshot by remember { mutableStateOf<TaskSnapshot?>(null) }
-    var apps by remember { mutableStateOf(emptyList<TaskRow>()) }
+    var snapshot by remember { mutableStateOf(if (demo) TaskSnapshot(8, 8388608, List(40) {
+        com.byd.extend.TaskPoint(it * 1000L, 250 + it % 5 * 10, 3025412, 43, it == 0)
+    }, emptyList()) else null) }
+    var apps by remember { mutableStateOf(if (demo) listOf(
+        TaskRow("extend", "BYD Extend", 1201, 9, 74240, false, true),
+        TaskRow("system", "Android", 122, 32, 115712, true, false),
+    ) else emptyList()) }
     var orderedAt by remember { mutableStateOf(emptyList<TaskRow>()) }
     var failed by remember { mutableStateOf(false) }
 
     LaunchedEffect(adbReady, paused, lifecycle, packages) {
-        if (!adbReady || paused) return@LaunchedEffect
+        if (demo || !adbReady || paused) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             TaskMonitorLink.attached.collectLatest { helper ->
                 failed = false
@@ -122,8 +128,11 @@ internal fun TaskManagerScreen(p: UiPalette, s: UiStrings, adbReady: Boolean) {
     val sample = snapshot
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val showTitle = maxWidth >= 1040.dp
-        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+        val guide = LocalGuideFocus.current
+        val surface = if (guide == null) Modifier.fillMaxSize()
+            else Modifier.fillMaxWidth().guideScroll(guide).height(maxOf(400.dp, maxHeight))
+        Column(surface, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            FlowRow(Modifier.fillMaxWidth().guideAnchor("task-controls"), horizontalArrangement = Arrangement.SpaceBetween,
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (showTitle) Text(s.resource(R.string.tasks_title), color = p.text, fontSize = 18.sp,
@@ -157,7 +166,7 @@ internal fun TaskManagerScreen(p: UiPalette, s: UiStrings, adbReady: Boolean) {
                 return@Column
             }
             val history = sample.history
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth().guideAnchor("task-metrics"), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 TaskMetric(if (sample.cores > 0) s.resource(R.string.tasks_cores, sample.cores) else "CPU", history, TaskPoint::cpu, 1000, p.accent,
                     p, s, ::percent)
                 TaskMetric(if (sample.totalRam > 0) "RAM · " + gb(sample.totalRam) else "RAM",
@@ -167,7 +176,7 @@ internal fun TaskManagerScreen(p: UiPalette, s: UiStrings, adbReady: Boolean) {
                     if (p.dark) p.yellow else Color(0xFFAF6511), p, s) { "$it °C" }
             }
             Column(Modifier.weight(1f).clip(taskShape).background(p.panel).border(1.dp, p.border, taskShape)) {
-                Row(Modifier.fillMaxWidth().height(40.dp).background(p.panelAlt)) {
+                Row(Modifier.fillMaxWidth().guideAnchor("task-table").height(40.dp).background(p.panelAlt)) {
                     val labels = listOf(s.resource(R.string.tasks_name), "PID", "CPU", "RAM")
                     TaskColumn.entries.forEach { column ->
                         val active = sort == column

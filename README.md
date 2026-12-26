@@ -97,6 +97,14 @@ Keep the old app installed until import succeeds. Import requires authorized ADB
 
 ## Everyday use
 
+### Quick guide and developer mail
+
+On a fresh installation, Extend offers a guided tour after the background-app reminder. Open **Quick guide** in the header at any time to replay the tour or search for one topic. Examples use demonstration data and leave your settings intact.
+
+**Mail** is optional. Read the disclosure in its settings before registering. Registration sends a DiLink ID for mailbox binding and quotas, your nickname, an optional vehicle description and the app version. Extend keeps the mailbox and messages in private, device-local storage outside Android backups. Registration uses the same DiLink identification method as BYD HUD. Each app has its own mailbox. Reading a letter for the first time sends one read receipt. Marking it unread affects the local list only.
+
+Automatic exchange runs with the vehicle and screen on. Announcements default to on at signup. Banners default to off and wait while the quick guide, tablet lock or reversing cameras are active. Tap a banner to dismiss it without reading the letter. You can withdraw consent offline. Extend stops the exchange locally, keeps delivered messages and synchronizes the withdrawal first when connectivity returns. Diagnostic ZIP sharing remains separate.
+
 The interface supports English, Ukrainian, Simplified Chinese, and Russian, with dark and light themes. A new installation starts in English; the language selector is independent of the tablet's language.
 
 ### Turn signals

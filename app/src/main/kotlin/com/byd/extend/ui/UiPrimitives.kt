@@ -221,6 +221,18 @@ internal fun LazyForm(
 ) {
     val form = FormScope()
     form.content()
+    val guide = LocalGuideFocus.current
+    if (guide != null) {
+        // Measure even off-screen rows before scrolling to the next group.
+        Column(modifier.guideScroll(guide)) {
+            form.rows.forEach { row ->
+                androidx.compose.runtime.key(row.key) {
+                    Column(Modifier.fillMaxWidth().guideAnchor(row.key)) { row.content(this) }
+                }
+            }
+        }
+        return
+    }
     viewport.Bind(form.rows.map { it.key })
     LazyColumn(modifier, state = viewport.state) {
         items(form.rows, key = { it.key }, contentType = { "form-row" }) { row ->

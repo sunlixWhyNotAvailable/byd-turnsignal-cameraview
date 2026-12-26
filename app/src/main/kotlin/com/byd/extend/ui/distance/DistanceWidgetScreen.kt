@@ -72,10 +72,11 @@ internal fun DistanceWidgetScreen(
     palette: UiPalette, strings: UiStrings, onAction: (BydExtendUiAction) -> Unit,
 ) {
     val context = LocalContext.current
+    val guide = LocalGuideFocus.current
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val preferences = remember(context) { context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE) }
     var revision by remember { mutableIntStateOf(0) }
-    DisposableEffect(context) {
+    if (guide == null) DisposableEffect(context) {
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (DistanceWidgetStore.affectsEditor(key)) revision++
         }
@@ -96,12 +97,15 @@ internal fun DistanceWidgetScreen(
             CameraHelperService.distancePreview(context, false)
         }
     }
-    val settings = remember(revision) { DistanceWidgetStore.forDisplay(preferences) }
-    val display = rememberDistanceDisplay(settings.target)
-    val cornerRadius = DistanceDisplayGeometry.radius(context)
+    val settings = remember(revision, guide) {
+        if (guide != null) DistanceWidgetSettings(enabled = true, tabletSr = guide.step.example == GuideExample.Sr)
+        else DistanceWidgetStore.forDisplay(preferences)
+    }
+    val display = if (guide == null) rememberDistanceDisplay(settings.target) else null
+    val cornerRadius = if (guide == null) DistanceDisplayGeometry.radius(context) else 10f
     val profile = settings.profile
     val adas by AdasInstaller.state.collectAsState()
-    val needsInstall = settings.usesSr && !adas.ready
+    val needsInstall = guide == null && settings.usesSr && !adas.ready
     var managingAdas by rememberSaveable { mutableStateOf(false) }
     fun manageAdas() {
         managingAdas = true
@@ -120,6 +124,7 @@ internal fun DistanceWidgetScreen(
         }
     }
     fun update(next: DistanceWidgetSettings, notify: Boolean = false, checkAdas: Boolean = false) {
+        if (guide != null) return
         DistanceWidgetStore.save(context, next)
         if (checkAdas) inspect(next)
         if (notify) Toast.makeText(context, strings.distanceText(R.string.settings_applied), Toast.LENGTH_SHORT).show()
@@ -187,7 +192,7 @@ internal fun DistanceWidgetScreen(
                                     Modifier.weight(1f), enabled = !needsInstall, maxLines = 2) { positioning = true }
                                 if (settings.usesSr) {
                                     DistanceActionButton(strings.distanceText(R.string.distance_sr_settings), Icons.Outlined.DirectionsCar,
-                                        palette, Modifier.weight(1f), maxLines = 2) { editingSr = true }
+                                        palette, Modifier.weight(1f).guideAnchor("distance-sr"), maxLines = 2) { editingSr = true }
                                 } else {
                                     val car = DistanceCarCatalog.resolve(settings.carModel, settings.carColor)
                                     DistanceActionButton(strings.distanceText(R.string.distance_car_choose) + " · " + car.model.uppercase() +
@@ -195,7 +200,7 @@ internal fun DistanceWidgetScreen(
                                         Modifier.weight(1f), maxLines = 2) { choosingCar = true }
                                 }
                                 DistanceActionButton(strings.distanceText(R.string.calibration), Icons.Outlined.Tune, palette,
-                                    Modifier.weight(1f), maxLines = 2) { calibrating = true }
+                                    Modifier.weight(1f).guideAnchor("distance-calibration"), maxLines = 2) { calibrating = true }
                             }
                         }
                         row("display-format") {
@@ -272,7 +277,7 @@ internal fun DistanceWidgetScreen(
                                     Toast.makeText(context, strings.distanceText(R.string.preset_saved), Toast.LENGTH_SHORT).show()
                                 }
                                 DistanceActionButton(strings.distanceText(R.string.load_preset), palette = palette,
-                                    modifier = Modifier.weight(1f), enabled = preferences.contains(DistanceWidgetStore.PRESET), maxLines = 2) {
+                                    modifier = Modifier.weight(1f), enabled = guide == null && preferences.contains(DistanceWidgetStore.PRESET), maxLines = 2) {
                                     DistanceWidgetStore.applyPreset(context, false)
                                     inspect(DistanceWidgetStore.forDisplay(preferences))
                                     Toast.makeText(context, strings.distanceText(R.string.preset_loaded), Toast.LENGTH_SHORT).show()
@@ -328,8 +333,10 @@ internal fun DistanceWidgetScreen(
                     this
                 }
                 Section(strings.distanceText(R.string.preview), palette, Modifier.width(previewWidth).fillMaxHeight()) {
-                    DistanceFreshness(palette, strings)
-                    if (needsInstall) {
+                    if (guide == null) DistanceFreshness(palette, strings)
+                    if (guide != null) {
+                        DistanceWidgetSample(settings.copy(tabletSr = false), cornerRadius, Modifier.fillMaxSize(), 1f)
+                    } else if (needsInstall) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { AdasRequiredMessage(palette, strings, ::manageAdas) }
                     } else if (!settings.usesSr || (!editingSr && !positioning)) {
                         DistanceDisplayPreview(settings, cornerRadius, display, palette, strings,
@@ -541,7 +548,8 @@ private fun DistanceFreshness(palette: UiPalette, strings: UiStrings) {
 @Composable
 internal fun DistanceWidgetSample(settings: DistanceWidgetSettings, radius: Float, modifier: Modifier,
     displayScale: Float) {
-    val frame = DistanceWidgetUiFeed.frame
+    val frame = if (LocalGuideFocus.current == null) DistanceWidgetUiFeed.frame else
+        com.byd.extend.DistanceFrame.unavailable(0, 0, "guide")
     AndroidView(factory = { DistanceWidgetView(it) }, modifier = modifier,
         update = { it.update(settings, radius, frame, displayScale) })
 }

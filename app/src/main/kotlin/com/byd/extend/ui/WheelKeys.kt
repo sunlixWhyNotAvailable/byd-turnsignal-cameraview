@@ -88,15 +88,17 @@ private fun description(code: Int, strings: UiStrings) =
     strings.resource(R.string.wheel_name_code, nativeName(code, strings), code)
 
 @Composable
-internal fun FormScope.WheelKeySettings(keys: WheelKeys, colors: UiPalette, strings: UiStrings): FormScope =
+internal fun FormScope.WheelKeySettings(keys: WheelKeys?, colors: UiPalette, strings: UiStrings): FormScope =
     FormSection(strings.resource(R.string.wheel_keys), colors, key = "wheel-keys") {
+        if (keys == null && LocalGuideFocus.current == null) return@FormSection this
         row("learn") {
             ActionButton(strings.resource(R.string.wheel_remember), colors,
-                icon = Icons.Outlined.Add, primary = true) { keys.request = WheelTrainingRequest() }
+                icon = Icons.Outlined.Add, primary = true) { keys?.request = WheelTrainingRequest() }
         }
-        if (keys.keys.isEmpty()) row("empty") {
+        if (keys == null || keys.keys.isEmpty()) row("empty") {
             Text(strings.resource(R.string.wheel_empty), color = colors.muted, fontSize = 14.sp)
         }
+        if (keys == null) return@FormSection this
         keys.keys.forEach { key ->
             row("button-${key.shortCode}") {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp),

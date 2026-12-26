@@ -31,6 +31,7 @@ import java.util.Date
 
 @Composable
 internal fun TabletAccessScreen(p: UiPalette, s: UiStrings) {
+    if (LocalGuideFocus.current != null) return GuideTablet(p, s)
     val context = LocalContext.current
     val wallpaper = remember(context) { TabletWallpaperState(context, TabletAccess.prefs) }
     var vinVisible by remember { mutableStateOf(false) }
@@ -156,6 +157,47 @@ internal fun TabletAccessScreen(p: UiPalette, s: UiStrings) {
                     TabletAccess.changeVin(read)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun GuideTablet(p: UiPalette, s: UiStrings) {
+    LazyForm(Modifier.fillMaxSize(), LocalPrimaryLazyList.current) {
+        FormSection(s.resource(R.string.tablet_service), p, key = "lock") {
+            val timed = LocalGuideFocus.current?.step?.example == GuideExample.Timed
+            row("mode") {
+                Segmented(listOf(s.resource(R.string.tablet_safe), s.resource(R.string.tablet_risky)), if (timed) 1 else 0, p,
+                    Modifier.fillMaxWidth()) {}
+                Text(s.resource(if (timed) R.string.tablet_risky_hint else R.string.tablet_safe_hint), color = p.yellow, fontSize = 15.sp, lineHeight = 20.sp)
+            }
+            row("duration") {
+                NumericSetting(s.resource(R.string.tablet_duration), "3", s.resource(R.string.tablet_hours), p, {},
+                    range = 1f..24f, enabled = timed)
+            }
+            row("pin") {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ActionButton(s.resource(R.string.tablet_set_pin), colors = p, modifier = Modifier.weight(1f)) {}
+                    ActionButton(s.resource(R.string.tablet_reset_pin), colors = p, modifier = Modifier.weight(1f),
+                        enabled = false) {}
+                    PinDisplay("", false, p, s, Modifier.weight(1.4f), labelled = true) {}
+                }
+            }
+            row("start") {
+                ActionButton(s.resource(R.string.tablet_start), p, Modifier.fillMaxWidth(), icon = Icons.Outlined.Lock,
+                    primary = true, enabled = false) {}
+            }
+            row("widget") { MotionRecordingWidgetSettingsUi(p, s, lockWidget = true) }
+        }
+        FormSection(s.resource(R.string.tablet_wallpaper), p, key = "wallpaper") {
+            row("source") {
+                Segmented(listOf(R.string.tablet_standard, R.string.tablet_library, R.string.tablet_custom)
+                    .map { s.resource(it) }, 0, p, Modifier.fillMaxWidth()) {}
+                Text(s.resource(R.string.tablet_standard_hint), color = p.muted)
+            }
+        }
+        FormSection(s.resource(R.string.tablet_vin_title), p, key = "vin") {
+            row("read") { VinActions("", false, p, s, {}, {}) }
         }
     }
 }

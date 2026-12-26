@@ -64,7 +64,7 @@ internal fun SettingsScreen(
                 .padding(horizontal = 8.dp, vertical = 10.dp)) {
                 Text(strings.text("КАТЕГОРІЇ", "CATEGORIES"), color = colors.muted, fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
-                Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(sidebarScroll).selectableGroup(),
+                Column(Modifier.fillMaxWidth().weight(1f).guideOrScroll(sidebarScroll, sidebar = true).selectableGroup(),
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     val icons = listOf(Icons.Outlined.Security, Icons.Outlined.Videocam, Icons.Outlined.BugReport)
                     strings.settingsCategories.forEachIndexed { index, title ->
@@ -75,8 +75,8 @@ internal fun SettingsScreen(
                             onAction(BydExtendUiAction.Select(
                                 SelectionTarget.Simple(SelectionId.SettingsCategory), index))
                         }
-                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                            .background(pressBackground(if (selected) colors.accent.copy(alpha = .14f) else Color.Transparent,
+                        Row(Modifier.fillMaxWidth().then(if (selected) Modifier.guideAnchor("section") else Modifier)
+                            .clip(RoundedCornerShape(10.dp)).background(pressBackground(if (selected) colors.accent.copy(alpha = .14f) else Color.Transparent,
                                 colors, press.pressed))
                             .then(press.modifier)
                             .clickable(interactionSource = press.interactionSource, indication = null,
@@ -113,9 +113,7 @@ internal fun SettingsScreen(
                     }
                     SettingsCategory.CameraOutput -> CameraOutputSettings(state, strings, colors, onAction, onPreview)
                     SettingsCategory.Logs -> LogSettings(state, strings, colors, onAction)
-                    SettingsCategory.WheelKeys -> LocalWheelKeys.current?.let {
-                        WheelKeySettings(it, colors, strings)
-                    } ?: this
+                    SettingsCategory.WheelKeys -> WheelKeySettings(LocalWheelKeys.current, colors, strings)
                 }
             }
         }

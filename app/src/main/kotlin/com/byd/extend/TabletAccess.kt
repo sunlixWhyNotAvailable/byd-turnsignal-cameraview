@@ -239,7 +239,18 @@ internal object TabletAccess {
 
     @JvmStatic fun widgetsHidden() = hidden
 
+    @Volatile private var guiding = false
+    @JvmStatic fun guideActive() = guiding
+
+    fun guideVisible(value: Boolean) {
+        if (guiding == value) return
+        guiding = value
+        CameraHelperService.refreshGuideWidget()
+        refreshWidget()
+    }
+
     private fun render() {
+        DeveloperMailbox.lockChanged()
         val lock = session
         val owner = service
         val active = lock != null && owner != null
@@ -299,7 +310,7 @@ internal object TabletAccess {
     fun showEditor(value: Boolean) { editing = value; refreshWidget() }
 
     fun refreshWidget() {
-        windows.widget(ready && powerOn && widget.enabled && !editing && session == null)
+        windows.widget(ready && powerOn && !guiding && widget.enabled && !editing && session == null)
     }
 
     fun updateWidget(next: MotionRecordingWidgetSettings, color: Int = iconColor): Boolean {

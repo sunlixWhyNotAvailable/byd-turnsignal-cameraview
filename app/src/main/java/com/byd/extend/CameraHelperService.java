@@ -384,6 +384,12 @@ public final class CameraHelperService extends Service {
         else AvasRecoveryJournal.event(context, "motion_template_error", "operation", stage, "error", diagnostic);
     }
 
+    static void logMail(Context context, String detail) {
+        CameraHelperService service = activeInstance;
+        if (service != null) service.lifecycle("developer_mail", "details", detail);
+        else AvasRecoveryJournal.event(context, "developer_mail", "details", detail);
+    }
+
     static void logAdas(Context context, String stage, String diagnostic) {
         logAdasFields(context, "stage", stage, "details", diagnostic);
     }
@@ -1060,6 +1066,7 @@ public final class CameraHelperService extends Service {
                 }));
         accessibilityIncident = new AccessibilityIncident(this, this::lifecycle);
         activeInstance = this;
+        DeveloperMailbox.runtime(true);
         recordServiceDiagnostic("service_create", -1, foreground, foreground,
                 "action", "onCreate", "reason", "service_create",
                 "operation", "service_lifecycle", "phase", "entry",
@@ -1984,6 +1991,7 @@ public final class CameraHelperService extends Service {
         stopForegroundRuntime("service_destroy", "onDestroy", "on_destroy", -1, null, null);
         if (activeInstance == this) {
             activeInstance = null;
+            DeveloperMailbox.runtime(false);
             // Teardown may discard a queued permission attempt before its finally can run.
             AdbAuthorizationSession.RequestSnapshot request = LocalAdbClient.AUTHORIZATION.foregroundSnapshot();
             if (request != null) LocalAdbClient.AUTHORIZATION.finishForegroundPermissions(request.requestId);
@@ -2394,6 +2402,13 @@ public final class CameraHelperService extends Service {
     private boolean isRuntimeThread() {
         Handler activeHandler = runtimeHandler;
         return activeHandler != null && Looper.myLooper() == activeHandler.getLooper();
+    }
+
+    static void refreshGuideWidget() {
+        CameraHelperService service = activeInstance;
+        if (service != null) service.postRuntime(() -> {
+            if (service.cameraRuntime != null) service.cameraRuntime.refreshRecordingWidgetEditor();
+        });
     }
 
     static void refreshTabletWidgets() {

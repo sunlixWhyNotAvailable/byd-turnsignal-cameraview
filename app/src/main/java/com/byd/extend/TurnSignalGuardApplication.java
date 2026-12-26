@@ -22,5 +22,6 @@ public final class TurnSignalGuardApplication extends Application {
         UpdateHintRuntime.get(this);
         OptionalPacks.get(this);
         TabletAccess.initialize(this);
+        DeveloperMailbox.initialize(this);
     }
 }

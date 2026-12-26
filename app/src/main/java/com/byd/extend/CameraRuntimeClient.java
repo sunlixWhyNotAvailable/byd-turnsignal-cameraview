@@ -370,7 +370,7 @@ final class CameraRuntimeClient {
                     command(CameraRuntimeHost.DISTANCE_PREVIEW, true, "", null);
                     sendSceneTarget();
                 }
-                if (recordingWidgetEditing && visible) command(CameraRuntimeHost.RECORDING_WIDGET_EDITOR, true, "", null);
+                if (TabletAccess.guideActive() || (recordingWidgetEditing && visible)) command(CameraRuntimeHost.RECORDING_WIDGET_EDITOR, true, "", null);
                 command(CameraRuntimeHost.SR_PACKAGE, false, "", null);
                 if (callback != owner || !endpoint.isBinderAlive()) {
                     disconnect();
@@ -398,6 +398,7 @@ final class CameraRuntimeClient {
         callback = null;
         distanceFrames.control(DistanceWidgetUiFeed::disconnected);
         UpdateHintRuntime.get(context).clearDisplayReader(this);
+        DeveloperMailbox.reverseEvent("detached", -1);
         lastVehiclePowerKnown = lastVehiclePowerOff = false;
         lastVehiclePowerSourceEpoch = lastVehiclePowerRevision = -1;
         lastVehiclePowerFailureCount = 0;
@@ -461,7 +462,7 @@ final class CameraRuntimeClient {
         if (!value) preview = false;
         if (connect()) {
             command(CameraRuntimeHost.VISIBILITY, value, "", null);
-            if (value && recordingWidgetEditing) command(CameraRuntimeHost.RECORDING_WIDGET_EDITOR, true, "", null);
+            if (TabletAccess.guideActive() || (value && recordingWidgetEditing)) command(CameraRuntimeHost.RECORDING_WIDGET_EDITOR, true, "", null);
         }
     }
 
@@ -472,7 +473,12 @@ final class CameraRuntimeClient {
 
     synchronized void recordingWidgetEditor(boolean open) {
         recordingWidgetEditing = open;
-        if (connect()) command(CameraRuntimeHost.RECORDING_WIDGET_EDITOR, open, "", null);
+        if (connect()) refreshRecordingWidgetEditor();
+    }
+
+    synchronized void refreshRecordingWidgetEditor() {
+        if (camera != null) command(CameraRuntimeHost.RECORDING_WIDGET_EDITOR,
+                recordingWidgetEditing || TabletAccess.guideActive(), "", null);
     }
 
     void setUiState(boolean visible, boolean preview) {
@@ -638,6 +644,9 @@ final class CameraRuntimeClient {
                 lastVehiclePowerFailureCount = failures;
                 if (vehiclePowerListener != null) vehiclePowerListener.accept(known, off);
                 nativePanorama.power(!(known && off));
+            } else if ("reverse_camera_start".equals(kind) || "reverse_camera_stopped".equals(kind)
+                    || "reverse_camera_state".equals(kind)) {
+                DeveloperMailbox.reverseEvent(kind, new JSONObject(line).getInt("request_id"));
             } else if ("reverse_native_direction".equals(kind)) {
                 nativePanorama.accept(new JSONObject(line));
             }

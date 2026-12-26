@@ -42,11 +42,11 @@ internal fun AvasEngineCard(
     val packLabels = packIds.map { strings.resource(enginePackResource(it)) }
     val packIndex = packIds.indexOf(state.packId).coerceAtLeast(0)
     val packKeys = packIds.map { OptionalPackCatalog.engine(it).key() }
-    val downloads = rememberPackStates(packKeys)
+    val downloads = if (LocalGuideFocus.current != null) null else rememberPackStates(packKeys)
     val hasError = state.state == "error" || state.error.isNotBlank()
 
     Section(title, colors, modifier, header = {
-        Row(Modifier.fillMaxWidth().background(colors.panelAlt).avasSwitchRow(state.enabled,
+        Row(Modifier.fillMaxWidth().guideAnchor("engine-header").background(colors.panelAlt).avasSwitchRow(state.enabled,
             { send(AvasActionKind.SetEnabled, enabled = it) }, colors)
             .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -58,31 +58,35 @@ internal fun AvasEngineCard(
     }) {
         Column(Modifier.fillMaxWidth().alpha(if (state.enabled) 1f else .45f),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(strings.resource(R.string.avas_engine_pack), color = colors.muted, fontSize = 12.sp)
-            ChoiceField("", packLabels, packIndex, {
-                send(AvasActionKind.SetEnginePack, packId = packIds.getOrNull(it)
-                    ?: AvasEngineSettings.DEFAULT_PACK_ID)
-            }, colors, Modifier.height(40.dp), enabled = state.enabled, hudCompact = true,
-                optionEnabled = { downloads.getValue(packKeys[it]).ready() },
-                optionAction = { PackDownloadButton(packKeys[it], packLabels[it], downloads.getValue(packKeys[it]), colors, strings) })
-            if (!downloads.getValue(packKeys[packIndex]).ready() && (state.state != "waiting_pack"
-                    || downloads.getValue(packKeys[packIndex]).phase == "failed")) {
-                Text(strings.resource(if (downloads.getValue(packKeys[packIndex]).phase == "failed")
-                    R.string.asset_download_failed else R.string.avas_engine_waiting_pack),
-                    color = colors.muted, fontSize = 12.sp)
+            GuideGroup("engine-pack") {
+                Text(strings.resource(R.string.avas_engine_pack), color = colors.muted, fontSize = 12.sp)
+                ChoiceField("", packLabels, packIndex, {
+                    send(AvasActionKind.SetEnginePack, packId = packIds.getOrNull(it)
+                        ?: AvasEngineSettings.DEFAULT_PACK_ID)
+                }, colors, Modifier.height(40.dp), enabled = state.enabled, hudCompact = true,
+                    optionEnabled = { downloads?.getValue(packKeys[it])?.ready() != false },
+                    optionAction = { if (downloads != null) PackDownloadButton(packKeys[it], packLabels[it], downloads.getValue(packKeys[it]), colors, strings) })
+                if (downloads != null && !downloads.getValue(packKeys[packIndex]).ready() && (state.state != "waiting_pack"
+                        || downloads.getValue(packKeys[packIndex]).phase == "failed")) {
+                    Text(strings.resource(if (downloads.getValue(packKeys[packIndex]).phase == "failed")
+                        R.string.asset_download_failed else R.string.avas_engine_waiting_pack),
+                        color = colors.muted, fontSize = 12.sp)
+                }
             }
 
-            SwitchLine(strings.resource(R.string.avas_engine_sound_in_park),
-                strings.resource(R.string.avas_engine_sound_in_park_hint), state.soundInPark,
-                { send(AvasActionKind.SetEngineSoundInPark, enabled = it) }, colors,
-                enabled = state.enabled)
+            GuideGroup("engine-park") {
+                SwitchLine(strings.resource(R.string.avas_engine_sound_in_park),
+                    strings.resource(R.string.avas_engine_sound_in_park_hint), state.soundInPark,
+                    { send(AvasActionKind.SetEngineSoundInPark, enabled = it) }, colors,
+                    enabled = state.enabled)
 
-            SwitchLine(strings.resource(R.string.avas_engine_navigation_priority),
-                strings.resource(R.string.avas_engine_navigation_priority_hint), state.navigationPriority,
-                { send(AvasActionKind.SetEngineNavigationPriority, enabled = it) }, colors,
-                enabled = state.enabled)
+                SwitchLine(strings.resource(R.string.avas_engine_navigation_priority),
+                    strings.resource(R.string.avas_engine_navigation_priority_hint), state.navigationPriority,
+                    { send(AvasActionKind.SetEngineNavigationPriority, enabled = it) }, colors,
+                    enabled = state.enabled)
 
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+            }
+            Column(Modifier.fillMaxWidth().guideAnchor("engine-exterior").clip(RoundedCornerShape(8.dp))
                 .background(colors.panelAlt).border(1.dp, colors.borderStrong, RoundedCornerShape(8.dp))
                 .padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 SwitchLine(strings.resource(R.string.avas_engine_exterior), "", state.exteriorEnabled,
@@ -94,7 +98,7 @@ internal fun AvasEngineCard(
                 }
             }
 
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+            Column(Modifier.fillMaxWidth().guideAnchor("engine-interior").clip(RoundedCornerShape(8.dp))
                 .background(colors.panelAlt).border(1.dp, colors.borderStrong, RoundedCornerShape(8.dp))
                 .padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 SwitchLine(strings.resource(R.string.avas_engine_interior), "", state.interiorEnabled,
@@ -119,22 +123,24 @@ internal fun AvasEngineCard(
                 state.state == "stopping" -> R.string.avas_engine_stopping
                 else -> R.string.avas_engine_stopped
             }), color = if (hasError) colors.red else colors.muted, fontSize = 13.sp)
-            MirrorBindingRow(strings.resource(R.string.avas_engine_key_binding),
-                CameraButtonBindings.Action.AvasEngine, state.binding, state.enabled,
-                strings, colors, onAction)
-            SwitchLine(strings.resource(R.string.avas_engine_button_only),
-                strings.resource(R.string.avas_engine_button_only_hint), state.buttonOnly,
-                { send(AvasActionKind.SetEngineButtonOnly, enabled = it) }, colors,
-                enabled = state.enabled && state.binding.keyCode >= 0)
-            if (state.testErrorRes != 0) Text(strings.resource(state.testErrorRes),
-                color = colors.red, fontSize = 13.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ActionButton(strings.resource(R.string.avas_engine_start), colors,
-                    Modifier.weight(1f), icon = Icons.Outlined.PlayArrow, primary = true,
-                    enabled = state.startAllowed) { send(AvasActionKind.StartManual) }
-                ActionButton(strings.resource(R.string.avas_engine_stop), colors,
-                    Modifier.weight(1f), icon = Icons.Outlined.Stop, mainBackground = true,
-                    enabled = state.stopAllowed) { send(AvasActionKind.StopManual) }
+            GuideGroup("engine-test") {
+                MirrorBindingRow(strings.resource(R.string.avas_engine_key_binding),
+                    CameraButtonBindings.Action.AvasEngine, state.binding, state.enabled,
+                    strings, colors, onAction)
+                SwitchLine(strings.resource(R.string.avas_engine_button_only),
+                    strings.resource(R.string.avas_engine_button_only_hint), state.buttonOnly,
+                    { send(AvasActionKind.SetEngineButtonOnly, enabled = it) }, colors,
+                    enabled = state.enabled && state.binding.keyCode >= 0)
+                if (state.testErrorRes != 0) Text(strings.resource(state.testErrorRes),
+                    color = colors.red, fontSize = 13.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ActionButton(strings.resource(R.string.avas_engine_start), colors,
+                        Modifier.weight(1f), icon = Icons.Outlined.PlayArrow, primary = true,
+                        enabled = state.startAllowed) { send(AvasActionKind.StartManual) }
+                    ActionButton(strings.resource(R.string.avas_engine_stop), colors,
+                        Modifier.weight(1f), icon = Icons.Outlined.Stop, mainBackground = true,
+                        enabled = state.stopAllowed) { send(AvasActionKind.StopManual) }
+                }
             }
         }
     }

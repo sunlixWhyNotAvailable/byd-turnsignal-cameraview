@@ -77,6 +77,26 @@ private val gap = Arrangement.spacedBy(10.dp)
 
 @Composable
 internal fun TpmsScreen(p: UiPalette, s: UiStrings, adbReady: Boolean) {
+    val guide = LocalGuideFocus.current
+    if (guide != null) {
+        @Composable fun panels(car: Modifier, sets: Modifier) {
+            Section(s.resource(R.string.tpms_car), p, car.guideAnchor("tpms-car")) {
+                WheelDiagram(null, p, s, Modifier.fillMaxWidth().weight(1f), {}, {}, false, null)
+                Text(s.resource(R.string.tpms_hint), color = p.muted, fontSize = 14.sp)
+            }
+            Section(s.resource(R.string.tpms_sets), p, sets.guideAnchor("tpms-sets"), trailing = {
+                ActionButton(s.resource(R.string.tpms_add), p, icon = Icons.Outlined.Add, primary = true, height = 40.dp) {}
+            }) { Text(s.resource(R.string.tpms_empty), color = p.muted, fontSize = 14.sp) }
+        }
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            if (maxWidth >= 800.dp) Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                panels(Modifier.weight(1f).fillMaxHeight(), Modifier.weight(1f).fillMaxHeight())
+            } else Column(Modifier.fillMaxSize().guideScroll(guide), verticalArrangement = gap) {
+                panels(Modifier.height(424.dp), Modifier.height(410.dp))
+            }
+        }
+        return
+    }
     val model = TpmsController.get(LocalContext.current)
     var waitingForAdb by remember { mutableStateOf(!adbReady) }
     LaunchedEffect(model) { model.refresh() }

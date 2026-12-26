@@ -40,6 +40,7 @@ public final class UpdateHintRuntime implements Application.ActivityLifecycleCal
     private boolean vehiclePowerKnown;
     private boolean vehiclePowerOff;
     private boolean physicalScreenVisible;
+    private boolean mailNeedsDisplay;
     private boolean eligible;
     private long hintRemainingMs = 10_000L;
     private String lastScreenDiagnostic;
@@ -640,9 +641,21 @@ public final class UpdateHintRuntime implements Application.ActivityLifecycleCal
         });
     }
 
+    void observeMailDisplay(boolean needed) {
+        if (mailNeedsDisplay == needed) return;
+        boolean observing = observeDisplay();
+        mailNeedsDisplay = needed;
+        if (observing != observeDisplay()) {
+            physicalScreenVisible = false;
+            screenEpoch++;
+            applyEligibility();
+            reconcileDisplay();
+        }
+    }
+
     private boolean observeDisplay() {
         return !shutdown && vehiclePowerKnown && !vehiclePowerOff
-                && (preferences.getBoolean(PREF_AUTO_CHECK, true) || autoCheck.isChecking()
+                && (mailNeedsDisplay || preferences.getBoolean(PREF_AUTO_CHECK, true) || autoCheck.isChecking()
                 || presentation.hasPendingOffer());
     }
 
@@ -672,6 +685,7 @@ public final class UpdateHintRuntime implements Application.ActivityLifecycleCal
                 && !GuardRecovery.isUserShutdownActive(context) && !LegacySettingsImporter.blocksRuntime(context);
         boolean changed = eligible != next;
         eligible = next;
+        DeveloperMailbox.displayAvailable(next);
         autoCheck.setEligible(next);
         if (!next) presentation.pauseAttempt();
         boolean showHint = next && !TabletAccess.widgetsHidden();
