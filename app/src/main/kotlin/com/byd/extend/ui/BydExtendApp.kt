@@ -440,10 +440,12 @@ private fun SignalsScreen(
         strings.resource(R.string.motion_title),
         strings.resource(R.string.tpms_title),
         strings.resource(R.string.tablet_title),
+        strings.resource(R.string.tasks_title),
     )
     val icons = listOf(IntegrationIcons.TurnSignals, Icons.Outlined.MusicNote,
         IntegrationIcons.Weather, Icons.AutoMirrored.Outlined.VolumeUp, Icons.Outlined.Refresh,
-        Icons.Outlined.Call, Icons.Outlined.Videocam, IntegrationIcons.Tpms, Icons.Outlined.Lock)
+        Icons.Outlined.Call, Icons.Outlined.Videocam, IntegrationIcons.Tpms, Icons.Outlined.Lock,
+        IntegrationIcons.Tasks)
     ScreenSurface(colors, scroll = false) {
         Row(Modifier.fillMaxWidth().weight(1f),
             horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -582,6 +584,7 @@ private fun SignalsScreen(
                     }
                     SignalsCategory.Tpms -> TpmsScreen(colors, strings, adbReady)
                     SignalsCategory.Tablet -> com.byd.extend.ui.tablet.TabletAccessScreen(colors, strings)
+                    SignalsCategory.Tasks -> TaskManagerScreen(colors, strings, adbReady)
                     SignalsCategory.Motion -> LazyForm(Modifier.fillMaxSize(), LocalPrimaryLazyList.current) {
                         MotionIntegrationScreen(colors, strings, cameraHost, motionArchiveState, uiSession)
                     }

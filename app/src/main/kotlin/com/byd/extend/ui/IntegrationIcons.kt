@@ -9,6 +9,15 @@ import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.unit.dp
 
 internal object IntegrationIcons {
+    val Tasks = ImageVector.Builder("Tasks", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = null, stroke = SolidColor(Color.Black), strokeLineWidth = 1.9f,
+            strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+            moveTo(3f, 4f); lineTo(21f, 4f); lineTo(21f, 20f); lineTo(3f, 20f); close()
+            moveTo(3f, 12f); lineTo(8f, 12f); lineTo(10f, 8f); lineTo(14f, 16f)
+            lineTo(16f, 12f); lineTo(21f, 12f)
+        }
+    }.build()
+
     val Tpms = ImageVector.Builder("Tpms", 24.dp, 24.dp, 24f, 24f).apply {
         path(fill = null, stroke = SolidColor(Color.Black), strokeLineWidth = 1.9f,
             strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {

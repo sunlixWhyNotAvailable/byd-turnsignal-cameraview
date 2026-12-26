@@ -50,6 +50,7 @@ final class TurnSignalController {
             (preferences, key) -> {
                 if ("motion_monitoring_enabled".equals(key))
                     configureMotionTelemetry(preferences.getBoolean(key, false));
+                if (TaskMonitorLink.SETTING.equals(key)) configureTaskMonitor();
             };
     private final AvasAudioLibrary avasLibrary;
     private final String apkMarker;
@@ -499,6 +500,19 @@ final class TurnSignalController {
             }
             syncAvas(value);
         });
+    }
+
+    private void configureTaskMonitor() {
+        if (stopped || cameraRuntimeHost) return;
+        try {
+            worker.execute(() -> {
+                IBinder value = healthyHelper();
+                if (!stopped && value != null) TaskMonitorLink.configure(value, settings);
+            });
+        } catch (RejectedExecutionException error) {
+            emit("task_monitor_error", "operation", "configure", "error",
+                    com.byd.extend.remote.CameraViewingDiagnostics.describe(error));
+        }
     }
 
     private void configureMotionTelemetry(boolean enabled) {
@@ -2607,6 +2621,7 @@ final class TurnSignalController {
             failPendingAvas(primaryError);
         }
         if (healthy && helper == value) {
+            if (!cameraRuntimeHost && !stopped) TaskMonitorLink.connect(value, settings);
             syncRescueConfig(value);
             syncSteeringModel(value, true);
             syncAvas(value);
@@ -2621,6 +2636,7 @@ final class TurnSignalController {
         synchronized (this) {
             stale = helper != deadHelper;
             if (!stale) {
+                if (!cameraRuntimeHost) TaskMonitorLink.disconnect(deadHelper);
                 helper = null;
                 helperDeathRecipient = null;
                 healthy = false;
@@ -5242,6 +5258,7 @@ final class TurnSignalController {
             if (expected != null && helper != expected) return;
             previous = helper;
             previousRecipient = helperDeathRecipient;
+            if (!cameraRuntimeHost) TaskMonitorLink.disconnect(previous);
             helper = null;
             helperDeathRecipient = null;
             if (avasSyncedBinder == previous) {

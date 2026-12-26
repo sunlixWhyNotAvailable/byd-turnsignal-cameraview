@@ -1,0 +1,23 @@
+<resources>
+    <string name="tasks_title">Диспетчер задач</string>
+    <string name="tasks_all">Все</string>
+    <string name="tasks_user">Пользовательские</string>
+    <string name="tasks_system">Системные</string>
+    <string name="tasks_resume">Продолжить</string>
+    <string name="tasks_cores">CPU · ядер %1$d</string>
+    <string name="tasks_temp">Температура CPU</string>
+    <string name="tasks_minute">60 с</string>
+    <string name="tasks_stats">Ср. %1$s  ·  Пик %2$s</string>
+    <string name="tasks_name">Приложение / процесс</string>
+    <string name="tasks_mb">МБ</string>
+    <string name="tasks_expand">Показать процессы</string>
+    <string name="tasks_collapse">Скрыть процессы</string>
+    <string name="tasks_asc">По возрастанию</string>
+    <string name="tasks_desc">По убыванию</string>
+    <string name="tasks_background">Фоновый мониторинг</string>
+    <string name="tasks_background_hint">Собирать данные о нагрузке на CPU, расходе памяти и температуре, даже когда диспетчер задач закрыт.</string>
+    <string name="tasks_adb">Подключите ADB, чтобы видеть запущенные приложения и нагрузку на систему.</string>
+    <string name="tasks_waiting">Ожидание подключения хелпера…</string>
+    <string name="tasks_processes_unavailable">Данные о процессах недоступны.</string>
+    <string name="tasks_disconnected">Не удалось подключиться к хелперу.</string>
+</resources>

@@ -1,0 +1,23 @@
+<resources>
+    <string name="tasks_title">Диспетчер задач</string>
+    <string name="tasks_all">Усі</string>
+    <string name="tasks_user">Користувацькі</string>
+    <string name="tasks_system">Системні</string>
+    <string name="tasks_resume">Продовжити</string>
+    <string name="tasks_cores">CPU · ядер %1$d</string>
+    <string name="tasks_temp">Температура CPU</string>
+    <string name="tasks_minute">60 с</string>
+    <string name="tasks_stats">Сер. %1$s  ·  Пік %2$s</string>
+    <string name="tasks_name">Застосунок / процес</string>
+    <string name="tasks_mb">МБ</string>
+    <string name="tasks_expand">Показати процеси</string>
+    <string name="tasks_collapse">Сховати процеси</string>
+    <string name="tasks_asc">За зростанням</string>
+    <string name="tasks_desc">За спаданням</string>
+    <string name="tasks_background">Фоновий моніторинг</string>
+    <string name="tasks_background_hint">Збирати дані про навантаження CPU, використання пам’яті та температуру, навіть коли диспетчер задач закритий.</string>
+    <string name="tasks_adb">Підключіть ADB, щоб бачити запущені застосунки й навантаження системи.</string>
+    <string name="tasks_waiting">Очікуємо підключення хелпера…</string>
+    <string name="tasks_processes_unavailable">Дані про процеси недоступні.</string>
+    <string name="tasks_disconnected">Не вдалося підключитися до хелпера.</string>
+</resources>

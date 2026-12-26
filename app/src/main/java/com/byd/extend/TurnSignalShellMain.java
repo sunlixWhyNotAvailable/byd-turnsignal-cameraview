@@ -157,6 +157,7 @@ public final class TurnSignalShellMain {
         private final ReverseSteeringRuntime reverseSteeringRuntime;
         private final MusicVisualizerRuntime musicRuntime;
         private final RescueButtonTelemetry rescueButtons;
+        private final TaskMonitorHost tasks;
         private final AvasRuntime avasRuntime;
         private final String avasInitializationError;
         private final PowerManager powerManager;
@@ -222,6 +223,10 @@ public final class TurnSignalShellMain {
             this.handler = handler;
             this.appUid = appUid;
             this.versionCode = versionCode;
+            tasks = new TaskMonitorHost(context, (operation, cause) -> {
+                emit("task_monitor_error", "operation", operation, "error", cause);
+                return kotlin.Unit.INSTANCE;
+            });
             try { this.apkIdentity = CameraViewingShellProtocol.currentApkIdentity(context); }
             catch (Exception failure) { throw new IllegalStateException("helper APK identity unavailable", failure); }
             this.processTerminator = processTerminator;
@@ -319,6 +324,12 @@ public final class TurnSignalShellMain {
             }
             try {
                 data.enforceInterface(TurnSignalShellProtocol.DESCRIPTOR);
+                if (code == TurnSignalShellProtocol.TX_TASK_BACKGROUND ||
+                        code == TurnSignalShellProtocol.TX_TASK_WATCH) {
+                    if (shutdownRequested) throw new IllegalStateException("helper shutting down");
+                    tasks.transact(code, data, reply);
+                    return true;
+                }
                 if (code == TurnSignalShellProtocol.TX_ADAS_PACKAGE) {
                     adas.transact(data, reply, context, appUid, paused -> {
                         CameraRuntimeHost cameras = cameraRuntime;
@@ -804,6 +815,7 @@ public final class TurnSignalShellMain {
                         }
                         dashboard.stop();
                         nonAvasStopped = true;
+                        tasks.stop();
                         enqueueSteeringCleanup(true);
                         guardDetachPending = true;
                         long detachGeneration = ++guardDetachGeneration;
@@ -847,7 +859,9 @@ public final class TurnSignalShellMain {
                     if (error instanceof CameraRuntimeFailure) ((CameraRuntimeFailure) error).writeReply(reply);
                     else reply.writeException(new IllegalStateException(summary(error)));
                 }
-                emit("shell_transaction_error", "code", code, "error", summary(error));
+                emit("shell_transaction_error", "code", code, "error",
+                        code == TurnSignalShellProtocol.TX_TASK_BACKGROUND || code == TurnSignalShellProtocol.TX_TASK_WATCH
+                                ? com.byd.extend.remote.CameraViewingDiagnostics.describe(error) : summary(error));
                 return true;
             }
         }
@@ -1207,6 +1221,7 @@ public final class TurnSignalShellMain {
             synchronized (shutdownLock) {
                 if (shutdownStarted) return;
                 shutdownRequested = shutdownStarted = nonAvasStopped = true;
+                tasks.close();
                 tpms.stop();
                 adas.stop();
                 rescueButtons.stop();

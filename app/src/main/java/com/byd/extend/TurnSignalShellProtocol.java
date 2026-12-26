@@ -13,7 +13,7 @@ final class TurnSignalShellProtocol {
             "com.byd.extend.ITurnSignalShellCallback";
     static final String LOCK_PATH = "/data/local/tmp/bydextend_helper.lock";
     static final String LOG_PATH = "/data/local/tmp/bydextend_helper.log";
-    static final int VERSION = 78;
+    static final int VERSION = 79;
     static final int CAMERA_INIT_TERMINAL = -1001;
     static final int MOTION_BIND_REJECTED = -1002;
     static final int MOTION_BIND_REJECTED_TERMINAL = -1003;
@@ -41,6 +41,8 @@ final class TurnSignalShellProtocol {
     static final int TX_TPMS_CHECK_VEHICLE = IBinder.FIRST_CALL_TRANSACTION + 42;
     static final int TX_ADAS_PACKAGE = IBinder.FIRST_CALL_TRANSACTION + 43;
     static final int TX_DASHBOARD_CONNECT = IBinder.FIRST_CALL_TRANSACTION + 44;
+    static final int TX_TASK_BACKGROUND = IBinder.FIRST_CALL_TRANSACTION + 45;
+    static final int TX_TASK_WATCH = IBinder.FIRST_CALL_TRANSACTION + 46;
     static final int TX_START_AVAS_MANUAL = IBinder.FIRST_CALL_TRANSACTION + 11;
     static final int TX_STOP_AVAS_MANUAL = IBinder.FIRST_CALL_TRANSACTION + 12;
     static final int TX_REPORT_AVAS_STATUS = IBinder.FIRST_CALL_TRANSACTION + 13;

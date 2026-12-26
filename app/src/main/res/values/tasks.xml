@@ -1,0 +1,23 @@
+<resources>
+    <string name="tasks_title">Task Manager</string>
+    <string name="tasks_all">All</string>
+    <string name="tasks_user">User apps</string>
+    <string name="tasks_system">System</string>
+    <string name="tasks_resume">Resume</string>
+    <string name="tasks_cores">CPU · %1$d cores</string>
+    <string name="tasks_temp">CPU temperature</string>
+    <string name="tasks_minute">60 s</string>
+    <string name="tasks_stats">Avg %1$s  ·  Peak %2$s</string>
+    <string name="tasks_name">App / process</string>
+    <string name="tasks_mb">MB</string>
+    <string name="tasks_expand">Show processes</string>
+    <string name="tasks_collapse">Hide processes</string>
+    <string name="tasks_asc">Ascending</string>
+    <string name="tasks_desc">Descending</string>
+    <string name="tasks_background">Background monitoring</string>
+    <string name="tasks_background_hint">Collect CPU usage, memory usage and temperature readings even when Task Manager is closed.</string>
+    <string name="tasks_adb">Connect ADB to see running apps and system usage.</string>
+    <string name="tasks_waiting">Waiting for the helper…</string>
+    <string name="tasks_processes_unavailable">Process data is unavailable.</string>
+    <string name="tasks_disconnected">Could not connect to the helper.</string>
+</resources>

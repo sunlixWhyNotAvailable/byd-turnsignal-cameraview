@@ -1,0 +1,23 @@
+<resources>
+    <string name="tasks_title">任务管理器</string>
+    <string name="tasks_all">全部</string>
+    <string name="tasks_user">用户应用</string>
+    <string name="tasks_system">系统应用</string>
+    <string name="tasks_resume">继续</string>
+    <string name="tasks_cores">CPU · %1$d 核</string>
+    <string name="tasks_temp">CPU 温度</string>
+    <string name="tasks_minute">60 秒</string>
+    <string name="tasks_stats">平均 %1$s  ·  峰值 %2$s</string>
+    <string name="tasks_name">应用 / 进程</string>
+    <string name="tasks_mb">MB</string>
+    <string name="tasks_expand">显示进程</string>
+    <string name="tasks_collapse">隐藏进程</string>
+    <string name="tasks_asc">升序</string>
+    <string name="tasks_desc">降序</string>
+    <string name="tasks_background">后台监控</string>
+    <string name="tasks_background_hint">即使任务管理器已关闭，也收集 CPU 使用率、内存占用和温度数据。</string>
+    <string name="tasks_adb">请连接 ADB 以查看正在运行的应用和系统负载。</string>
+    <string name="tasks_waiting">正在等待连接辅助进程…</string>
+    <string name="tasks_processes_unavailable">无法获取进程数据。</string>
+    <string name="tasks_disconnected">无法连接辅助进程。</string>
+</resources>
