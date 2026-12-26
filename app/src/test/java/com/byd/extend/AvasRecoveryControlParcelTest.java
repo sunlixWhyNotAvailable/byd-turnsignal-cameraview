@@ -10,6 +10,44 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest = Config.NONE, sdk = 33)
 public class AvasRecoveryControlParcelTest {
+    @Test public void readyHeartbeatsAreFilteredBeforeBothJournals() throws Exception {
+        android.app.Application app = org.robolectric.RuntimeEnvironment.getApplication();
+        java.io.File journal = new java.io.File(app.getExternalFilesDir(null),
+                "captures/" + AvasRecoveryJournal.FILE_NAME);
+        java.util.List<String> service = new java.util.ArrayList<>();
+        AvasRecoveryDaemonController controller = new AvasRecoveryDaemonController(app, (kind, fields) ->
+                service.add(new DiagnosticEvent("service", kind, fields).line()), null);
+        boolean extended = DiagnosticLogPolicy.extended();
+        try {
+            DiagnosticLogPolicy.configure(false);
+            String beat = "service_heartbeat";
+            controller.reportReady(71, false, new AvasRecoveryDaemonProtocol.Control("a", beat, 1));
+            controller.reportReady(71, false, new AvasRecoveryDaemonProtocol.Control("b", beat, 1));
+            controller.reportReady(71, false, new AvasRecoveryDaemonProtocol.Control("down", "service_not_ready", 1));
+            controller.reportReady(71, false, new AvasRecoveryDaemonProtocol.Control("resumed", beat, 1));
+            controller.reportReady(71, false, new AvasRecoveryDaemonProtocol.Control("repeat", beat, 1));
+            controller.reportReady(71, false, new AvasRecoveryDaemonProtocol.Control("c", "service_start", 1));
+            controller.reportReady(72, false, new AvasRecoveryDaemonProtocol.Control("d", beat, 1));
+            controller.reportReady(72, true, new AvasRecoveryDaemonProtocol.Control("e", beat, 2));
+            DiagnosticLogPolicy.configure(true);
+            controller.reportReady(72, true, new AvasRecoveryDaemonProtocol.Control("f", beat, 2));
+            controller.reportReady(72, true, new AvasRecoveryDaemonProtocol.Control("g", beat, 2));
+            DiagnosticLogPolicy.configure(false);
+            controller.reportReady(72, true, new AvasRecoveryDaemonProtocol.Control("h", beat, 2));
+            controller.reportReady(72, true, new AvasRecoveryDaemonProtocol.Control("i", beat, 2));
+            for (java.util.List<String> lines : java.util.Arrays.asList(service, java.nio.file.Files.readAllLines(journal.toPath()))) {
+                java.util.List<String> ids = new java.util.ArrayList<>();
+                for (String line : lines) {
+                    org.json.JSONObject event = new org.json.JSONObject(line);
+                    if ("avas_recovery_daemon_reconcile".equals(event.getString("kind"))) ids.add(event.getString("control_id"));
+                }
+                assertEquals(java.util.Arrays.asList("a", "down", "resumed", "c", "d", "e", "f", "g", "h"), ids);
+            }
+        } finally {
+            DiagnosticLogPolicy.configure(extended);
+        }
+    }
+
     @Test public void sameBuildNumberRequiresCurrentInstalledApk() {
         android.content.SharedPreferences prefs = org.robolectric.RuntimeEnvironment.getApplication()
                 .getSharedPreferences("helper_identity", 0);

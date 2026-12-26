@@ -38,6 +38,9 @@ final class AvasRecoveryDaemonController implements AutoCloseable {
     private long controlSequence;
     private IBinder lastControlledDaemon;
     private String lastControlState = "";
+    private int heartbeatPid;
+    private long heartbeatGeneration;
+    private long heartbeatLogRevision;
 
     AvasRecoveryDaemonController(Context context, BiConsumer<String, Object[]> events,
             Consumer<Boolean> ownershipChanged) {
@@ -106,7 +109,9 @@ final class AvasRecoveryDaemonController implements AutoCloseable {
         long generation = request.generation;
         if (!isCurrent(required, generation)) return;
         DaemonPing current = ping(resolve());
-        setOwnsRecovery(recovery && current.healthy(apkIdentity));
+        boolean healthy = current.healthy(apkIdentity);
+        setOwnsRecovery(recovery && healthy);
+        if (!required || !healthy) heartbeatPid = 0;
         if (!required) {
             retryAfterMs = 0L;
             transportFailureBackoff = false;
@@ -116,14 +121,12 @@ final class AvasRecoveryDaemonController implements AutoCloseable {
                     "recording_requested", recording, "control_id", request.id, "generation", generation);
             return;
         }
-        if (current.healthy(apkIdentity)) {
+        if (healthy) {
             retryAfterMs = 0L;
             transportFailureBackoff = false;
             if (!isCurrent(required, generation)) return;
-            control(current.binder, recovery, false, recording, keepWifi, request);
-            emit("avas_recovery_daemon_reconcile", "required", true,
-                    "reason", reason, "pid", current.pid, "status", "ready",
-                    "recording_requested", recording, "control_id", request.id, "generation", generation);
+            if (!control(current.binder, recovery, false, recording, keepWifi, request)) return;
+            reportReady(current.pid, recording, request);
             return;
         }
         if (current.binder != null) control(current.binder, false, true, false, false,
@@ -290,13 +293,32 @@ final class AvasRecoveryDaemonController implements AutoCloseable {
         if (ownershipChanged != null) ownershipChanged.accept(owns);
     }
 
-    private void control(IBinder binder, boolean enabled, boolean shutdown,
+    // Only filter the two journals, never the heartbeat sent to the daemon.
+    void reportReady(int pid, boolean recording, AvasRecoveryDaemonProtocol.Control request) {
+        if ("service_not_ready".equals(request.reason)) heartbeatPid = 0;
+        if ("service_heartbeat".equals(request.reason) && !DiagnosticLogPolicy.extended()) {
+            long revision = DiagnosticLogPolicy.revision();
+            if (heartbeatPid == pid && heartbeatGeneration == request.generation
+                    && heartbeatLogRevision == revision) return;
+            heartbeatPid = pid;
+            heartbeatGeneration = request.generation;
+            heartbeatLogRevision = revision;
+        }
+        emit("avas_recovery_daemon_reconcile", "required", true,
+                "reason", request.reason, "pid", pid, "status", "ready",
+                "recording_requested", recording, "control_id", request.id, "generation", request.generation);
+    }
+
+    private boolean control(IBinder binder, boolean enabled, boolean shutdown,
             boolean recording, boolean keepWifi, AvasRecoveryDaemonProtocol.Control request) {
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();
         String state = enabled + "/" + shutdown + "/" + recording + "/" + keepWifi;
         boolean changed = !binder.equals(lastControlledDaemon) || !state.equals(lastControlState);
-        if (changed) emitControl("requested", request, enabled, shutdown, recording, keepWifi);
+        if (changed) {
+            heartbeatPid = 0;
+            emitControl("requested", request, enabled, shutdown, recording, keepWifi);
+        }
         try {
             data.writeInterfaceToken(AvasRecoveryDaemonProtocol.DESCRIPTOR);
             int transaction = shutdown ? AvasRecoveryDaemonProtocol.TX_SHUTDOWN
@@ -314,13 +336,16 @@ final class AvasRecoveryDaemonController implements AutoCloseable {
             lastControlledDaemon = binder;
             lastControlState = state;
             if (changed) emitControl("acknowledged", request, enabled, shutdown, recording, keepWifi);
+            return true;
         } catch (Throwable failure) {
             lastControlState = "";
+            heartbeatPid = 0;
             emit("avas_recovery_daemon_control_failed", "shutdown", shutdown,
                     "enabled", enabled, "recording_requested", recording, "keep_wifi", keepWifi,
                     "control_id", request.id, "reason", request.reason, "generation", request.generation,
                     "error", summary(failure),
                     "error_stack", android.util.Log.getStackTraceString(failure));
+            return false;
         } finally {
             data.recycle();
             reply.recycle();

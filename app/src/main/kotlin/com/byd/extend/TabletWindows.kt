@@ -139,7 +139,7 @@ internal class TabletStatusStrip(private val owner: AccessibilityService) {
 internal class TabletWindows(private val app: android.app.Application) {
     private companion object {
         const val SHADE_VISIBLE = "expand_view_visible"
-        const val SHADE_ATTEMPTS = 3
+        const val SHADE_TIMEOUT_MS = 8_000L
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -228,23 +228,51 @@ internal class TabletWindows(private val app: android.app.Application) {
      */
     private fun watchShade() {
         val observer = object : ContentObserver(main) {
+            private var deadline = 0L
+
             override fun onChange(selfChange: Boolean) {
+                checkState(1)
+            }
+
+            fun checkState(attempt: Int) {
                 if (shade !== this) return
-                main.removeCallbacksAndMessages(this)
-                if (shadeVisible()) closeShade(this, 1) else TabletAccess.event("shade_closed")
+                val visible = try { shadeVisible() } catch (error: RuntimeException) {
+                    main.removeCallbacksAndMessages(this)
+                    deadline = 0L
+                    TabletAccess.failure("read status shade", error)
+                    TabletAccess.notice(R.string.tablet_shade_warning)
+                    return
+                }
+                if (!visible) {
+                    if (deadline != 0L) {
+                        main.removeCallbacksAndMessages(this)
+                        deadline = 0L
+                        TabletAccess.event("shade_closed")
+                    }
+                    return
+                }
+                val now = SystemClock.elapsedRealtime()
+                if (attempt == 1) {
+                    if (deadline != 0L) return // Repeated visible notifications share one deadline.
+                    deadline = now + SHADE_TIMEOUT_MS
+                }
+                if (now >= deadline) {
+                    TabletAccess.event("shade_stays_open")
+                    TabletAccess.notice(R.string.tablet_shade_warning)
+                    return
+                }
+                closeShade(attempt)
+                // SystemUI may ignore collapse while opening. Allow the closing animation to finish.
+                val delay = (deadline - SystemClock.elapsedRealtime()).coerceIn(0L, 500L)
+                main.postAtTime({ checkState(attempt + 1) }, this, SystemClock.uptimeMillis() + delay)
             }
         }
         app.contentResolver.registerContentObserver(Settings.System.getUriFor(SHADE_VISIBLE), false, observer)
         shade = observer
+        observer.checkState(1)
     }
 
-    private fun closeShade(observer: ContentObserver, attempt: Int) {
-        if (shade !== observer || !shadeVisible()) return
-        if (attempt > SHADE_ATTEMPTS) {
-            TabletAccess.event("shade_stays_open")
-            TabletAccess.notice(R.string.tablet_shade_warning)
-            return
-        }
+    private fun closeShade(attempt: Int) {
         TabletAccess.event("shade_close", "attempt=$attempt camera=$paused control=$controlsBars")
         try {
             // The accessibility action covers only the stock Android panel, not the BYD shade.
@@ -253,8 +281,6 @@ internal class TabletWindows(private val app: android.app.Application) {
         } catch (error: Exception) {
             TabletAccess.failure("close status shade", error)
         }
-        // SystemUI drops the request while the shade is opening (100 ms). Closing takes 300 ms.
-        main.postAtTime({ closeShade(observer, attempt + 1) }, observer, SystemClock.uptimeMillis() + 500)
     }
 
     private fun releaseStrip() {
@@ -385,8 +411,12 @@ internal class TabletWindows(private val app: android.app.Application) {
     }
 
     private fun hideCover() {
-        shade?.let(app.contentResolver::unregisterContentObserver)
-        shade = null
+        shade?.let {
+            shade = null
+            main.removeCallbacksAndMessages(it)
+            try { app.contentResolver.unregisterContentObserver(it) }
+            catch (error: RuntimeException) { TabletAccess.failure("unregister status shade observer", error) }
+        }
         releaseStrip()
         warned = false
         paused = false

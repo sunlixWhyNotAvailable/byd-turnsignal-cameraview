@@ -200,7 +200,7 @@ final class DashboardLink {
         message.putInt("kind", kind);
         message.putBoolean("managed", managed);
         message.putInt("command", command);
-        events.log("dashboard_shown", "session", session, "kind", kind, "managed", managed, "command", command);
+        events.log("dashboard_shown", "session", session, "show_kind", kind, "managed", managed, "command", command);
         send(SHOWN, message);
     }
 

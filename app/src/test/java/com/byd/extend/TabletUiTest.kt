@@ -140,10 +140,21 @@ class TabletUiTest {
         fun shade(visible: Boolean) =
             android.provider.Settings.System.putInt(app.contentResolver, "expand_view_visible", if (visible) 1 else 0)
         fun pass(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
+        val journal = java.io.File(app.getExternalFilesDir(null), "captures/" + AvasRecoveryJournal.FILE_NAME)
+        fun attempts() = journal.readLines().map { org.json.JSONObject(it) }
+            .filter { it.optString("stage") == "tablet_shade_close" }.map { it.getLong("uptime_ms") }
         try {
+            shade(true)
+            pass(50) // Already open before registration, with no further change notification.
             windows.show(service, lock, { _, _ -> false }) { fail("Cover creation failed") }
             settle()
             org.robolectric.shadows.ShadowToast.reset()
+            assertEquals(1, attempts().size)
+            pass(500)
+            assertEquals(500L, attempts()[1] - attempts()[0])
+            shade(false)
+            pass(600)
+            assertEquals(2, attempts().size)
             // Closed after the first or second request, then opened again: every opening starts over.
             repeat(4) {
                 shade(true)
@@ -153,22 +164,37 @@ class TabletUiTest {
             }
             pass(3_000)
             assertEquals(0, toasts())
+            val previous = attempts().size
             shade(true)
-            pass(1_400)
+            pass(4_000)
+            val uri = android.provider.Settings.System.getUriFor("expand_view_visible")
+            app.contentResolver.notifyChange(uri, null)
+            pass(3_999)
             assertEquals(0, toasts())
-            pass(1_600)
+            assertEquals(16, attempts().size - previous)
+            pass(1)
             assertEquals(1, toasts())
             assertEquals(TabletAccess.strings().resource(R.string.tablet_shade_warning),
                 org.robolectric.shadows.ShadowToast.getTextOfLatestToast())
+            app.contentResolver.notifyChange(uri, null)
+            pass(600)
+            assertEquals(16, attempts().size - previous)
             shade(false)
+            pass(50)
             shade(true)
             pass(100)
+            assertEquals(17, attempts().size - previous)
             windows.dismiss()
-            pass(3_000)
+            pass(8_500)
             shade(false)
+            pass(50)
             shade(true)
-            pass(3_000)
+            pass(8_500)
+            assertEquals(17, attempts().size - previous)
             assertEquals(1, toasts())
+            windows.show(service, lock, { _, _ -> false }) { fail("Cover restoration failed") }
+            settle()
+            assertEquals(18, attempts().size - previous)
         } finally {
             windows.dismiss()
             shade(false)

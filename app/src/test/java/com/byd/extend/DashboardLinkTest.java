@@ -38,6 +38,7 @@ public final class DashboardLinkTest {
     private static final String MIRROR = ClusterFullscreenController.MIRROR;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final List<String> sent = new ArrayList<>();
+    private final List<String> shownLogs = new ArrayList<>();
     /** LauncherMap commands requested from the app and not cancelled. */
     private final List<Integer> launcher = new ArrayList<>();
     private final IBinder hud = new Binder() {
@@ -78,7 +79,9 @@ public final class DashboardLinkTest {
         prefs = context.getSharedPreferences("dashboard-link", Context.MODE_PRIVATE);
         prefs.edit().clear().commit();
         display = ShadowDisplayManager.addDisplay("w1920dp-h720dp-land-mdpi", "XDJAScreenProjection_1");
-        link = new DashboardLink(main, (kind, fields) -> {});
+        link = new DashboardLink(main, (kind, fields) -> {
+            if ("dashboard_shown".equals(kind)) shownLogs.add(new DiagnosticEvent("shell_helper", kind, fields).line());
+        });
         cluster = new ClusterFullscreenController(context, prefs, link, main, Process.myUid(),
                 () -> app, (kind, fields) -> {});
         endpoint = link.connect(hud, HUD_UID);
@@ -153,6 +156,9 @@ public final class DashboardLinkTest {
         expect();
         cluster.shown("bsd");
         expect("shown 1 1 true 0");
+        org.json.JSONObject shown = new org.json.JSONObject(shownLogs.get(0));
+        assertEquals("dashboard_shown", shown.getString("kind"));
+        assertEquals(DashboardLink.TEMPORARY, shown.getInt("show_kind"));
         need(2, 3, 2, 0, 2, true, 1);
         expect("decision 2 2 0");
         hide("bsd");
