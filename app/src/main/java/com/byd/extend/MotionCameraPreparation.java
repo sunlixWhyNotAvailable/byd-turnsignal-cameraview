@@ -9,7 +9,7 @@ import java.lang.reflect.Method;
 /** The two fixed OEM IDC requests, owned only by an active OFF-state Motion session. */
 final class MotionCameraPreparation {
     interface Listener {
-        void onSample(String session, int power, int online, int stream, String error);
+        void onSample(Sample sample);
         void onRelease(String session, String error);
         void onStopped();
     }
@@ -23,7 +23,7 @@ final class MotionCameraPreparation {
     private final Runnable tick = this::tick;
     private final Runnable reconcile = this::reconcile;
     private volatile String requestedSession = "";
-    private volatile String readySession = "";
+    private volatile Sample latest;
     private volatile boolean stopped = true;
     private String activeSession = "";
     private Object manager;
@@ -46,7 +46,7 @@ final class MotionCameraPreparation {
         if (session.equals(requestedSession)) return;
         stopped = false;
         requestedSession = session;
-        readySession = "";
+        latest = null;
         handler.post(reconcile);
     }
 
@@ -54,11 +54,24 @@ final class MotionCameraPreparation {
         // A pending release already owns its retry. Repeated stop must not accelerate it.
         if (requestedSession.isEmpty()) return;
         requestedSession = "";
-        readySession = "";
+        latest = null;
         handler.post(reconcile);
     }
 
-    boolean ready(String session) { return session.equals(requestedSession) && session.equals(readySession); }
+    record Sample(String session, int power, int online, int stream, String error) {
+        boolean ready() { return sourceReady(power, online, stream) && error.isEmpty(); }
+    }
+
+    Sample sample(String session) {
+        Sample value = latest;
+        return value != null && value.session().equals(session) && value.session().equals(requestedSession)
+                ? value : null;
+    }
+
+    boolean ready(String session) {
+        Sample value = sample(session);
+        return value != null && value.ready();
+    }
     boolean stopped() { return stopped; }
 
     static boolean sourceReady(int power, int online, int stream) {
@@ -130,9 +143,9 @@ final class MotionCameraPreparation {
             error = describe(failure);
             release();
         }
-        readySession = sourceReady(power, online, stream) && error.isEmpty()
-                && session.equals(requestedSession) ? session : "";
-        listener.onSample(session, power, online, stream, error);
+        Sample sample = new Sample(session, power, online, stream, error);
+        latest = session.equals(requestedSession) ? sample : null;
+        listener.onSample(sample);
         if (session.equals(requestedSession)) {
             handler.postDelayed(tick, Math.max(1, IDC_PERIOD_MS - (SystemClock.elapsedRealtime() - started)));
         } else reconcile();
@@ -163,7 +176,7 @@ final class MotionCameraPreparation {
     }
 
     private boolean release() {
-        readySession = "";
+        latest = null;
         if (!releaseNeeded) return true;
         long now = SystemClock.elapsedRealtime();
         if (now < nextReleaseAttemptMs) return false;

@@ -1265,7 +1265,7 @@ final class CameraRuntimeHost {
                     handler::post, (snapshot, ignored) -> {
                         if (lifetime.stopped() || radarEpoch != epoch || radar == null) return;
                         lastRadar = snapshot;
-                if (parkingRadar) parking.acceptRadarSnapshot(snapshot, parkingSince);
+                        if (parkingRadar) parking.acceptRadarSnapshot(snapshot, parkingSince);
                         if (distanceRadarNeeded) distance.radarSnapshot(snapshot);
                     });
             radar = new ParkingRadarRuntime(distanceIdentity, new Handler(radarThread.getLooper()),

@@ -198,23 +198,29 @@ val copyPerformanceApkToBuildOutput by tasks.registering(Copy::class) {
 androidComponents.onVariants(androidComponents.selector().withBuildType("performance")) { variant ->
     val viewerAssets = variant.artifacts.get(SingleArtifact.ASSETS)
     tasks.withType<Test>().matching { it.name == "testPerformanceUnitTest" }.configureEach {
+        // The full Robolectric suite retains several SDK resource tables during the guide tour.
+        maxHeapSize = "1536m"
         dependsOn(viewerAssets)
         inputs.file(viewerAssets.map { it.file("camera-view/viewer.js") })
         systemProperty("cameraViewerAssets", viewerAssets.get().asFile.absolutePath)
     }
-    // Keep Robolectric's Android 14 resource table out of the long-lived test worker.
-    val media3Test = "com.byd.extend.remote.Media3HlsPlaybackTest"
-    val media3Playback = tasks.register<Test>("testPerformanceMedia3") {
-        dependsOn("compilePerformanceUnitTestJavaWithJavac", viewerAssets)
-        val suite = tasks.named<Test>("testPerformanceUnitTest").get()
-        testClassesDirs = suite.testClassesDirs
-        classpath = suite.classpath
-        systemProperties(suite.systemProperties)
-        filter.includeTestsMatching(media3Test)
-    }
-    tasks.withType<Test>().matching { it.name == "testPerformanceUnitTest" }.configureEach {
-        dependsOn(media3Playback)
-        filter.excludeTestsMatching(media3Test)
+    // Isolate Media3's Android 14 resources and keep Robolectric's Conscrypt out of ADB key tests.
+    mapOf(
+        "testPerformanceMedia3" to "com.byd.extend.remote.Media3HlsPlaybackTest",
+        "testPerformanceAdbKeys" to "com.byd.extend.LocalAdbKeysTest"
+    ).forEach { (taskName, testClass) ->
+        val isolated = tasks.register<Test>(taskName) {
+            dependsOn("compilePerformanceUnitTestJavaWithJavac", viewerAssets)
+            val suite = tasks.named<Test>("testPerformanceUnitTest").get()
+            testClassesDirs = suite.testClassesDirs
+            classpath = suite.classpath
+            systemProperties(suite.systemProperties)
+            filter.includeTestsMatching(testClass)
+        }
+        tasks.withType<Test>().matching { it.name == "testPerformanceUnitTest" }.configureEach {
+            dependsOn(isolated)
+            filter.excludeTestsMatching(testClass)
+        }
     }
     val verifyCameraViewerRevision = tasks.register<Test>("verifyCameraViewerRevision") {
         description = "Checks the packaged viewer script against the compiled server revision."

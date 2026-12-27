@@ -110,8 +110,11 @@ internal object AdasPackage {
             throw AdasFailure(AdasProblem.Verification, "ADAS length/digest mismatch: ${file.name}, bytes=${file.length()}")
     }
 
-    private fun certificate(info: PackageInfo) = info.signingInfo?.apkContentsSigners?.singleOrNull()?.toByteArray()
+    private fun certificate(info: PackageInfo): ByteArray {
+        if (Build.VERSION.SDK_INT < 32) throw AdasFailure(AdasProblem.Unsupported, "ADAS requires SDK 32+")
+        return info.signingInfo?.apkContentsSigners?.singleOrNull()?.toByteArray()
             ?: throw AdasFailure(AdasProblem.Unknown, "Missing or multiple signers for ${info.packageName}")
+    }
 
     private fun signer(info: PackageInfo) = digest(MessageDigest.getInstance("SHA-256").digest(certificate(info)))
 
@@ -140,6 +143,7 @@ internal object AdasPackage {
     }
 
     private fun identify(pm: PackageManager, info: PackageInfo, file: File): AdasIdentity {
+        if (Build.VERSION.SDK_INT < 32) throw AdasFailure(AdasProblem.Unsupported, "ADAS requires SDK 32+")
         if (info.packageName != SrWire.SR) throw AdasFailure(AdasProblem.Verification, "Unexpected ADAS package ${info.packageName}")
         val key = signer(info)
         val extend = signer(pm.getPackageInfo(SrWire.APP, PackageManager.GET_SIGNING_CERTIFICATES))

@@ -326,7 +326,7 @@ internal class SrSession(
 
     private var suspended = true
     fun loggingChanged() {
-        if (target == null) return
+        if (target == null || Build.VERSION.SDK_INT < 32) return
         val ticket = epoch
         worker.post {
             try { if (ticket == epoch) transport?.loggingChanged(ticket) }

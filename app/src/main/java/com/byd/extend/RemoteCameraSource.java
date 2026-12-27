@@ -28,6 +28,7 @@ public final class RemoteCameraSource implements AutoCloseable {
     private volatile boolean closing;
     private volatile Throwable closeFailure;
     private boolean preparationRequested;
+    private String lastPreparation;
     private volatile boolean exteriorReady;
     private volatile RemoteExteriorAttachment exteriorAttachment = new RemoteExteriorAttachment(false, null);
     private long outputGeneration;
@@ -79,15 +80,19 @@ public final class RemoteCameraSource implements AutoCloseable {
 
         if (RemoteCameraView.needsExterior(view)) {
             preparationRequested = true;
+            String detail = "view=" + RemoteCameraView.name(view) + " source=" + session;
             try {
                 exteriorReady = RemoteCameraPreparation.prepare(context, owner, session);
-                CameraViewingDiagnostics.detail("exterior_prepare", "shared",
-                        "view=" + RemoteCameraView.name(view) + " ready=" + exteriorReady);
+                detail += " ready=" + exteriorReady;
             } catch (Throwable cause) {
-                CameraViewingDiagnostics.failure("exterior_prepare", "shared", cause);
                 exteriorReady = false;
+                detail += " ready=false error=" + CameraViewingDiagnostics.describe(cause);
             }
-        }
+            if (!detail.equals(lastPreparation)) {
+                CameraViewingDiagnostics.detail("exterior_prepare", "shared", detail);
+                lastPreparation = detail;
+            }
+        } else lastPreparation = null;
         if (previousView != preparedView || previousAllowedMask != allowedInteriorMask
                 || previousAvailableMask != specs.availableMask || previousExteriorReady != exteriorReady) {
             CameraViewingDiagnostics.detail("source_selection", "shared", "session=" + session

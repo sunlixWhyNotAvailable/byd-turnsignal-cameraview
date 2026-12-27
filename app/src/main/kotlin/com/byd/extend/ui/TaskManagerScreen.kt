@@ -388,8 +388,9 @@ private fun TaskIcon(app: TaskRow, packages: TaskPackages, p: UiPalette) {
         Image(painterResource(R.drawable.byd_extend_mark), null, Modifier.size(28.dp))
         return
     }
-    val icon by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, packages, app.pkg) {
-        value = app.pkg?.let { withContext(Dispatchers.IO) { packages.icon(it) } }
+    var icon by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    LaunchedEffect(packages, app.pkg) {
+        icon = app.pkg?.let { withContext(Dispatchers.IO) { packages.icon(it) } }
     }
     val bitmap = icon
     if (bitmap != null) Image(bitmap, null, Modifier.size(28.dp))

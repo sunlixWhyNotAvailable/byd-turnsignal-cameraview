@@ -14,6 +14,13 @@ import java.lang.reflect.InvocationTargetException
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [32])
 class AdasInstallTest {
+    @Test @Config(sdk = [26])
+    fun android8RejectsAdasBeforeReadingSigningInfo() {
+        val pm = RuntimeEnvironment.getApplication().packageManager
+        val failure = assertThrows(AdasFailure::class.java) { AdasPackage.manifestKey(pm) }
+        assertEquals(AdasProblem.Unsupported, failure.problem)
+    }
+
     @Test fun helperProtectionAllowsInspectionWithoutRepeatingUninstall() {
         val pkg = AdasIdentity(AdasKind.Compatible, 103, 3, token = "unchanged")
         val refused = AdasUi(pkg, AdasAction.Uninstall, AdasStep.Error, AdasProblem.Protected)

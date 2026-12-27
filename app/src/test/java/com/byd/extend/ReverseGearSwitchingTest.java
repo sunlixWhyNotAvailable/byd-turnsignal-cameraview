@@ -20,6 +20,8 @@ import static org.robolectric.Shadows.shadowOf;
 public final class ReverseGearSwitchingTest {
     @Test public void runtimeLooperAppliesGearBeforeFollowingBlindSpotDecision() throws Exception {
         Context app = RuntimeEnvironment.getApplication();
+        settings("settings").edit().putBoolean(ReverseCameraController.PREF_ENABLED, true)
+                .putBoolean(RearBlindSettings.AUTO, true).commit();
         Handler handler = new Handler(Looper.getMainLooper());
         java.util.List<String> decisions = new java.util.ArrayList<>();
         ReverseCameraController reverse = new ReverseCameraController(app, handler,
@@ -269,6 +271,11 @@ public final class ReverseGearSwitchingTest {
         assertEquals(false, events.get(events.size() - 1).get("active"));
         assertEquals(-1, events.get(events.size() - 1).get("target"));
         controller.setRuntimeAllowed(true);
+        // OFF invalidates the gear. Wait for the new reading before selecting a direction.
+        assertEquals(-1, events.get(events.size() - 1).get("target"));
+        controller.acceptEvent(new JSONObject().put("kind", "reverse_gear_state")
+                .put("valid", true).put("listener_ok", true).put("raw", RAW_DRIVE));
+        shadowOf(Looper.getMainLooper()).idle();
         assertEquals(MODE_FRONT, events.get(events.size() - 1).get("target"));
         controller.oemVisibility(true, false, "test");
         assertEquals(false, events.get(events.size() - 1).get("active"));

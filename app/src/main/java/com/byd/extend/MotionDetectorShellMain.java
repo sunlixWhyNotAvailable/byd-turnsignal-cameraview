@@ -128,7 +128,7 @@ public final class MotionDetectorShellMain {
     private boolean telemetryRefreshQueued;
     private boolean telemetryRefreshPending;
     private boolean cameraRecovering;
-    private String lastCameraPreparation = "";
+    private MotionCameraPreparation.Sample lastCameraPreparation;
     private final Runnable firstInferenceTimeout = this::onFirstInferenceTimeout;
     private final Runnable warningWindowTimeout = this::onWarningWindowTimeout;
     private final Runnable warningTimeout = this::finishWarningAfterPolicy;
@@ -267,6 +267,7 @@ public final class MotionDetectorShellMain {
     private boolean firstInferenceReceived;
     private volatile ManualCheck manualCheck;
     private final Map<IBinder, RemoteViewLease> remoteViewLeases = new IdentityHashMap<>();
+    private RemotePreparationState lastRemotePreparation;
 
     private final class ChargeObserver {
         final IBinder callback;
@@ -531,8 +532,8 @@ public final class MotionDetectorShellMain {
         controlThread.start();
         control = new Handler(controlThread.getLooper());
         cameraPreparation = new MotionCameraPreparation(systemContext, new MotionCameraPreparation.Listener() {
-            @Override public void onSample(String id, int power, int online, int stream, String error) {
-                control.post(() -> cameraPreparationSample(id, power, online, stream, error));
+            @Override public void onSample(MotionCameraPreparation.Sample sample) {
+                control.post(() -> cameraPreparationSample(sample));
             }
             @Override public void onRelease(String id, String error) {
                 logEvent("motion_camera_release", id, "confirmed", error.isEmpty(), "error", error,
@@ -1389,13 +1390,70 @@ public final class MotionDetectorShellMain {
         return awaitPendingResult(result, "remote camera preparation");
     }
 
+    private String remoteViewBlock(IBinder owner) {
+        if (sessionId == null) return "no_session";
+        if (shuttingDown) return "shutdown";
+        if (teardownPending) return "teardown";
+        if (sessionRuntime.suspended()) return "suspended";
+        if (config == null) return "no_config";
+        if (!config.remoteViewingEnabled) return "viewing_disabled";
+        if (owner == null) return "no_owner";
+        return owner.isBinderAlive() ? null : "owner_dead";
+    }
+
+    record RemoteDecision(boolean ready, String reason, long frameAgeMs,
+            MotionCameraPreparation.Sample sample, String error) {
+        static RemoteDecision source(int power, MotionCameraPreparation.Sample sample, long frameAtMs, long now) {
+            boolean prepared = sample != null && sample.ready();
+            boolean ready = MotionCameraPreparation.remoteReady(power, prepared, frameAtMs, now);
+            long age = frameAtMs >= 0 && frameAtMs <= now ? now - frameAtMs : -1L;
+            String reason;
+            if (power != 0) reason = ready ? "power_on" : "unknown_power";
+            else if (prepared) reason = "idc_avm_ready";
+            else if (ready) reason = "fresh_frame";
+            else if (sample == null) reason = "awaiting_sample";
+            else if (!sample.error().isEmpty()) reason = "oem_error";
+            else if (sample.power() != 0) reason = "oem_power_not_off";
+            else reason = sample.online() != 1 ? "idc_not_ready" : "avm_not_ready";
+            return new RemoteDecision(ready, reason, age, sample, "");
+        }
+
+        RemotePreparationState state(String id, int power) {
+            return new RemotePreparationState(id, reason, power, sample, frameAgeMs >= 0, error);
+        }
+    }
+
+    private RemoteDecision blockedView(String reason) {
+        return new RemoteDecision(false, reason, -1L, cameraPreparation.sample(sessionId), "");
+    }
+
+    // Age changes on every retry. Only a change of outcome, source or telemetry merits another entry.
+    record RemotePreparationState(String source, String reason, int power,
+            MotionCameraPreparation.Sample sample, boolean hasFrame, String error) {}
+
+    private void replyRemotePreparation(String id, PendingResult<Boolean> result, RemoteDecision decision) {
+        MotionCameraPreparation.Sample sample = decision.sample();
+        RemotePreparationState next = decision.state(id, sessionRuntime.power());
+        if (!next.equals(lastRemotePreparation)) {
+            lastRemotePreparation = next;
+            logEvent("exterior_prepare", sessionId, "source", id, "ready", decision.ready(),
+                    "reason", decision.reason(), "power", next.power(),
+                    "oem_power", sample == null ? org.json.JSONObject.NULL : sample.power(),
+                    "idc_online", sample == null ? org.json.JSONObject.NULL : sample.online(),
+                    "avm_stream", sample == null ? org.json.JSONObject.NULL : sample.stream(),
+                    "frame_age_ms", decision.frameAgeMs() < 0 ? org.json.JSONObject.NULL : decision.frameAgeMs(),
+                    "error", decision.error().isEmpty() && sample != null ? sample.error() : decision.error());
+        }
+        result.succeed(decision.ready());
+    }
+
     private void prepareRemoteViewOnControl(String id, IBinder owner, PendingResult<Boolean> result) {
         if (result.isDone()) return;
-        if (sessionId == null || shuttingDown || teardownPending || sessionRuntime.suspended()
-                || config == null || !config.remoteViewingEnabled || owner == null
-                || !owner.isBinderAlive() || cameraChargeOwner == null
-                || !cameraChargeOwner.isMonitoring()) {
-            result.succeed(false);
+        String block = remoteViewBlock(owner);
+        if (block == null && (cameraChargeOwner == null || !cameraChargeOwner.isMonitoring()))
+            block = "charge_monitor_inactive";
+        if (block != null) {
+            replyRemotePreparation(id, result, blockedView(block));
             return;
         }
         RemoteViewLease lease = remoteViewLeases.get(owner);
@@ -1413,7 +1471,7 @@ public final class MotionDetectorShellMain {
                 return;
             }
             if (!operationIsCurrent(requestedSession, generation, sessionId, sessionGeneration)) {
-                result.succeed(false);
+                replyRemotePreparation(id, result, blockedView("session_changed"));
                 return;
             }
             try {
@@ -1424,14 +1482,14 @@ public final class MotionDetectorShellMain {
 
     private void finishRemoteViewPreparation(String id, IBinder owner, CameraChargePolicy.State fresh,
             String requestedSession, long generation, PendingResult<Boolean> result) {
-        boolean ready = completeRemoteViewPreparation(id, owner, remoteViewLeases.get(owner),
+        RemoteDecision decision = completeRemoteViewPreparation(id, owner, remoteViewLeases.get(owner),
                 fresh, requestedSession, generation, -1L);
         IBinder host = telemetryHost;
         String epoch = expectedSourceEpoch;
         RemoteViewLease lease = remoteViewLeases.get(owner);
-        if (ready || lease == null || !lease.id.equals(id) || sessionRuntime.power() != 0
+        if (decision.ready() || lease == null || !lease.id.equals(id) || sessionRuntime.power() != 0
                 || !workerBound || host == null || !host.isBinderAlive()) {
-            result.succeed(ready);
+            replyRemotePreparation(id, result, decision);
             return;
         }
         // Query the existing producer off the control thread; never open a camera to prove freshness.
@@ -1440,11 +1498,14 @@ public final class MotionDetectorShellMain {
                 long frameAtMs = readCameraSourceFrame(host, requestedSession);
                 if (!control.post(() -> {
                     if (result.isDone()) return;
-                    if (remoteViewLeases.get(owner) != lease) { result.succeed(false); return; }
+                    if (remoteViewLeases.get(owner) != lease) {
+                        replyRemotePreparation(id, result, blockedView("lease_changed"));
+                        return;
+                    }
                     try {
                         boolean sameHost = workerBound && telemetryHost == host
                                 && host.isBinderAlive() && epoch.equals(expectedSourceEpoch);
-                        result.succeed(completeRemoteViewPreparation(id, owner, remoteViewLeases.get(owner),
+                        replyRemotePreparation(id, result, completeRemoteViewPreparation(id, owner, lease,
                                 fresh, requestedSession, generation, sameHost ? frameAtMs : -1L));
                     } catch (Throwable failure) { result.fail(failure); }
                 })) throw new IllegalStateException("Motion control thread refused source freshness reply");
@@ -1468,21 +1529,25 @@ public final class MotionDetectorShellMain {
         } finally { data.recycle(); reply.recycle(); }
     }
 
-    private boolean completeRemoteViewPreparation(String id, IBinder owner, RemoteViewLease lease,
+    private RemoteDecision completeRemoteViewPreparation(String id, IBinder owner, RemoteViewLease lease,
             CameraChargePolicy.State fresh, String requestedSession, long generation, long frameAtMs) {
-        if (!operationIsCurrent(requestedSession, generation, sessionId, sessionGeneration)
-                || shuttingDown || teardownPending || sessionRuntime.suspended()
-                || config == null || !config.remoteViewingEnabled || owner == null
-                || !owner.isBinderAlive() || fresh == null || !fresh.isMonitoring() || fresh.isBlocked()
-                || cameraChargeState.isBlocked())
-            return false;
+        if (!operationIsCurrent(requestedSession, generation, sessionId, sessionGeneration))
+            return blockedView("session_changed");
+        String block = remoteViewBlock(owner);
+        if (block != null) return blockedView(block);
+        if (fresh == null) return blockedView("charge_sample_missing");
+        if (!fresh.isMonitoring()) return blockedView("charge_monitor_inactive");
+        if (fresh.isBlocked() || cameraChargeState.isBlocked()) return blockedView("charge_blocked");
         int power = sessionRuntime.power();
-        if (power != 0 && power != 1 && power != 2) return false;
-        if (lease != null && !lease.id.equals(id)) return false;
+        if (power != 0 && power != 1 && power != 2) return blockedView("unknown_power");
+        if (lease != null && !lease.id.equals(id)) return blockedView("lease_mismatch");
         if (lease == null) {
             lease = new RemoteViewLease(id, owner);
             try { owner.linkToDeath(lease.death, 0); }
-            catch (RemoteException deadOwner) { return false; }
+            catch (RemoteException deadOwner) {
+                return new RemoteDecision(false, "owner_link_failed", -1L, cameraPreparation.sample(sessionId),
+                        StockAvmShellProtocol.diagnostic(deadOwner));
+            }
             remoteViewLeases.put(owner, lease);
         }
         updateCameraDemand();
@@ -1492,8 +1557,7 @@ public final class MotionDetectorShellMain {
                 && telemetryHost != null && telemetryHost.isBinderAlive())
             frameAtMs = Math.max(frameAtMs, sharedSource.lastSourceFrameMs());
         // Keep preparation owned while live frames override only its IDC/AVM readiness result.
-        return MotionCameraPreparation.remoteReady(power, cameraPreparation.ready(sessionId),
-                frameAtMs, SystemClock.elapsedRealtime());
+        return RemoteDecision.source(power, cameraPreparation.sample(sessionId), frameAtMs, SystemClock.elapsedRealtime());
     }
 
     private static boolean sameNullableSession(String left, String right) {
@@ -1598,6 +1662,7 @@ public final class MotionDetectorShellMain {
     }
 
     private void clearRemoteViewLeases() {
+        lastRemotePreparation = null;
         if (remoteViewLeases.isEmpty()) return;
         ArrayList<RemoteViewLease> leases = new ArrayList<>(remoteViewLeases.values());
         remoteViewLeases.clear();
@@ -2242,7 +2307,7 @@ public final class MotionDetectorShellMain {
         refreshMotionDiagnosticRevision();
         firstInferenceReceived = false;
         cameraRecovering = false;
-        lastCameraPreparation = "";
+        lastCameraPreparation = null;
         workerBound = false;
         expectedSourceEpoch = "";
         screen.beginSession(id);
@@ -4054,16 +4119,17 @@ public final class MotionDetectorShellMain {
         sendStatus(sessionId, state, "Motion resources released; detection is disabled");
     }
 
-    private void cameraPreparationSample(String id, int power, int online, int stream, String error) {
+    private void cameraPreparationSample(MotionCameraPreparation.Sample sample) {
+        String id = sample.session();
         if (!sameSession(id) || shuttingDown || teardownPending || sessionRuntime.suspended()
-                || config == null || !config.motionEnabled()) return;
-        String snapshot = power + "/" + online + "/" + stream + "/" + error;
-        if (!snapshot.equals(lastCameraPreparation)) {
-            lastCameraPreparation = snapshot;
-            logEvent("motion_camera_preparation", id, "power", power, "idc_online", online,
-                    "avm_stream", stream, "ready", cameraPreparation.ready(id), "error", error);
+                || config == null || !config.anyEnabled()) return;
+        if (!sample.equals(lastCameraPreparation)) {
+            lastCameraPreparation = sample;
+            logEvent("motion_camera_preparation", id, "power", sample.power(), "idc_online", sample.online(),
+                    "avm_stream", sample.stream(), "ready", sample.ready(), "error", sample.error());
         }
-        if (power != 0) {
+        if (!config.motionEnabled()) return;
+        if (sample.power() != 0) {
             // Never continue OFF-state requests on unknown/ON power; obtain a fresh shared baseline.
             sessionRuntime.invalidateTelemetry();
             control.removeCallbacks(armCheck);
