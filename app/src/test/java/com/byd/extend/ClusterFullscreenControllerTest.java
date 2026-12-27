@@ -23,6 +23,48 @@ import org.robolectric.annotation.Config;
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest = Config.NONE, sdk = 33)
 public final class ClusterFullscreenControllerTest {
+    @org.robolectric.annotation.Implements(value = TurnSignalShellMain.class, isInAndroidSdk = false)
+    public static class ShellContext {
+        @org.robolectric.annotation.Implementation
+        protected static Context shellContext(Context system) { return system; }
+    }
+
+    @Config(shadows = ShellContext.class)
+    @Test public void missingClusterServiceLeavesTabletTargetAndCauseIntact() throws Exception {
+        Context app = RuntimeEnvironment.getApplication();
+        Context denied = new android.content.ContextWrapper(app) {
+            @Override public Object getSystemService(String name) {
+                if (Context.DISPLAY_SERVICE.equals(name)) throw new SecurityException("display registration denied");
+                return super.getSystemService(name);
+            }
+        };
+        Handler main = new Handler(Looper.getMainLooper());
+        AtomicReference<String> diagnostic = new AtomicReference<>();
+        ClusterFullscreenController controller = ClusterFullscreenController.create(denied,
+                app.getSharedPreferences("cluster-unavailable", Context.MODE_PRIVATE),
+                new DashboardLink(main, (kind, fields) -> {}), main, Binder.getCallingUid(),
+                () -> null, (kind, fields) -> diagnostic.set(kind + java.util.Arrays.toString(fields)));
+        assertNull(controller);
+        assertTrue(diagnostic.get().contains("SecurityException: display registration denied"));
+        assertNotNull(CameraDisplayTarget.resolve(denied, CameraDisplayTarget.TABLET));
+        if (!CameraHelperMain.PACKAGE_NAME.equals(app.getPackageName())) {
+            android.content.pm.PackageInfo info = new android.content.pm.PackageInfo();
+            info.packageName = CameraHelperMain.PACKAGE_NAME;
+            info.applicationInfo = new android.content.pm.ApplicationInfo(app.getApplicationInfo());
+            info.applicationInfo.packageName = info.packageName;
+            Shadows.shadowOf(app.getPackageManager()).installPackage(info);
+        }
+        CameraRuntimeContext runtime = new CameraRuntimeContext(denied, app.getApplicationInfo().uid,
+                () -> null, unused -> {});
+        RecordingWidgetController widget = new RecordingWidgetController(runtime, main,
+                (kind, fields) -> diagnostic.set(kind + java.util.Arrays.toString(fields)));
+        widget.power(true);
+        widget.shutdown();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertTrue(diagnostic.get(), diagnostic.get().contains("recording_widget_error"));
+        assertTrue(diagnostic.get().contains("SecurityException: display registration denied"));
+    }
+
     @Test public void navigationGetDecodesOnlyCompleteSuccessfulKnownModes() throws Exception {
         for (int mode = 1; mode <= 4; mode++) {
             Parcel reply = Parcel.obtain();

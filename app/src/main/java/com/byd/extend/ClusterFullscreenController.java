@@ -121,6 +121,17 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
         }
     }
 
+    static ClusterFullscreenController create(Context shell, SharedPreferences settings, DashboardLink hud,
+            Handler cameras, int appUid, Supplier<IBinder> client, Events events) {
+        try {
+            return new ClusterFullscreenController(shell, settings, hud, cameras, appUid, client, events);
+        } catch (RuntimeException | LinkageError failure) {
+            events.log("cluster_switch_error", "operation", "initialize",
+                    "error", com.byd.extend.remote.CameraViewingDiagnostics.describe(failure));
+            return null;
+        }
+    }
+
     ClusterFullscreenController(Context shell, SharedPreferences settings, DashboardLink hud, Handler cameras,
             int appUid, Supplier<IBinder> client, Events events) {
         this.shell = shell;
@@ -132,8 +143,21 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
         this.client = client;
         this.events = events;
         displays = (DisplayManager) shell.getSystemService(Context.DISPLAY_SERVICE);
-        displays.registerDisplayListener(this, handler);
-        hud.attach(this);
+        try {
+            if (displays == null) throw new IllegalStateException("Cluster display service unavailable");
+            displays.registerDisplayListener(this, handler);
+            hud.attach(this);
+        } catch (RuntimeException | LinkageError failure) {
+            stopped = true;
+            hud.detach(this);
+            if (displays != null) {
+                try { displays.unregisterDisplayListener(this); }
+                catch (RuntimeException | LinkageError cleanup) { failure.addSuppressed(cleanup); }
+            }
+            io.shutdown();
+            navigation.shutdown();
+            throw failure;
+        }
     }
 
     static ClusterFullscreenController of(Context context) {
@@ -927,9 +951,14 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
             layers.clear();
             if (run != null) finish(run); else released(0, 0, DashboardLink.NOTHING);
             hud.detach(this);
-            displays.unregisterDisplayListener(this);
-            io.shutdown();
-            navigation.shutdown();
+            try { displays.unregisterDisplayListener(this); }
+            catch (RuntimeException | LinkageError failure) {
+                events.log("cluster_switch_error", "operation", "unregister_display",
+                        "error", com.byd.extend.remote.CameraViewingDiagnostics.describe(failure));
+            } finally {
+                io.shutdown();
+                navigation.shutdown();
+            }
             return hide;
         });
         if (!elsewhere(stop)) stop.run();

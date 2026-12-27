@@ -191,14 +191,23 @@ final class CameraHelperMain {
             turnController.adbTransportRestored();
         }
 
-        synchronized void reportRetainedCameraState() {
+        synchronized void reportRetainedCameraState(boolean discoveryNeeded) {
             emit("camera_vehicle_power_gate", "off", persistentSession.vehiclePowerOff);
             turnController.reportCameraShellState();
             emit("reverse_camera_state", "active", activeReverseControllerRequestId > 0,
                     "request_id", activeReverseControllerRequestId);
             if (panorama != null) reportPanorama();
-            else if (discoveryError != null) emit("camera_discovery", "ok", false, "error", discoveryError);
+            else if (discoveryError != null) reportDiscoveryError(discoveryNeeded);
             emit("camera_geometry_snapshot", "sizes", PanoramaViewSizes.snapshot());
+        }
+
+        synchronized void pauseMetadataRetry() {
+            if (waitingAppMetadata) reportDiscoveryError(false);
+        }
+
+        private void reportDiscoveryError(boolean discoveryNeeded) {
+            emit("camera_discovery", "ok", false, "error", discoveryError,
+                    "retained", true, "waiting_app_metadata", discoveryNeeded && waitingAppMetadata);
         }
 
         void startGuardRuntime() {
@@ -1570,6 +1579,8 @@ final class CameraHelperMain {
 
         int lastProducerEpoch() { return producerEpoch; }
 
+        boolean cameraShellAlive() { return turnController.cameraShellAlive(); }
+
         synchronized boolean ownsOverlay(int request, int epoch) {
             return CameraWakeBoundary.matches(epoch, producerEpoch,
                     persistentPanoProducer && overlayGroup.attached, request, overlayGroup.requestId);
@@ -2585,21 +2596,29 @@ final class CameraHelperMain {
                     @Override public boolean measureDirectionalTextures() { return measureTexture; }
 
                     @Override public void onTextureSize(int slot, int requestedWidth, int requestedHeight,
-                            int width, int height, Throwable failure) {
+                            int width, int height, Throwable failure,
+                            long requestedNs, long startedNs, long finishedNs) {
                         callbackHandler.post(() -> {
                             synchronized (HelperBinder.this) {
                                 if (openedHubGeneration != sourceHubGeneration || rawSourceHub == null
                                         || producerEpoch != openedProducerEpoch) return;
                                 int physical = persistentSession.channels.physical(slot);
                                 boolean confirmed = failure == null && PanoramaSource.confirmedDirectionalSize(width, height);
-                                emit("camera_surface_geometry", "camera_tag", openedTag, "camera_id", requestedCameraId,
+                                if (!confirmed || DiagnosticLogPolicy.extended())
+                                    emit("camera_surface_geometry", "camera_tag", openedTag, "camera_id", requestedCameraId,
                                         "producer_epoch", openedProducerEpoch, "preview_index", physical, "slot", slot,
+                                        "source_hub_generation", openedHubGeneration,
+                                        "requested_ns", requestedNs, "started_ns", startedNs, "finished_ns", finishedNs,
+                                        "measurement_us", (finishedNs - startedNs) / 1000,
+                                        "result", failure instanceof UnsupportedOperationException ? "unsupported"
+                                                : failure != null ? "failed" : confirmed ? "confirmed" : "unconfirmed",
                                         "declared_strip_width", declaredWidth, "declared_strip_height", declaredHeight,
                                         "declared_source", dimensionSource, "requested_source",
                                         requestedWidth > 0 ? "setDefaultBufferSize" : "unspecified",
                                         "requested_width", requestedWidth, "requested_height", requestedHeight,
                                         "measured_width", width, "measured_height", height, "method", "oes_textureSize",
-                                        "confirmed_960p", confirmed, "error", failure == null ? "" : Log.getStackTraceString(failure));
+                                        "confirmed_960p", confirmed, "error", failure == null ? ""
+                                                : com.byd.extend.remote.CameraViewingDiagnostics.describe(failure));
                                 if (!confirmed) return;
                                 measuredTextures[physical] = true;
                                 long packed = ((long) width << 32) | height;
@@ -2608,6 +2627,19 @@ final class CameraHelperMain {
                                 rawSourceHub.setSourceSize(slot, width, height);
                                 reportSize(slot, width, height, openedTag, requestedCameraId, openedProducerEpoch);
                             }
+                        });
+                    }
+
+                    @Override public void onFirstPublished(int slot, long measuredNs, long publishedNs) {
+                        if (!DiagnosticLogPolicy.extended()) return;
+                        callbackHandler.post(() -> {
+                            if (openedHubGeneration != sourceHubGeneration || rawSourceHub == null
+                                    || producerEpoch != openedProducerEpoch) return;
+                            emit("camera_surface_first_publish", "camera_tag", openedTag,
+                                    "producer_epoch", openedProducerEpoch, "slot", slot,
+                                    "source_hub_generation", openedHubGeneration,
+                                    "measurement_finished_ns", measuredNs, "published_ns", publishedNs,
+                                    "after_measurement_us", (publishedNs - measuredNs) / 1000);
                         });
                     }
 

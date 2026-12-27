@@ -856,12 +856,10 @@ public final class TurnSignalShellMain {
                     emit("hazard_thanks_transport_error", "code", code,
                             "error", android.util.Log.getStackTraceString(error));
                 }
-                if (reply != null) {
-                    if (error instanceof CameraRuntimeFailure) ((CameraRuntimeFailure) error).writeReply(reply);
-                    else reply.writeException(new IllegalStateException(summary(error)));
-                }
+                if (reply != null) writeTransactionFailure(code, reply, error);
                 emit("shell_transaction_error", "code", code, "error",
-                        code == TurnSignalShellProtocol.TX_TASK_BACKGROUND || code == TurnSignalShellProtocol.TX_TASK_WATCH
+                        code == TurnSignalShellProtocol.TX_CAMERA_RUNTIME || code == TurnSignalShellProtocol.TX_PING
+                                || code == TurnSignalShellProtocol.TX_TASK_BACKGROUND || code == TurnSignalShellProtocol.TX_TASK_WATCH
                                 ? com.byd.extend.remote.CameraViewingDiagnostics.describe(error) : summary(error));
                 return true;
             }
@@ -1847,6 +1845,13 @@ public final class TurnSignalShellMain {
 
     private static void terminateProcess() {
         DiagnosticLogPolicy.flushOutput(() -> Process.killProcess(Process.myPid()));
+    }
+
+    static void writeTransactionFailure(int code, Parcel reply, Throwable error) {
+        if (error instanceof CameraRuntimeFailure) ((CameraRuntimeFailure) error).writeReply(reply);
+        else if ((code == TurnSignalShellProtocol.TX_CAMERA_RUNTIME || code == TurnSignalShellProtocol.TX_PING)
+                && error instanceof SecurityException) reply.writeException((SecurityException) error);
+        else reply.writeException(new IllegalStateException(summary(error)));
     }
 
     private static String summary(Throwable error) {

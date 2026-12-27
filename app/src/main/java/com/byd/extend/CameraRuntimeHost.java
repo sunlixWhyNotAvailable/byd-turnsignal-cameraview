@@ -67,6 +67,7 @@ final class CameraRuntimeHost {
     private final CameraRuntimeLifetime<IBinder> lifetime = new CameraRuntimeLifetime<>();
     private boolean visible;
     private boolean tabletWidgetsHidden;
+    private boolean tabletWidgetsApplied = true;
     private boolean preview;
     private boolean appSettingsReceived;
     private IBinder linkedClient;
@@ -149,7 +150,7 @@ final class CameraRuntimeHost {
         CameraShellMain.initializeSystemFontsForShell();
         thread.start();
         handler = new Handler(thread.getLooper());
-        context.cluster = new ClusterFullscreenController(distanceIdentity, context.settings,
+        context.cluster = ClusterFullscreenController.create(distanceIdentity, context.settings,
                 dashboard, handler, appUid, lifetime::client, this::event);
         distanceThread.start();
         distanceHandler = new Handler(distanceThread.getLooper());
@@ -221,8 +222,9 @@ final class CameraRuntimeHost {
             }
             if (operation == MIRROR_BUTTON) {
                 // The flag means the button has just turned the mirror on.
-                boolean claimed = !flag && context.cluster.claim(ClusterFullscreenController.MIRROR);
-                if (flag) context.cluster.button(ClusterFullscreenController.MIRROR);
+                boolean claimed = !flag && context.cluster != null
+                        && context.cluster.claim(ClusterFullscreenController.MIRROR);
+                if (flag && context.cluster != null) context.cluster.button(ClusterFullscreenController.MIRROR);
                 Bundle answer = new Bundle();
                 answer.putBoolean("claimed", claimed);
                 reply.writeNoException();
@@ -286,10 +288,10 @@ final class CameraRuntimeHost {
                         applySettings("");
                         changes = context.settings.reconcile(settings, false);
                     }
-                    context.cluster.clientChanged();
+                    if (context.cluster != null) context.cluster.clientChanged();
                     event("camera_runtime_attached", "pid", android.os.Process.myPid(), "retained", retained);
                     replayCameraPowerState();
-                    helper.reportRetainedCameraState();
+                    helper.reportRetainedCameraState(discoveryNeeded);
                     reverse.reportNativeDirection("client_attached");
                     return changes;
                 case SETTINGS:
@@ -315,7 +317,7 @@ final class CameraRuntimeHost {
                     break;
                 case STATUS:
                     replayCameraPowerState();
-                    helper.reportRetainedCameraState();
+                    helper.reportRetainedCameraState(discoveryNeeded);
                     reverse.reportNativeDirection("status");
                     break;
                 case UPDATE_DISPLAY_STATE: return UpdateDisplayState.read(context);
@@ -1159,7 +1161,10 @@ final class CameraRuntimeHost {
         if (needed == discoveryNeeded) return;
         discoveryNeeded = needed;
         if (needed) discoverCamera();
-        else handler.removeCallbacks(discoveryRetry);
+        else {
+            handler.removeCallbacks(discoveryRetry);
+            helper.pauseMetadataRetry();
+        }
     }
 
     private void discoverCamera() {
@@ -1182,7 +1187,7 @@ final class CameraRuntimeHost {
 
     private void setVisibility(boolean next) {
         recordingWidget.appVisibility(next);
-        if (next) context.cluster.revoke(null);
+        if (next && context.cluster != null) context.cluster.revoke(null);
         if (visible == next) return;
         visible = next;
         updateCameraVisibility();
@@ -1199,12 +1204,14 @@ final class CameraRuntimeHost {
     }
 
     private void tabletWidgets(boolean hidden) {
-        if (tabletWidgetsHidden == hidden) return;
+        if (tabletWidgetsApplied && tabletWidgetsHidden == hidden) return;
+        tabletWidgetsApplied = false;
         tabletWidgetsHidden = hidden;
         recordingWidget.tabletHidden(hidden);
         distance.tabletHidden(hidden);
         updateCameraVisibility();
         applyVehiclePower();
+        tabletWidgetsApplied = true;
     }
 
     void recordingWidgetUpdated(Bundle snapshot) {
@@ -1280,7 +1287,7 @@ final class CameraRuntimeHost {
 
     private void clientDied(IBinder expected) {
         if (!lifetime.detach(expected)) return;
-        context.cluster.clientChanged();
+        if (context.cluster != null) context.cluster.clientChanged();
         tabletWidgets(false);
         distance.visibility(false);
         helper.detachMotionCompositionPreviews();
@@ -1361,7 +1368,7 @@ final class CameraRuntimeHost {
                 if (lifetime.updateAwakeSession(event.optLong("awake_session_id", -1),
                                 event.optBoolean("interactive"))) {
                     if ("android.intent.action.QUICKBOOT_POWERON".equals(event.optString("action")))
-                        context.cluster.reset();
+                        if (context.cluster != null) context.cluster.reset();
                     boolean owned = motionWake.consume(motionSession, helper.motionProducerEpoch(),
                             motionPowerOff(), "android.intent.action.QUICKBOOT_POWERON".equals(
                                     event.optString("action")), android.os.SystemClock.elapsedRealtime());
@@ -1444,7 +1451,7 @@ final class CameraRuntimeHost {
                 }
             }
             helper.setVehiclePowerOff(!vehiclePower.ordinaryAllowed());
-            if (known && off) context.cluster.powerOff();
+            if (known && off && context.cluster != null) context.cluster.powerOff();
             if (lifetime.started() && changed) applyVehiclePower();
             if (lifetime.started()) send(EVENT, vehiclePowerStateLine, null);
         });
@@ -1767,7 +1774,7 @@ final class CameraRuntimeHost {
 
     private void stopOnHandler() {
         synchronized (dispatchLock) { acceptingCalls = false; }
-        context.cluster.shutdown();
+        if (context.cluster != null) context.cluster.shutdown();
         distance.shutdown();
         recordingWidget.shutdown();
         lifetime.shutdown(() -> {

@@ -21,7 +21,11 @@ final class OemCameraApi {
         MetadataUnavailable(String message, Throwable cause) { super(message, cause); }
     }
 
-    static synchronized android.os.Bundle captureMetadata(Context context) {
+    static android.os.Bundle captureMetadata(Context context) throws UnsupportedApi {
+        return captureMetadata(context, false);
+    }
+
+    static synchronized android.os.Bundle captureMetadata(Context context, boolean retry) throws UnsupportedApi {
         android.os.Bundle result = new android.os.Bundle();
         try {
             refresh(context);
@@ -31,6 +35,9 @@ final class OemCameraApi {
             result.putBundle("ids", LegacyCameraMap.read(info));
         } catch (Exception error) {
             CameraViewingDiagnostics.failure("camera_map_app_read", "shared", error);
+            // Initial attachment must still reach a host that can use the framework API.
+            if (retry && error instanceof SecurityException) throw (SecurityException) error;
+            if (retry && error instanceof UnsupportedApi) throw (UnsupportedApi) error;
             result.putString("error", CameraViewingDiagnostics.describe(error));
         }
         return result;
@@ -96,12 +103,13 @@ final class OemCameraApi {
                             || appMetadata.getString("error") != null || appMetadata.getBundle("ids") == null)
                         throw new IllegalStateException("App-owned camera metadata unavailable: "
                                 + (appMetadata == null ? "not received" : appMetadata.getString("error", "map missing")));
-                    LegacyCameraMap.install(type, appMetadata.getBundle("ids"));
+                    installMetadata(type, appMetadata.getBundle("ids"));
                     metadataApplied = true;
                     CameraViewingDiagnostics.detail("camera_map_installed", "shared",
                             "uid=" + Process.myUid() + " package=" + packageIdentity
                                     + " ids=" + LegacyCameraMap.validate(appMetadata.getBundle("ids")));
-                } catch (Exception error) { throw new MetadataUnavailable("Legacy camera metadata not ready", error); }
+                } catch (UnsupportedApi incompatible) { throw incompatible; }
+                catch (Exception error) { throw new MetadataUnavailable("Legacy camera metadata not ready", error); }
             }
             return type;
         }
@@ -109,6 +117,14 @@ final class OemCameraApi {
             failure = new UnsupportedApi("Installed camera API cannot link " + name, linkage);
             CameraViewingDiagnostics.failure("camera_api_linkage", "shared", failure);
             throw failure;
+        }
+    }
+
+    static void installMetadata(Class<?> info, android.os.Bundle ids) throws Exception {
+        try { LegacyCameraMap.install(info, ids); }
+        catch (NoSuchFieldException | NoSuchMethodException | IllegalAccessException
+                | LegacyCameraMap.UnsupportedLayout | SecurityException error) {
+            throw new UnsupportedApi("Cannot install the AutoVideo camera map", error);
         }
     }
 

@@ -216,8 +216,7 @@ public final class CameraShellMain {
             reverseOverlays[CameraDisplayTarget.CLUSTER] = new ShellReverseCameraOverlay(
                     context, CameraDisplayTarget.CLUSTER, reverseVisibility, this::emit);
             for (ShellReverseCameraOverlay output : reverseOverlays) output.setModeRequest(this::setReverseSideMode);
-            displayManager = (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
-            if (displayManager != null) displayManager.registerDisplayListener(displayListener, handler);
+            displayManager = ClusterDisplayLifecycle.listen(context, displayListener, handler, "shell", this::emit);
         }
 
         private void clusterDisplayChanged(int displayId, boolean removed) {
@@ -708,7 +707,7 @@ public final class CameraShellMain {
         }
 
         private void closeAll(String reason) {
-            if (displayManager != null) displayManager.unregisterDisplayListener(displayListener);
+            ClusterDisplayLifecycle.unlisten(displayManager, displayListener, "shell", this::emit);
             Throwable failure = null;
             try {
                 closeOverlays(reason);

@@ -2067,6 +2067,11 @@ final class TurnSignalController {
         }
     }
 
+    boolean cameraShellAlive() {
+        IBinder endpoint = cameraHelper;
+        return endpoint != null && endpoint.isBinderAlive();
+    }
+
     synchronized void reportCameraShellState() {
         if (stopped) return;
         // Registration already owns the callback lock; serialize replay with shutdown.
@@ -3469,6 +3474,10 @@ final class TurnSignalController {
     }
 
     static Ping ping(IBinder value) {
+        return ping(value, false);
+    }
+
+    static Ping ping(IBinder value, boolean propagateAccessDenial) {
         if (value == null) return Ping.failed("helper_unavailable");
         if (!value.isBinderAlive()) return Ping.failed("binder_dead");
         Parcel data = Parcel.obtain();
@@ -3487,6 +3496,7 @@ final class TurnSignalController {
                     incompatible.isEmpty() && pid <= 0 ? "invalid_pid" : incompatible,
                     reply.dataAvail() > 0 ? reply.readString() : "");
         } catch (Throwable error) {
+            if (propagateAccessDenial && error instanceof SecurityException) throw (SecurityException) error;
             return Ping.failed("ping_failed: " + HelperStartupDiagnostics.describe(error));
         } finally {
             data.recycle();

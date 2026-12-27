@@ -185,6 +185,7 @@ final class BlindSpotOverlayController {
     private boolean cameraSessionOpen;
     private boolean rebindRequired;
     private int cameraOpenRequestId;
+    private int overlayProducerEpoch = -1;
     private int blink = -1;
     private float speedKph = Float.NaN;
     private float steeringAngle = Float.NaN;
@@ -203,11 +204,10 @@ final class BlindSpotOverlayController {
         settings = this.context.getSharedPreferences("settings", Context.MODE_PRIVATE);
         migrateOverlayPreferences(settings);
         windows = (WindowManager) this.context.getSystemService(Context.WINDOW_SERVICE);
-        displays = this.context.getSystemService(DisplayManager.class);
         for (CameraProfile profile : CameraProfile.values()) {
             panes[profile.id] = new PaneState(profile);
         }
-        if (displays != null) displays.registerDisplayListener(displayListener, handler);
+        displays = ClusterDisplayLifecycle.listen(this.context, displayListener, handler, "blind", eventSink);
     }
 
     static int desiredCameraMask(
@@ -873,7 +873,7 @@ final class BlindSpotOverlayController {
         handler.removeCallbacks(staleState);
         cancelCameraRetry("overlay_shutdown");
         shellRecovery.clear();
-        if (displays != null) displays.unregisterDisplayListener(displayListener);
+        ClusterDisplayLifecycle.unlisten(displays, displayListener, "blind", eventSink);
         destroyAll("overlay_shutdown");
         helper = null;
     }
@@ -1304,6 +1304,7 @@ final class BlindSpotOverlayController {
         if (producer >= 0 && (helper == null || !helper.ownsOverlay(cameraRequestId, producer))) return;
         cameraOpenPending = false;
         cameraSessionOpen = true;
+        overlayProducerEpoch = producer;
         cancelCameraRetry("camera_opened");
         for (PaneState pane : panes) {
             if (!pane.expected || !pane.attached || pane.failed || pane.generation <= 0) continue;
@@ -1343,6 +1344,10 @@ final class BlindSpotOverlayController {
                 || !pane.freshness.shouldTimeout(arm.frameArmEpoch)
                 || isHardBlocked()) return;
         if (enterDisplayWaitIfUnavailable(pane, "first_frame_timeout")) return;
+        emit("overlay_first_frame_timeout", "camera_id", arm.cameraId,
+                "producer_epoch", overlayProducerEpoch, "slot", pane.profile.previewIndex,
+                "request_id", arm.requestId, "surface_generation", arm.surfaceGeneration,
+                "frame_arm_epoch", arm.frameArmEpoch, "requested_visible", pane.requestedVisible);
         cameraUnavailable("first_frame_timeout_" + pane.profile.wireName);
     }
 
@@ -1353,6 +1358,7 @@ final class BlindSpotOverlayController {
                 || !cameraSessionOpen || !pane.freshness.accept(arm.frameArmEpoch)) return;
         emit("overlay_camera_ready", "camera_id", arm.cameraId,
                 "camera_profile", pane.profile.wireName,
+                "producer_epoch", overlayProducerEpoch, "slot", pane.profile.previewIndex,
                 "request_id", arm.requestId,
                 "surface_generation", arm.surfaceGeneration,
                 "frame_arm_epoch", arm.frameArmEpoch,
@@ -1477,6 +1483,8 @@ final class BlindSpotOverlayController {
         cancelCameraRetry("camera_shell_died");
         boolean pending = shellRecovery.onDeath(epoch, cameraRetryBlockReason() == null);
         for (PaneState pane : panes) {
+            if (pane.wantedSince >= 0 && !pane.reported && pane.expected)
+                pane.lostFrame = pane.frameIdentity();
             if (!pane.expected && pane.requestId <= 0 && pane.generation <= 0) continue;
             emit("overlay_camera_output_invalidated",
                     "camera_id", pane.profile.id,
@@ -1581,6 +1589,7 @@ final class BlindSpotOverlayController {
         boolean rearPanoramaSuppression = readPanoramaSuppression(settings, false);
         boolean frontPanoramaSuppression = readPanoramaSuppression(settings, true);
         int availableMask = 0;
+        int triggerMask = desired;
         int allowedHoldMask = 0;
         int objectMask = 0;
         long now = SystemClock.elapsedRealtime();
@@ -1599,6 +1608,8 @@ final class BlindSpotOverlayController {
                 boolean right = pane.profile.right();
                 boolean valid = right ? rightBsdValid : leftBsdValid;
                 int raw = valid ? (right ? rightBsdRaw : leftBsdRaw) : -1;
+                if (!blocked && autoEligible && raw > 0 && BlindSpotWarningRuntime.isValidRaw(raw))
+                    triggerMask |= pane.profile.bit();
                 boolean show = pane.objectHold.update(available && autoEligible,
                         valid, raw, objectSeconds, now);
                 if (show) {
@@ -1642,10 +1653,13 @@ final class BlindSpotOverlayController {
             boolean canHandOff = pane.profile.rear() && autoEligible
                     && (availableMask & pane.profile.bit()) != 0
                     && (pane.profile.right() ? rightBsdValid : leftBsdValid);
-            setVisible(pane, requested, canHandOff,
-                    blocked ? "blocked" : (objectMask & pane.profile.bit()) != 0 ? "bsd_auto"
-                            : (retained & pane.profile.bit()) != 0 ? "short_turn_hold"
-                            : requested ? "trigger_active" : "trigger_inactive");
+            String reason = blocked ? "blocked" : (objectMask & pane.profile.bit()) != 0 ? "bsd_auto"
+                    : (retained & pane.profile.bit()) != 0 ? "short_turn_hold"
+                    : requested ? "trigger_active" : "trigger_inactive";
+            // A surface replacement may hide the window while the same trigger stays active.
+            if (pane.expected && !pane.failed || (triggerMask & pane.profile.bit()) == 0)
+                pane.observeRequest(requested, reason);
+            setVisible(pane, requested, canHandOff, reason);
         }
         applyWarnings();
     }
@@ -1694,6 +1708,7 @@ final class BlindSpotOverlayController {
                 pane.pendingHide = null;
                 pane.visibilityPending = false;
                 pane.visibilityToken++;
+                pane.endObservation();
                 if (cluster != null && pane.target == CameraDisplayTarget.CLUSTER) cluster.shown(pane);
             }
             return; // A hide already in Binder must finish before rearming the surface.
@@ -1834,12 +1849,16 @@ final class BlindSpotOverlayController {
             return;
         }
         pane.visible = visible;
+        if (visible && pane.requestedVisible) pane.endObservation();
         if (visible && pane.requestedVisible && pane.target == CameraDisplayTarget.CLUSTER) {
             ClusterFullscreenController cluster = ClusterFullscreenController.of(context);
             if (cluster != null) cluster.shown(pane);
         }
         emit("overlay_visibility", "camera_id", pane.profile.id,
                 "camera_profile", pane.profile.wireName,
+                "producer_epoch", overlayProducerEpoch, "slot", pane.profile.previewIndex,
+                "request_id", pane.requestId, "surface_generation", pane.generation,
+                "frame_arm_epoch", pane.freshness.epoch, "target", CameraDisplayTarget.name(pane.target),
                 "visible", visible, "reason", reason,
                 "speed_kph", Float.isFinite(speedKph) ? speedKph : "unknown");
         if (action == VISIBILITY_COMPLETION_PAUSE) {
@@ -1879,6 +1898,8 @@ final class BlindSpotOverlayController {
     }
 
     private void destroyAll(String reason) {
+        if (shutdown || isHardBlocked() || helper == null || !anyLaneEnabled())
+            for (PaneState pane : panes) pane.endObservation();
         clearHolds();
         hideAll(reason);
         if (helper != null) {
@@ -2219,6 +2240,9 @@ final class BlindSpotOverlayController {
         }
     }
 
+    private record ObservedFrame(int target, int display, int producer, int cameraRequest,
+                                 int request, int generation, int arm, long shell) {}
+
     private final class PaneState {
         final CameraProfile profile;
         final BlindObjectHold objectHold = new BlindObjectHold();
@@ -2245,6 +2269,64 @@ final class BlindSpotOverlayController {
         int warningMode = CameraShellProtocol.WARNING_MODE_OFF;
         Surface pendingSurface;
         Surface surface;
+        private long wantedSince = -1;
+        private String trigger;
+        private boolean reported;
+        private ObservedFrame lostFrame;
+        private final Runnable showDeadline = () -> reportStall("show_deadline");
+
+        private ObservedFrame frameIdentity() {
+            return new ObservedFrame(target, displayId, cameraSessionOpen ? overlayProducerEpoch : -1,
+                    cameraOpenRequestId, requestId, generation, freshness.epoch, cameraShellEpoch);
+        }
+
+        void observeRequest(boolean wanted, String reason) {
+            if (!wanted || (visible && pendingHide == null && !visibilityPending && !waitingForReturn)) {
+                endObservation();
+                return;
+            }
+            trigger = reason;
+            lostFrame = null;
+            if (wantedSince >= 0) {
+                if (!reported && SystemClock.elapsedRealtime() - wantedSince >= FIRST_FRAME_TIMEOUT_MS)
+                    reportStall("show_deadline");
+                return;
+            }
+            wantedSince = SystemClock.elapsedRealtime();
+            handler.postDelayed(showDeadline, FIRST_FRAME_TIMEOUT_MS);
+        }
+
+        void endObservation() {
+            if (wantedSince < 0) return;
+            handler.removeCallbacks(showDeadline);
+            wantedSince = -1;
+            lostFrame = null;
+            reported = false;
+        }
+
+        void reportStall(String reason) {
+            if (wantedSince < 0 || reported || shutdown || isHardBlocked() || telemetryIssue != null) return;
+            boolean lost = !expected && lostFrame != null;
+            if (!lost && (!expected || !CameraDisplayTarget.isValid(target) || displayWaiting[target])) return;
+            ObservedFrame frame = lost ? lostFrame : frameIdentity();
+            reported = true;
+            String stage = lost ? "camera_shell_died" : pendingHide != null ? "pending_hide" : waitingForReturn ? "cluster_return"
+                    : !resolved ? "surface" : !cameraSessionOpen ? "camera_open"
+                    : !targetActive ? "target_inactive" : !freshness.ready() ? "first_frame"
+                    : visibilityPending ? "visibility_pending" : "visibility";
+            emit("blind_show_stalled", "reason", reason, "stage", stage, "trigger", trigger,
+                    "wanted_since_ms", wantedSince, "elapsed_ms", SystemClock.elapsedRealtime() - wantedSince,
+                    "camera_id", profile.id, "camera_profile", profile.wireName, "slot", profile.previewIndex,
+                    "target", CameraDisplayTarget.name(frame.target), "display_id", frame.display,
+                    "producer_epoch", frame.producer,
+                    "camera_request_id", frame.cameraRequest, "request_id", frame.request,
+                    "surface_generation", frame.generation, "frame_arm_epoch", frame.arm,
+                    "requested_visible", requestedVisible, "visible", visible, "visibility_pending", visibilityPending,
+                    "pending_hide", pendingHide != null, "activation_pending", activationPending,
+                    "camera_session_open", cameraSessionOpen, "frame_ready", freshness.ready(),
+                    "target_active", targetActive, "surface_attached", attached,
+                    "shell_epoch", frame.shell, "shell_binder_alive", helper != null && helper.cameraShellAlive());
+        }
 
         PaneState(CameraProfile profile) {
             this.profile = profile;

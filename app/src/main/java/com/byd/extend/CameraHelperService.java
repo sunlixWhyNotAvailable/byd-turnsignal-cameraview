@@ -259,16 +259,16 @@ public final class CameraHelperService extends Service {
         }
     };
     private final Runnable resumeOverlay = this::resumeOverlayIfIdle;
+    private CameraRuntimeClient scheduledCameraClient;
     private final Runnable retryCameraDiscovery = new Runnable() {
         @Override
         public void run() {
-            if (helper == null || !helperRuntimeStarted) return;
+            CameraRuntimeClient client = scheduledCameraClient;
+            scheduledCameraClient = null;
+            if (!needsCameraRecovery(client)) return;
             CameraHelperMain.DiscoveryResult result = helper.retryCameraDiscovery();
-            boolean ready = result == CameraHelperMain.DiscoveryResult.READY;
-            lifecycle("camera_discovery_retry", "ready", ready);
-            if (result == CameraHelperMain.DiscoveryResult.RETRYABLE_FAILURE) {
-                runtimeHandler.postDelayed(this, CAMERA_DISCOVERY_RETRY_MS);
-            }
+            lifecycle("camera_discovery_retry", "result", result.name());
+            reconcileCameraRetry(client);
         }
     };
     private HandlerThread runtimeThread;
@@ -2055,6 +2055,8 @@ public final class CameraHelperService extends Service {
         helper = new CameraHelperMain.HelperBinder(
                 getApplicationContext(), runtimeHandler, this::acceptHelperLine);
         cameraRuntime = helper.cameraRuntime();
+        CameraRuntimeClient client = cameraRuntime;
+        client.setRecoveryListener(() -> reconcileCameraRetry(client));
         cameraRuntime.setUiState(activityVisible, cameraPreviewActive);
         helperRuntimeStarted = false;
         liveHeartbeat = 0;
@@ -2067,7 +2069,7 @@ public final class CameraHelperService extends Service {
         GuardRecovery.sessionStarted(this);
         liveHeartbeat = 0;
         helperRuntimeStarted = true;
-        CameraHelperMain.DiscoveryResult discoveryResult = helper.discoverCameraWithResult();
+        helper.discoverCameraWithResult();
         if (motionRuntime == null)
             motionRuntime = new MotionRuntime(this, cameraRuntime, this::acceptHelperLine);
         else motionRuntime.requestPublish();
@@ -2081,9 +2083,7 @@ public final class CameraHelperService extends Service {
         RuntimeSettingsSnapshot.read(settings, anyParkingEnabled()).replay(helper);
         cameraRuntime.visibility(activityVisible);
         if (cameraPreviewActive) cameraRuntime.preview(true);
-        if (shouldRetryCameraDiscovery(discoveryResult, helperRuntimeStarted)) {
-            scheduleCameraDiscoveryRetry(CAMERA_DISCOVERY_RETRY_MS);
-        }
+        reconcileCameraRetry(cameraRuntime);
     }
 
     private void stopRuntime(
@@ -2092,6 +2092,7 @@ public final class CameraHelperService extends Service {
         runtimeHandler.removeCallbacks(heartbeat);
         runtimeHandler.removeCallbacks(resumeOverlay);
         runtimeHandler.removeCallbacks(retryCameraDiscovery);
+        scheduledCameraClient = null;
         if (motionRuntime != null) { motionRuntime.close(); motionRuntime = null; }
         if (terminateShells && cameraRuntime != null) cameraRuntime.shutdown();
         if (weatherRuntime != null) weatherRuntime.shutdown();
@@ -2216,14 +2217,20 @@ public final class CameraHelperService extends Service {
         }
     }
 
-    private void scheduleCameraDiscoveryRetry(long delayMs) {
-        runtimeHandler.removeCallbacks(retryCameraDiscovery);
-        runtimeHandler.postDelayed(retryCameraDiscovery, Math.max(0, delayMs));
+    private boolean needsCameraRecovery(CameraRuntimeClient client) {
+        return client != null && client == cameraRuntime && helper != null && helperRuntimeStarted
+                && !GuardRecovery.isUserShutdownActive(this) && client.recoveryNeeded();
     }
 
-    static boolean shouldRetryCameraDiscovery(
-            CameraHelperMain.DiscoveryResult result, boolean runtimeActive) {
-        return result == CameraHelperMain.DiscoveryResult.RETRYABLE_FAILURE && runtimeActive;
+    private void reconcileCameraRetry(CameraRuntimeClient client) {
+        if (client == null || client != cameraRuntime) return;
+        if (!needsCameraRecovery(client)) {
+            runtimeHandler.removeCallbacks(retryCameraDiscovery);
+            scheduledCameraClient = null;
+        } else if (scheduledCameraClient == null
+                && runtimeHandler.postDelayed(retryCameraDiscovery, CAMERA_DISCOVERY_RETRY_MS)) {
+            scheduledCameraClient = client;
+        }
     }
 
     private void startForegroundRuntime(

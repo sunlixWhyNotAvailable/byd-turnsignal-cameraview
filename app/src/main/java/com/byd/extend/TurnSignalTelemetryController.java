@@ -109,6 +109,7 @@ final class TurnSignalTelemetryController implements AutoCloseable {
     private volatile long lastCallbackDispatchAgeMs = UNKNOWN_METRIC_MS;
     private long lastSubscribeAttempt = Long.MIN_VALUE;
     private boolean fallbackReadsWorking;
+    private boolean recoveryFallbackPending;
     private boolean freshnessFailureReported;
 
     TurnSignalTelemetryController(
@@ -139,11 +140,18 @@ final class TurnSignalTelemetryController implements AutoCloseable {
         if (!active) return;
         long now = clock.now();
         expireReconciliation(now);
+        // A failed seed and resubscription share a deadline. Give the next tick to GET.
+        if (recoveryFallbackPending) {
+            recoveryFallbackPending = false;
+            readAndApply(Source.FALLBACK);
+            if (!fallbackReadsWorking) lastSubscribeAttempt = clock.now();
+            return;
+        }
         if (!subscribed && elapsed(now, lastSubscribeAttempt) >= SUBSCRIBE_RETRY_MS) {
             trySubscribe("retry");
             if (subscribed) {
                 readAndApply(Source.RECOVERY_SEED);
-                // A rejected seed can switch us back to fallback with a newer attempt time.
+                recoveryFallbackPending = active && !subscribed;
                 return;
             }
         }
@@ -522,6 +530,7 @@ final class TurnSignalTelemetryController implements AutoCloseable {
     }
 
     private void resetBaseline() {
+        recoveryFallbackPending = false;
         reconciliation.clear();
         expiredEdge.clear();
         seeded = false;

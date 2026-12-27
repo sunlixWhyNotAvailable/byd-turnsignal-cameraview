@@ -22,7 +22,7 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
     private var editing = false
     private var stopped = false
     private val writes = java.util.concurrent.Executors.newSingleThreadExecutor()
-    private val displayManager = context.getSystemService(DisplayManager::class.java)
+    private var displayManager: DisplayManager? = null
     private var observingDisplay = false
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(id: Int) = render()
@@ -99,9 +99,12 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
     fun shutdown() { main.post {
         if (stopped) return@post
         stopped = true
-        try { hideWindows(); windows.close() }
+        try {
+            if (displayReady) hideWindows()
+            if (::windows.isInitialized) windows.close()
+        }
         finally {
-            try { if (observingDisplay) displayManager.unregisterDisplayListener(displayListener) }
+            try { ClusterDisplayLifecycle.unlisten(displayManager, displayListener, "recording_widget", event) }
             finally { writes.shutdown() }
         }
     } }
@@ -124,8 +127,18 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
     private val anchorParams = params()
     private val menuParams = params()
     private val hold = Runnable { if (gestureActive && !dragging) { held = true; closeMenu(immediate = true); hide() } }
-    init {
-        val display = displayManager.getDisplay(Display.DEFAULT_DISPLAY)
+    private inline fun checkDisplay(operation: String, action: () -> Boolean): Boolean = try {
+        action()
+    } catch (error: RuntimeException) {
+        failure(operation, error)
+        false
+    } catch (error: LinkageError) {
+        failure(operation, error)
+        false
+    }
+
+    private val displayReady = checkDisplay("prepare_display") {
+        val display = context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
         val displayContext = if (display == null) context else context.createDisplayContext(display)
         windowContext = if (Build.VERSION.SDK_INT >= 30)
             displayContext.createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null) else displayContext
@@ -141,7 +154,7 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
             if (menuAttached) { remove(menuContent, "menu_close"); menuAttached = false }
         }) { next -> closeMenu(); select(next) }
         installTouch()
-
+        true
     }
     private fun strings() = AppLanguage.localizedContext(context, AppLanguage.read(context.settings)).resources
     private fun dp(value: Float) = (value * resources.displayMetrics.density).roundToInt()
@@ -169,16 +182,22 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
     }
 
     private fun render() {
+        if (!displayReady || stopped) return
         val widget = widgetSettings
-        val needed = !stopped && widget.enabled && powerOn
+        val needed = widget.enabled && powerOn
         if (needed != observingDisplay) {
-            if (needed) displayManager.registerDisplayListener(displayListener, main)
-            else displayManager.unregisterDisplayListener(displayListener)
+            if (needed) displayManager = ClusterDisplayLifecycle.listen(context, displayListener, main, "recording_widget", event)
+            else {
+                ClusterDisplayLifecycle.unlisten(displayManager, displayListener, "recording_widget", event)
+                displayManager = null
+            }
             observingDisplay = needed
         }
-        val display = context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
-        val visible = powerOn && !tabletHidden && !stopped && widget.enabled && !widget.hidden && !editing && CameraRuntimeContext.overlayAllowed(context)
-            && context.getSystemService(PowerManager::class.java).isInteractive && display?.state == Display.STATE_ON
+        val visible = needed && !tabletHidden && !widget.hidden && !editing && CameraRuntimeContext.overlayAllowed(context) &&
+            checkDisplay("read_display") {
+                context.getSystemService(PowerManager::class.java).isInteractive &&
+                    context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)?.state == Display.STATE_ON
+            }
         if (!visible) {
             cancelGesture()
             closeMenu(immediate = true)

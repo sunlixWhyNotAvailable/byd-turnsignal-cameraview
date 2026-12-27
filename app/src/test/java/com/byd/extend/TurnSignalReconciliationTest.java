@@ -1,9 +1,99 @@
 package com.byd.extend;
 
 import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.annotation.Config;
 import static org.junit.Assert.*;
 
+@RunWith(RobolectricTestRunner.class)
+@Config(manifest = Config.NONE, sdk = 29)
 public class TurnSignalReconciliationTest {
+    private static final class Feed implements TurnSignalTelemetryController.Transport,
+            TurnSignalTelemetryController.Sink {
+        long now = 100;
+        int cost, subscriptions, reads, published;
+        boolean failFirst = true, failAll, first;
+        final TurnSignalTelemetryController client =
+                new TurnSignalTelemetryController(() -> now, Runnable::run, this, this);
+
+        public TurnSignalTelemetryController.Subscription subscribe(TurnSignalTelemetryController.Listener listener) {
+            subscriptions++;
+            first = true;
+            return () -> {};
+        }
+        public TurnSignalTelemetryController.Snapshot read() {
+            now += cost;
+            reads++;
+            boolean missing = failAll || (failFirst && first);
+            first = false;
+            return new TurnSignalTelemetryController.Snapshot(1, 0, 2,
+                    missing ? TurnSignalTelemetryController.MISSING : Float.floatToIntBits(22));
+        }
+        public void onSnapshot(TurnSignalTelemetryController.Snapshot value,
+                TurnSignalTelemetryController.Source source, int mask, boolean conflict, long at) {
+            assertTrue(value.valid());
+            published++;
+        }
+        public void onMode(boolean subscribed, boolean seeded, String reason) {}
+        void tick(long interval) {
+            int before = reads;
+            now += interval;
+            client.tick();
+            assertTrue(reads - before <= 1);
+        }
+    }
+
+    @Test public void rejectedSeedsYieldOneSeparateReadAtStartupAndMidDrive() {
+        for (int cost : new int[]{0, 2}) for (boolean driving : new boolean[]{false, true}) {
+            Feed feed = new Feed();
+            feed.cost = cost;
+            feed.failFirst = !driving;
+            feed.client.start();
+            if (driving) {
+                assertTrue(feed.client.subscriptionHealthy());
+                feed.tick(700);
+                assertEquals(1, feed.reads);
+                feed.failAll = true;
+                feed.tick(50);
+                feed.failAll = false;
+                feed.failFirst = true;
+            }
+            int before = feed.published;
+            feed.tick(1000);
+            assertEquals(2, feed.subscriptions);
+            assertEquals(before, feed.published);
+            feed.tick(50);
+            assertEquals(before + 1, feed.published);
+            for (int i = 0; i < 100; i++) feed.tick(50);
+            assertTrue(feed.published > before + 80);
+            feed.failFirst = false;
+            feed.tick(1000);
+            assertTrue(feed.client.subscriptionHealthy());
+            int reads = feed.reads;
+            feed.tick(50);
+            assertEquals(reads, feed.reads);
+        }
+    }
+
+    @Test public void delayedFallbackPrecedesRetryAndPermanentFailureBacksOff() {
+        Feed feed = new Feed();
+        feed.failAll = true;
+        feed.client.start();
+        feed.tick(1000);
+        feed.tick(1100);
+        assertEquals(2, feed.subscriptions);
+        assertEquals(3, feed.reads);
+        feed.tick(999);
+        assertEquals(3, feed.reads);
+        feed.tick(1);
+        assertEquals(3, feed.subscriptions);
+        assertEquals(0, feed.published);
+        feed.client.close();
+        feed.tick(1000);
+        assertEquals(4, feed.reads);
+    }
+
     @Test public void callbackReadsStayOnScheduleAndSkipMissedSlots() {
         long due = TurnSignalTelemetryController.nextCallbackRead(1000, 1057);
         assertEquals(1750, due);

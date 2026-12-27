@@ -79,7 +79,11 @@ final class DashboardLink {
         return kind == TEMPORARY && (container != 0 || nativeMode >= 3) ? WAIT : ACT;
     }
 
-    void attach(ClusterFullscreenController next) { run(() -> controller = next); }
+    void attach(ClusterFullscreenController next) {
+        if (Looper.myLooper() == handler.getLooper()) controller = next;
+        else if (!handler.post(() -> controller = next))
+            throw new IllegalStateException("Dashboard handler rejected cluster attachment");
+    }
     void detach(ClusterFullscreenController old) { if (controller == old) controller = null; }
 
     /** Any thread. The app has already verified the HUD package, signature and UID. */

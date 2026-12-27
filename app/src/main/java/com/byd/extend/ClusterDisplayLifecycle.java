@@ -1,5 +1,9 @@
 package com.byd.extend;
 
+import android.content.Context;
+import android.hardware.display.DisplayManager;
+import android.os.Handler;
+import java.util.function.BiConsumer;
 import org.json.JSONObject;
 
 /** Event policy for camera destinations; callers own the actual camera lifecycle. */
@@ -16,6 +20,36 @@ final class ClusterDisplayLifecycle {
     static final String UNAVAILABLE_STAGE = "cluster_destination_unavailable";
 
     private ClusterDisplayLifecycle() {}
+
+    // A display-listener denial must not abort the tablet window owner or the camera host.
+    static DisplayManager listen(Context context, DisplayManager.DisplayListener listener, Handler handler,
+            String owner, BiConsumer<String, Object[]> events) {
+        DisplayManager manager = null;
+        try {
+            manager = (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
+            if (manager == null) throw new IllegalStateException("Display service unavailable");
+            manager.registerDisplayListener(listener, handler);
+            return manager;
+        } catch (RuntimeException | LinkageError failure) {
+            if (manager != null) {
+                try { manager.unregisterDisplayListener(listener); }
+                catch (RuntimeException | LinkageError cleanup) { failure.addSuppressed(cleanup); }
+            }
+            events.accept("camera_display_listener_error", new Object[]{"owner", owner, "operation", "register",
+                    "error", com.byd.extend.remote.CameraViewingDiagnostics.describe(failure)});
+            return null;
+        }
+    }
+
+    static void unlisten(DisplayManager manager, DisplayManager.DisplayListener listener,
+            String owner, BiConsumer<String, Object[]> events) {
+        if (manager == null) return;
+        try { manager.unregisterDisplayListener(listener); }
+        catch (RuntimeException | LinkageError failure) {
+            events.accept("camera_display_listener_error", new Object[]{"owner", owner, "operation", "unregister",
+                    "error", com.byd.extend.remote.CameraViewingDiagnostics.describe(failure)});
+        }
+    }
 
     static int action(int configuredTarget, int activeDisplayId, int selectedDisplayId,
             int eventDisplayId, int event, boolean eligible) {

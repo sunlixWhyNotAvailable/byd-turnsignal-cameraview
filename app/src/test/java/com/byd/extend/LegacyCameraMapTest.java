@@ -43,6 +43,16 @@ public final class LegacyCameraMapTest {
         static String mRearCameraId;
     }
 
+    @Test public void missingOrMalformedRequiredCacheFieldsStopMetadataRetries() {
+        Bundle ids = new Bundle();
+        ids.putInt("pano_h", 2);
+        assertTrue(assertThrows(OemCameraApi.UnsupportedApi.class,
+                () -> OemCameraApi.installMetadata(Object.class, ids)).getCause() instanceof NoSuchFieldException);
+        assertTrue(assertThrows(OemCameraApi.UnsupportedApi.class,
+                () -> OemCameraApi.installMetadata(InvalidInfo.class, ids)).getCause()
+                instanceof LegacyCameraMap.UnsupportedLayout);
+    }
+
     @Test public void installsDolphinMapAndStillValidatesActiveCamera() throws Exception {
         DolphinInfo.mPanoCameraHId = 2;
         Bundle ids = LegacyCameraMap.read(DolphinInfo.class);

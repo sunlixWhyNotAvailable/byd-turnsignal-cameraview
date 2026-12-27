@@ -94,7 +94,7 @@ final class RearviewMirrorController {
     private final CameraShellRecoveryGate recovery = new CameraShellRecoveryGate();
     private final Readiness readiness = new Readiness();
     private final Runnable deferredPrepareRetry = this::evaluate;
-    private final DisplayManager displays;
+    private DisplayManager displays;
     private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
         @Override public void onDisplayAdded(int id) {
             displayEvent(ClusterDisplayLifecycle.EVENT_ADDED, id);
@@ -132,7 +132,6 @@ final class RearviewMirrorController {
         this.handler = handler;
         this.eventSink = eventSink;
         preferences = context.getSharedPreferences("settings", Context.MODE_PRIVATE);
-        displays = context.getSystemService(DisplayManager.class);
     }
 
     private boolean observingDisplay;
@@ -140,9 +139,12 @@ final class RearviewMirrorController {
     private void observeDisplay() {
         boolean needed = !shutdown && (requestId != 0 || stopping
                 || runtimeAllowed && RearviewMirrorSettings.enabled(preferences));
-        if (displays == null || observingDisplay == needed) return;
-        if (needed) displays.registerDisplayListener(displayListener, handler);
-        else displays.unregisterDisplayListener(displayListener);
+        if (observingDisplay == needed) return;
+        if (needed) displays = ClusterDisplayLifecycle.listen(context, displayListener, handler, "mirror", eventSink);
+        else {
+            ClusterDisplayLifecycle.unlisten(displays, displayListener, "mirror", eventSink);
+            displays = null;
+        }
         observingDisplay = needed;
     }
 

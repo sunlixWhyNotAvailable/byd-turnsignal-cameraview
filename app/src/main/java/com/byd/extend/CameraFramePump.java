@@ -29,7 +29,8 @@ final class CameraFramePump {
         void acquired(Acquisition sample);
         default void priority(Object... fields) {}
         default boolean measureTexture() { return false; }
-        default void textureSize(int requestedW, int requestedH, int w, int h, Throwable failure) {}
+        default void textureSize(int requestedW, int requestedH, int w, int h, Throwable failure,
+                long requestedNs, long startedNs, long finishedNs) {}
     }
 
     static final class Acquisition {
@@ -75,6 +76,7 @@ final class CameraFramePump {
     Surface surface;
     private int externalTexture, program, positionLocation, coordsLocation, matrixLocation, textureLocation;
     private int sizeProgram;
+    private long sizeRequestedNs, sizeStartedNs;
     private int measuredRequestWidth, measuredRequestHeight;
     private FloatBuffer positions, coords;
     private final float[] matrix = new float[16];
@@ -291,6 +293,7 @@ final class CameraFramePump {
     // Only ambiguous Android 10 directional streams. Query the imported image, not
     // SurfaceTexture's requested default or the horizontally subsampled byte callback.
     private void prepareSizeMeasurement(int width, int height) {
+        sizeRequestedNs = SystemClock.elapsedRealtimeNanos();
         measuredRequestWidth = width;
         measuredRequestHeight = height;
         if (sizeProgram != 0) return;
@@ -305,7 +308,8 @@ final class CameraFramePump {
                             + "void main(){ivec2 s=textureSize(imageTex,0);"
                             + "result=vec4(s.x & 255,s.x >> 8,s.y & 255,s.y >> 8)/255.;}");
         } catch (RuntimeException failure) {
-            listener.textureSize(width, height, 0, 0, failure);
+            listener.textureSize(width, height, 0, 0, failure,
+                    sizeRequestedNs, sizeRequestedNs, SystemClock.elapsedRealtimeNanos());
         }
     }
 
@@ -346,7 +350,8 @@ final class CameraFramePump {
             measuredRequestHeight = height;
             updateGeometry(width, height);
         }
-        listener.textureSize(requestedW, requestedH, width, height, error);
+        listener.textureSize(requestedW, requestedH, width, height, error,
+                sizeRequestedNs, sizeStartedNs, SystemClock.elapsedRealtimeNanos());
     }
 
     private void capture() {
@@ -466,6 +471,7 @@ final class CameraFramePump {
                     }
 
                     if (failure == null && sizeProgram != 0) {
+                        sizeStartedNs = SystemClock.elapsedRealtimeNanos();
                         try {
                             drawTextureSize();
                         } catch (RuntimeException error) {

@@ -39,7 +39,8 @@ final class DirectCameraSourceHub
         default void onWorkerPriority(Object... fields) {}
         default boolean measureDirectionalTextures() { return false; }
         default void onTextureSize(int slot, int requestedWidth, int requestedHeight,
-                int width, int height, Throwable failure) {}
+                int width, int height, Throwable failure, long requestedNs, long startedNs, long finishedNs) {}
+        default void onFirstPublished(int slot, long measuredNs, long publishedNs) {}
 
         default void onCommandStats(CameraCommandMetrics.Report report) {
         }
@@ -871,13 +872,26 @@ final class DirectCameraSourceHub
                     legacySize && measured == 0 ? 1920 : (int) (measured >>> 32),
                     legacySize && measured == 0 ? (index == 0 ? 990 : 1300) : (int) measured,
                     new CameraFramePump.Listener() {
+                        private long awaitingPublicationNs;
+
                         @Override public boolean measureTexture() {
                             return index >= 1 && index <= 4 && listener.measureDirectionalTextures();
                         }
-                        @Override public void textureSize(int w, int h, int actualW, int actualH, Throwable failure) {
-                            listener.onTextureSize(index, w, h, actualW, actualH, failure);
+                        @Override public void textureSize(int w, int h, int actualW, int actualH, Throwable failure,
+                                long requestedNs, long startedNs, long finishedNs) {
+                            awaitingPublicationNs = finishedNs;
+                            listener.onTextureSize(index, w, h, actualW, actualH, failure,
+                                    requestedNs, startedNs, finishedNs);
                         }
-                        @Override public void available() { signalFrame(); }
+                        @Override public void available() {
+                            if (awaitingPublicationNs != 0) {
+                                long measured = awaitingPublicationNs;
+                                awaitingPublicationNs = 0;
+                                long published = SystemClock.elapsedRealtimeNanos();
+                                signalFrame();
+                                listener.onFirstPublished(index, measured, published);
+                            } else signalFrame();
+                        }
                         @Override public void failed(Throwable error) {
                             reportSourceFailure(error);
                         }

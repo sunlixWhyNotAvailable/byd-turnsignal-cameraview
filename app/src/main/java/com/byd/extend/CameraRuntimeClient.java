@@ -30,6 +30,11 @@ final class CameraRuntimeClient {
     private IBinder camera;
     private IBinder attemptedShell;
     private boolean terminalInitialization;
+    private boolean waitingAppMetadata;
+    private boolean metadataRejected;
+    private boolean disconnectedWhileOff;
+    private boolean widgetsPending;
+    private Runnable recoveryChanged;
     private String lastConnectFailure = "";
     private boolean packageRefreshDeferred;
     private String lastPackageRefreshFailure = "";
@@ -55,6 +60,7 @@ final class CameraRuntimeClient {
             if (!"com.byd.avc".equals(name)) return;
             synchronized (CameraRuntimeClient.this) {
                 OemCameraApi.invalidateFailure();
+                metadataRejected = false;
                 reconcilePackage = true;
                 packageRefreshDeferred = false;
             }
@@ -165,7 +171,15 @@ final class CameraRuntimeClient {
                 platformCommand(CameraRuntimeHost.NAV_VOLUME, 0, "");
             } else {
                 int event = powerEvent(action);
-                if (shouldReconcilePano(event)) reconcilePano();
+                if (shouldReconcilePano(event)) {
+                    reconcilePano();
+                    synchronized (CameraRuntimeClient.this) {
+                        if (disconnectedWhileOff) {
+                            disconnectedWhileOff = false;
+                            signalRecovery();
+                        }
+                    }
+                }
                 platformCommand(CameraRuntimeHost.POWER, event, "");
             }
         }
@@ -190,7 +204,17 @@ final class CameraRuntimeClient {
 
     IBinder attachment() { return detached ? null : callback; }
 
-    private final class Attachment extends Binder {
+    private final class Attachment extends Binder implements IBinder.DeathRecipient {
+        @Override public void binderDied() {
+            handler.post(() -> {
+                synchronized (CameraRuntimeClient.this) {
+                    if (this != attachment()) return;
+                    disconnect();
+                    platformEvent("camera_runtime_endpoint_died");
+                }
+            });
+        }
+
         private final ClusterLauncherClient launcher =
                 new ClusterLauncherClient(context, () -> this == attachment(), CameraRuntimeClient.this::platformEvent);
 
@@ -279,12 +303,37 @@ final class CameraRuntimeClient {
 
     synchronized void requestDiscovery() {
         OemCameraApi.invalidateFailure();
+        metadataRejected = false;
         reconcilePackage = true; explicitDiscovery = true; packageRefreshDeferred = false;
         updateSteeringDemand(true);
     }
 
+    synchronized void setRecoveryListener(Runnable listener) { recoveryChanged = listener; }
+
+    private void signalRecovery() {
+        // The service can hold HelperBinder's lock while entering this client.
+        if (!detached && recoveryChanged != null) handler.post(recoveryChanged);
+    }
+
+    synchronized boolean recoveryNeeded() {
+        if (detached || terminalInitialization) return false;
+        // Only the host knows whether Motion or a viewer still owns the source while OFF.
+        if (camera != null) return waitingAppMetadata;
+        return (!disconnectedWhileOff && (visible || preview || distancePreview
+                || DiagnosticLogPolicy.extended() || CameraSourceDemand.needsPanorama(settings)
+                || CameraHelperService.anyParkingEnabled(settings)
+                || settings.getBoolean(DistanceWidgetStore.ENABLED, false)))
+                || MotionConfig.read(context).anyEnabled();
+    }
+
     synchronized CameraHelperMain.DiscoveryResult connectionResult() {
-        if (connect()) return CameraHelperMain.DiscoveryResult.READY;
+        if (waitingAppMetadata && !terminalInitialization) {
+            OemCameraApi.invalidateFailure();
+            reconcilePackage = true;
+            packageRefreshDeferred = false;
+        }
+        if (connect()) return waitingAppMetadata ? CameraHelperMain.DiscoveryResult.WAITING_APP_METADATA
+                : CameraHelperMain.DiscoveryResult.READY;
         return terminalInitialization ? CameraHelperMain.DiscoveryResult.TERMINAL_INITIALIZATION
                 : CameraHelperMain.DiscoveryResult.RETRYABLE_FAILURE;
     }
@@ -295,7 +344,7 @@ final class CameraRuntimeClient {
         try {
             IBinder candidate = HelperLinks.find(HelperRegistration.GUARD);
             // A retained host may belong to the previous APK. The existing launcher replaces it.
-            TurnSignalController.Ping ping = TurnSignalController.ping(candidate);
+            TurnSignalController.Ping ping = TurnSignalController.ping(candidate, true);
             if (!ping.healthy()) {
                 disconnect();
                 return unavailable("camera helper unavailable: " + ping.error);
@@ -317,8 +366,10 @@ final class CameraRuntimeClient {
                 try {
                     refresh.writeInterfaceToken(TurnSignalShellProtocol.DESCRIPTOR);
                     refresh.writeInt(CameraRuntimeHost.REFRESH_OEM_PACKAGE);
-                    refresh.writeInt(explicitDiscovery ? 1 : 0);
-                    refresh.writeBundle(OemCameraApi.captureMetadata(context));
+                    Bundle metadata = OemCameraApi.captureMetadata(context, waitingAppMetadata);
+                    // Retry installation of a complete map even if its IDs have not changed.
+                    refresh.writeInt(explicitDiscovery || (waitingAppMetadata && metadata.containsKey("ids")) ? 1 : 0);
+                    refresh.writeBundle(metadata);
                     if (!candidate.transact(TurnSignalShellProtocol.TX_CAMERA_RUNTIME, refresh, result, 0))
                         throw new IllegalStateException("camera package refresh unsupported");
                     result.readException();
@@ -333,6 +384,11 @@ final class CameraRuntimeClient {
                         lastPackageRefreshFailure = diagnostic;
                         com.byd.extend.remote.CameraViewingDiagnostics.failure(
                                 "camera_package_refresh_failed", "shared", refreshFailure);
+                    }
+                    if (refreshFailure instanceof SecurityException || refreshFailure instanceof OemCameraApi.UnsupportedApi) {
+                        metadataRejected = true;
+                        waitingAppMetadata = false;
+                        signalRecovery();
                     }
                     // Keep reconciliation pending; a new discovery/package event re-arms it.
                     packageRefreshDeferred = true;
@@ -365,10 +421,12 @@ final class CameraRuntimeClient {
                 if (endpoint == null) throw new IllegalStateException("camera attachment returned no endpoint");
                 Bundle pending = reply.readBundle(getClass().getClassLoader());
                 shell = candidate; camera = endpoint;
+                endpoint.linkToDeath(owner, 0);
+                disconnectedWhileOff = false;
                 lastConnectFailure = "";
                 lastSettings = snapshot;
                 applyRuntimeSettings(pending, snapshot);
-                tabletWidgets();
+                syncTabletWidgets(true);
                 command(CameraRuntimeHost.VISIBILITY, visible, "", null);
                 if (preview) command(CameraRuntimeHost.PREVIEW, true, "", null);
                 if (distancePreview) {
@@ -382,23 +440,34 @@ final class CameraRuntimeClient {
                     return unavailable("camera endpoint lost while completing attachment");
                 }
                 UpdateHintRuntime.get(context).setDisplayReader(this);
+                signalRecovery();
                 handler.post(() -> platformAttached(owner));
                 return true;
             } finally { data.recycle(); reply.recycle(); }
         } catch (Exception error) {
             disconnect();
-            terminalInitialization = error instanceof CameraRuntimeFailure
+            terminalInitialization = error instanceof SecurityException || error instanceof CameraRuntimeFailure
                     && ((CameraRuntimeFailure) error).errorCode == TurnSignalShellProtocol.CAMERA_INIT_TERMINAL;
             lastConnectFailure = com.byd.extend.remote.CameraViewingDiagnostics.describe(error);
             failure("camera_runtime_attach_failed", error);
+            signalRecovery();
             return false;
         }
     }
 
     private void disconnect() {
+        IBinder previous = camera;
         shell = null;
         camera = null;
         if (callback == null) return;
+        if (previous != null) {
+            try { previous.unlinkToDeath(callback, 0); }
+            catch (RuntimeException cleanup) { commandFailure("camera_runtime_unlink_failed", cleanup); }
+            disconnectedWhileOff = lastVehiclePowerKnown && lastVehiclePowerOff;
+        }
+        waitingAppMetadata = false;
+        metadataRejected = false;
+        widgetsPending = false;
         callback.launcher.cancel();
         callback = null;
         distanceFrames.control(DistanceWidgetUiFeed::disconnected);
@@ -408,6 +477,7 @@ final class CameraRuntimeClient {
         lastVehiclePowerSourceEpoch = lastVehiclePowerRevision = -1;
         lastVehiclePowerFailureCount = 0;
         if (vehiclePowerListener != null) vehiclePowerListener.accept(false, false);
+        signalRecovery();
     }
 
     private boolean unavailable(String reason) {
@@ -415,6 +485,7 @@ final class CameraRuntimeClient {
             lastConnectFailure = reason;
             failure("camera_runtime_unavailable", new IllegalStateException(reason));
         }
+        signalRecovery();
         return false;
     }
 
@@ -452,6 +523,7 @@ final class CameraRuntimeClient {
 
     synchronized void settingsChanged(String scope) {
         if (!connect()) return;
+        if (widgetsPending) syncTabletWidgets(false);
         java.util.Map<String, Object> snapshot = new java.util.HashMap<>(settings.getAll());
         Bundle delta = CameraRuntimePreferences.encode(changes(lastSettings, snapshot));
         Bundle pending = command(CameraRuntimeHost.SETTINGS, Settings.canDrawOverlays(context), scope, delta);
@@ -468,6 +540,7 @@ final class CameraRuntimeClient {
         visible = value;
         if (!value) preview = false;
         if (connect()) {
+            if (widgetsPending) syncTabletWidgets(true);
             command(CameraRuntimeHost.VISIBILITY, value, "", null);
             updateObservers(false, opened);
             if (TabletAccess.guideActive() || (value && recordingWidgetEditing)) command(CameraRuntimeHost.RECORDING_WIDGET_EDITOR, true, "", null);
@@ -475,8 +548,18 @@ final class CameraRuntimeClient {
     }
 
     synchronized void tabletWidgets() {
-        if (camera != null)
-            command(CameraRuntimeHost.TABLET_WIDGETS_HIDDEN, TabletAccess.widgetsHidden(), "", null);
+        syncTabletWidgets(false);
+    }
+
+    private void syncTabletWidgets(boolean visibilityFollows) {
+        if (camera == null) return;
+        Attachment owner = callback;
+        boolean sent = command(CameraRuntimeHost.TABLET_WIDGETS_HIDDEN,
+                TabletAccess.widgetsHidden(), "", null) != null;
+        if (owner == null || owner != callback) return;
+        widgetsPending = !sent;
+        // A live Binder can belong to a superseded client. VISIBILITY checks the same owner.
+        if (!sent && !visibilityFollows) command(CameraRuntimeHost.STATUS, false, "", null);
     }
 
     synchronized void recordingWidgetEditor(boolean open) {
@@ -633,7 +716,14 @@ final class CameraRuntimeClient {
         if ("vehicle_state".equals(DiagnosticLogPolicy.kind(line))) return;
         try {
             String kind = new JSONObject(line).optString("kind");
-            if ("camera_vehicle_power_state".equals(kind)) {
+            if ("camera_discovery".equals(kind)) {
+                JSONObject event = new JSONObject(line);
+                boolean waiting = !metadataRejected && !event.optBoolean("ok") && event.optBoolean("waiting_app_metadata");
+                if (waiting != waitingAppMetadata) {
+                    waitingAppMetadata = waiting;
+                    signalRecovery();
+                }
+            } else if ("camera_vehicle_power_state".equals(kind)) {
                 JSONObject event = new JSONObject(line);
                 Object epochValue = event.opt("source_epoch");
                 Object revisionValue = event.opt("revision");
@@ -706,6 +796,7 @@ final class CameraRuntimeClient {
     }
 
     synchronized void shutdown() {
+        recoveryChanged = null;
         nativePanorama.close();
         // The existing global helper shutdown resolves unattached hosts as well.
         // Never initialize camera sources merely to shut the application down.
@@ -718,6 +809,7 @@ final class CameraRuntimeClient {
 
     synchronized void detach() {
         detached = true;
+        recoveryChanged = null;
         if (sceneClient == this) sceneClient = null;
         nativePanorama.close();
         vehiclePowerListener = null;
@@ -777,6 +869,7 @@ final class CameraRuntimeClient {
     private Bundle command(int operation, boolean flag, String scope, Bundle bundle, int platformValue) {
         IBinder target = shell;
         if (target == null) return null;
+        Attachment owner = callback;
         Parcel data = Parcel.obtain(), reply = Parcel.obtain();
         try {
             data.writeInterfaceToken(TurnSignalShellProtocol.DESCRIPTOR);
@@ -800,7 +893,17 @@ final class CameraRuntimeClient {
             return operation == CameraRuntimeHost.SETTINGS || operation == CameraRuntimeHost.MIRROR_BUTTON
                     ? reply.readBundle(getClass().getClassLoader()) : Bundle.EMPTY;
         } catch (Exception error) {
-            if (operation != CameraRuntimeHost.NATIVE_DIRECTION_ACK && operation != CameraRuntimeHost.SR_PREVIEW) { disconnect(); }
+            if (operation == CameraRuntimeHost.TABLET_WIDGETS_HIDDEN && owner != null
+                    && owner == attachment() && target == shell && target.isBinderAlive()
+                    && camera != null && camera.isBinderAlive()
+                    && !(error instanceof android.os.DeadObjectException) && !(error instanceof SecurityException)) {
+                commandFailure("camera_runtime_command_failed_" + operation, error);
+                return null;
+            }
+            if (operation != CameraRuntimeHost.NATIVE_DIRECTION_ACK && operation != CameraRuntimeHost.SR_PREVIEW) {
+                if (error instanceof SecurityException) terminalInitialization = true;
+                disconnect();
+            }
             failure("camera_runtime_command_failed_" + operation, error);
             return null;
         } finally { data.recycle(); reply.recycle(); }
@@ -808,6 +911,10 @@ final class CameraRuntimeClient {
 
     private void failure(String kind, Exception error) {
         distanceFrames.control(DistanceWidgetUiFeed::disconnected);
+        commandFailure(kind, error);
+    }
+
+    private void commandFailure(String kind, Exception error) {
         try { deliverEvent(new org.json.JSONObject().put("kind", kind)
                 .put("error", com.byd.extend.remote.CameraViewingDiagnostics.describe(error)).toString()); }
         catch (org.json.JSONException ignored) { /* fixed String fields */ }
