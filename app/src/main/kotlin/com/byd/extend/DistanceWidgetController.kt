@@ -139,8 +139,7 @@ class DistanceWidgetController internal constructor(
 
     fun refreshSrPackage() = dispatch {
         if (!AdasHost.replacing) {
-            if (source.packageChanged()) {
-                source.releasePackage()
+            if (source.refreshPackage()) {
                 sources.pauseAdas()
                 reconcile()
             }
@@ -334,6 +333,7 @@ class DistanceWidgetController internal constructor(
         reconcile(); publishPreview()
     }
     fun loggingChanged() = dispatch {
+        source.loggingChanged()
         session?.loggingChanged()
         settingsDiagnostic()
         if (demand == Demand.LIVE) publishFrame()

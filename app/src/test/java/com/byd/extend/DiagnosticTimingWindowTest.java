@@ -37,7 +37,7 @@ public class DiagnosticTimingWindowTest {
         Map<String, Object> result = fields(timing.record(11000, 4));
         assertEquals(2L, result.get("samples"));
         assertEquals(3d, (double) result.get("work_us_avg"), 0);
-        for (String kind : new String[]{"distance_source_metrics", "distance_render_metrics",
+        for (String kind : new String[]{"distance_source_metrics", "distance_source_packets", "distance_render_metrics",
                 "distance_visibility_detail", "distance_settings_detail", "distance_stale_detail", "reverse_phase_detail"}) {
             assertTrue(DiagnosticLogPolicy.shouldPersist(kind));
             DiagnosticLogPolicy.configure(false);

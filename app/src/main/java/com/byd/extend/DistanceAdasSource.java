@@ -5,6 +5,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.os.Handler;
 import android.os.SystemClock;
+import com.byd.extend.sr.SrWire;
 import dalvik.system.PathClassLoader;
 import java.io.PrintWriter;
 import java.io.StringWriter;
@@ -16,6 +17,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import static com.byd.extend.DistanceAdasTraffic.Counter.*;
 
 /** Read-only installed SOME/IP SDK path. Owns no video or vehicle-control resource. */
 final class DistanceAdasSource {
@@ -27,13 +29,18 @@ final class DistanceAdasSource {
     private final Consumer<DistanceFrame> frames;
     private final BiConsumer<String,Object[]> events;
     private final LatestValueDispatcher<Packet> packets;
+    private volatile DistanceAdasTraffic traffic;
+    private final Runnable trafficInterval=()->reportTraffic("interval");
     private static final class Packet {
         final long connection, received, wallReceived;
         final Long oemTimestamp;
         final byte[] payload;
-        Packet(long connection, long received, long wallReceived, Long oemTimestamp, byte[] payload) {
+        final DistanceAdasTraffic traffic;
+        Packet(long connection, long received, long wallReceived, Long oemTimestamp, byte[] payload, DistanceAdasTraffic traffic) {
             this.connection=connection; this.received=received; this.wallReceived=wallReceived; this.oemTimestamp=oemTimestamp; this.payload=payload;
+            this.traffic=traffic;
         }
+        void count(DistanceAdasTraffic.Counter outcome) { if(traffic!=null) traffic.count(outcome); }
     }
     private final Set<Long> subscribed=new LinkedHashSet<>();
     private volatile Object proxy;
@@ -45,6 +52,7 @@ final class DistanceAdasSource {
     private final DistanceAdasMeasurements measurements = new DistanceAdasMeasurements();
     private ClassLoader loader;
     private String loadedPath;
+    private boolean packageMissing;
     private volatile Demand demand=Demand.OFF;
     private volatile boolean failed;
     private boolean started;
@@ -73,7 +81,26 @@ final class DistanceAdasSource {
 
     DistanceAdasSource(Context identity,Handler handler,Consumer<DistanceFrame> frames,BiConsumer<String,Object[]> events) {
         this.identity=identity; this.handler=handler; this.frames=frames; this.events=events;
-        packets=new LatestValueDispatcher<>(handler::post, this::receive);
+        packets=new LatestValueDispatcher<>(handler::post, this::receive, (packet,replaced)-> {
+            if(packet.traffic!=null) packet.traffic.discarded(replaced);
+        });
+    }
+
+    void loggingChanged() {
+        if (proxy==null || !DiagnosticLogPolicy.extended()) {
+            handler.removeCallbacks(trafficInterval);
+            traffic=null;
+        } else if (traffic==null || traffic.revision!=DiagnosticLogPolicy.revision()) {
+            traffic=new DistanceAdasTraffic(epoch);
+            reportTraffic("start");
+        }
+    }
+    private void reportTraffic(String reason) {
+        handler.removeCallbacks(trafficInterval);
+        DistanceAdasTraffic active=traffic;
+        if(active==null || !DiagnosticLogPolicy.extended() || active.revision!=DiagnosticLogPolicy.revision()) return;
+        emit("distance_source_packets",active.snapshot(generation,demand,current.status,subscribed.contains(DATA),reason));
+        if(!"stop".equals(reason)) handler.postDelayed(trafficInterval,5000);
     }
 
     void setDemand(Demand next) {
@@ -81,6 +108,8 @@ final class DistanceAdasSource {
         if(previousDemand==next) return;
         demand=next;
         if(next==Demand.OFF) { close(); failed=false; return; }
+        if(packageMissing) { packageUnavailable(); return; }
+        if(failed) return;
         if(previousDemand!=Demand.OFF) {
             // Keep service, subscriptions and status callbacks alive across a visibility change.
             packets.clear();
@@ -93,10 +122,13 @@ final class DistanceAdasSource {
             } else {
                 unavailableAt=SystemClock.elapsedRealtime();
                 firstPacketPending.set(true);
+                if(started && subscribed.contains(DATA)) waitingForPacket();
+                else if("paused".equals(current.status)) invalidate(started?"service_unavailable":"service_disconnected");
+                else frames.accept(current);
             }
+            if(traffic!=null) reportTraffic("demand");
             return;
         }
-        if(failed) return;
         startedAt=SystemClock.elapsedRealtime(); count=0;
         firstPacketPending.set(true);
         unavailableAt=startedAt;
@@ -107,12 +139,19 @@ final class DistanceAdasSource {
         try {
             if(android.os.Process.myUid()!=2000) throw new SecurityException("ADAS reader requires executing shell UID 2000");
             if(loader==null) {
-            ApplicationInfo app=identity.getPackageManager().getApplicationInfo("com.byd.sr",PackageManager.GET_SHARED_LIBRARY_FILES);
-            loadedPath=app.sourceDir;
-            StringBuilder paths=new StringBuilder(app.sourceDir);
-            if(app.splitSourceDirs!=null) for(String path:app.splitSourceDirs) paths.append(':').append(path);
-            if(app.sharedLibraryFiles!=null) for(String path:app.sharedLibraryFiles) paths.append(':').append(path);
-            loader=new PathClassLoader(paths.toString(),app.nativeLibraryDir,getClass().getClassLoader());
+                ApplicationInfo app;
+                try {
+                    app=identity.getPackageManager().getApplicationInfo(SrWire.SR,PackageManager.GET_SHARED_LIBRARY_FILES);
+                } catch (PackageManager.NameNotFoundException missing) {
+                    rememberMissing(missing);
+                    packageUnavailable();
+                    return;
+                }
+                loadedPath=app.sourceDir;
+                StringBuilder paths=new StringBuilder(app.sourceDir);
+                if(app.splitSourceDirs!=null) for(String path:app.splitSourceDirs) paths.append(':').append(path);
+                if(app.sharedLibraryFiles!=null) for(String path:app.sharedLibraryFiles) paths.append(':').append(path);
+                loader=new PathClassLoader(paths.toString(),app.nativeLibraryDir,getClass().getClassLoader());
             }
             api=loader.loadClass("ts.car.someip.sdk.SomeIpClientProxy");
             callbackClass=loader.loadClass("ts.car.someip.sdk.SomeIpCallback");
@@ -124,6 +163,7 @@ final class DistanceAdasSource {
             decoder=new AdasObstacleDecoder(loader);
             proxy=call(api.getMethod("getInstance",Context.class),null,identity);
             if(proxy==null) throw new IllegalStateException("SOME/IP getInstance returned null");
+            loggingChanged();
             callback=Proxy.newProxyInstance(loader,new Class<?>[]{callbackClass},(self,method,args)-> {
                 if(method.getDeclaringClass()==Object.class) {
                     if(method.getName().equals("hashCode")) return System.identityHashCode(self);
@@ -152,26 +192,44 @@ final class DistanceAdasSource {
                 } else if(method.getName().equals("onSomeIpEvent") && args!=null && args.length==1) {
                     final long ticket=packets.ticket();
                     final long received=SystemClock.elapsedRealtime();
+                    DistanceAdasTraffic counters=null;
                     try {
                         long topic=((Number)call(getTopic,args[0])).longValue();
                         if(topic!=DATA && topic!=AVAILABLE && topic!=UNAVAILABLE) return null;
-                        if (!active(connection)) return null;
                         if(topic==DATA) {
-                            if(demand!=Demand.LIVE || ticket!=packets.ticket()) return null;
+                            Demand requested=demand;
+                            counters=traffic;
+                            if(counters!=null && counters.connection!=connection) counters=null;
+                            if(counters!=null) counters.received(requested);
+                            if(!active(connection)) {
+                                if(counters!=null) counters.count(DROP_INACTIVE);
+                                return null;
+                            }
+                            if(requested!=Demand.LIVE || ticket!=packets.ticket()) {
+                                if(counters!=null) counters.count(requested==Demand.PAUSED?DROP_PAUSED:DROP_GENERATION);
+                                return null;
+                            }
                             long receivedWall=DiagnosticLogPolicy.extended()?System.currentTimeMillis():0;
                             Long timestamp=null;
                             if(DiagnosticLogPolicy.extended() && getTimestamp!=null) try {
                                 timestamp=((Number)call(getTimestamp,args[0])).longValue();
                             } catch(Throwable failure) { if(!timestampFailureReported) { timestampFailureReported=true; logError("optional_oem_timestamp",failure); } }
-                            Packet packet=new Packet(connection,received,receivedWall,timestamp,((byte[])call(getPayload,args[0])).clone());
-                            if (!packets.offerIfCurrent(ticket,packet)) return null;
+                            Packet packet=new Packet(connection,received,receivedWall,timestamp,((byte[])call(getPayload,args[0])).clone(),counters);
+                            if (!packets.offerIfCurrent(ticket,packet)) {
+                                if(counters!=null) counters.count(DROP_GENERATION);
+                                return null;
+                            }
+                            counters=null; // The dispatcher owns this packet's outcome.
                             lastArrival = received;
                             if(firstPacketPending.compareAndSet(true,false))
                                 emit("distance_source_first_packet", "connection", connection,
                                         "generation",generation,"received_ms", received);
                         }
-                        else packets.control(()-> { if(active(connection)) availability(topic); });
-                    } catch(Throwable error) { packets.control(()-> { if(active(connection)) error("callback",error); }); }
+                        else if(active(connection)) packets.control(()-> { if(active(connection)) availability(topic); });
+                    } catch(Throwable error) {
+                        if(counters!=null) counters.count(DROP_CALLBACK);
+                        if(active(connection)) packets.control(()-> { if(active(connection)) error("callback",error); });
+                    }
                 }
                 return null;
             });
@@ -193,7 +251,7 @@ final class DistanceAdasSource {
     void setCalibration(int front, int rear, int left, int right) {
         if (!measurements.calibrate(front, rear, left, right)) return;
         ++generation;
-        if(demand!=Demand.LIVE) return;
+        if(demand!=Demand.LIVE || packageMissing || !current.valid) return;
         handler.removeCallbacks(stale);
         try {
             current=measurements.recalculate(generation,SystemClock.elapsedRealtime());
@@ -215,11 +273,19 @@ final class DistanceAdasSource {
         } catch(Throwable error) { failed=true; error("subscribe",error); close(); }
     }
     private void subscribe(long topic) throws Throwable {
-        if(!subscribed.contains(topic)) { command("subscribe",topic); subscribed.add(topic); }
+        if(subscribed.contains(topic)) return;
+        command("subscribe",topic);
+        subscriptionAccepted(topic);
+    }
+    private void subscriptionAccepted(long topic) {
+        if(subscribed.add(topic) && topic==DATA) waitingForPacket();
+    }
+    private void waitingForPacket() {
+        invalidate(demand==Demand.PAUSED?"paused":"waiting_first_packet");
     }
     private void availability(long topic) {
         if(topic==UNAVAILABLE) { subscribed.remove(DATA); generationState("service_unavailable"); return; }
-        if(topic==AVAILABLE) { try { subscribe(DATA); } catch(Throwable error) { error("resubscribe",error); } return; }
+        if(topic==AVAILABLE && started) { try { subscribe(DATA); } catch(Throwable error) { error("resubscribe",error); } return; }
     }
     private void receive(Packet packet, long token) {
         CriticalOperationTrace trace = CriticalOperationTrace.begin("distance_receive", events,
@@ -227,12 +293,18 @@ final class DistanceAdasSource {
         try { processPacket(packet, token); } finally { CriticalOperationTrace.end(trace); }
     }
     private void processPacket(Packet packet, long token) {
-        if(demand!=Demand.LIVE || !active(packet.connection) || !packets.current(token) || !started || !subscribed.contains(DATA)) return;
+        if(!active(packet.connection)) { packet.count(DROP_INACTIVE); return; }
+        if(demand!=Demand.LIVE) { packet.count(DROP_PAUSED); return; }
+        if(!packets.current(token)) { packet.count(DROP_GENERATION); return; }
+        if(!started || !subscribed.contains(DATA)) { packet.count(DROP_UNSUBSCRIBED); return; }
         long received=packet.received, now=SystemClock.elapsedRealtime();
         processedReceipt = received;
         queueMs = now - received;
         decodeUs = modelUs = publishUs = -1;
-        if(now<received || now-received>=DistanceFrame.STALE_MS) { expired++; invalidate("stale_delivery"); return; }
+        if(now<received || now-received>=DistanceFrame.STALE_MS) {
+            packet.count(DROP_STALE);
+            expired++; invalidate("stale_delivery"); return;
+        }
         boolean measure=timing.enabled();
         long policyRevision=DiagnosticLogPolicy.revision();
         long start=SystemClock.elapsedRealtimeNanos();
@@ -251,14 +323,19 @@ final class DistanceAdasSource {
             long modeled=SystemClock.elapsedRealtimeNanos();
             modelUs = (modeled - decoded) / 1000;
             long modeledCpu=measure?android.os.Debug.threadCpuTimeNanos():0;
-            if(!active(packet.connection) || !packets.current(token)) return;
-            if(!next.fresh(SystemClock.elapsedRealtime())) { expired++; invalidate("stale_delivery"); return; }
+            if(!active(packet.connection)) { packet.count(DROP_INACTIVE); return; }
+            if(!packets.current(token)) { packet.count(DROP_GENERATION); return; }
+            if(!next.fresh(SystemClock.elapsedRealtime())) {
+                packet.count(DROP_STALE);
+                expired++; invalidate("stale_delivery"); return;
+            }
             boolean recovering=!current.valid;
             current=next; count++;
+            packet.count(PROCESSED);
+            operation="publish_frame";
             if(recovering) emit("distance_source_ready","generation",generation,
                     "connection",epoch,"received_ms",received,"accepted_ms",SystemClock.elapsedRealtime(),
                     "unavailable_ms",Math.max(0,SystemClock.elapsedRealtime()-unavailableAt));
-            operation="publish_frame";
             CriticalOperationTrace.phase("distance_publish");
             long publishStart = SystemClock.elapsedRealtimeNanos();
             frames.accept(current);
@@ -284,7 +361,10 @@ final class DistanceAdasSource {
                     emit("distance_source_metrics",fields);
                 }
             }
-        } catch(Throwable error) { error(operation,error); }
+        } catch(Throwable error) {
+            if("decode_model".equals(operation)) packet.count(DROP_DECODE);
+            error(operation,error);
+        }
     }
     private void generationState(String reason) {
         ++generation;
@@ -308,6 +388,8 @@ final class DistanceAdasSource {
                     "last_received_ms", Math.max(lastArrival, processedReceipt), "processed_receipt_ms", processedReceipt,
                     "queue_ms", queueMs, "decode_us", decodeUs, "model_us", modelUs,
                     "publish_us", publishUs, "last_published_ms", publishedAt);
+        } else if(changed && ("waiting_first_packet".equals(reason) || "paused".equals(reason))) {
+            emit("distance_source_waiting","reason",reason,"demand",demand.name(),"connection",epoch,"generation",generation);
         } else if(changed) emit("distance_source_unavailable","reason",reason,"generation",generation);
     }
     private void command(String method,long value) throws Throwable {
@@ -320,24 +402,41 @@ final class DistanceAdasSource {
                 "started_ms",begin,"duration_ms",SystemClock.elapsedRealtime()-begin);
         if(result!=0 && result!=13) throw new IllegalStateException(method+"(0x"+Long.toHexString(value)+") OEM result="+result);
     }
-    boolean packageChanged() {
-        if (failed) return true;
-        if (loader == null) return false;
+    private void rememberMissing(PackageManager.NameNotFoundException missing) {
+        packageMissing=true;
+        StringWriter trace=new StringWriter(); missing.printStackTrace(new PrintWriter(trace));
+        emit("distance_source_package_missing","operation","getApplicationInfo","package",SrWire.SR,
+                "error",missing.toString(),"stack",trace.toString());
+    }
+    private void packageUnavailable() {
+        current=DistanceFrame.unavailable(generation,SystemClock.elapsedRealtime(),"package_missing");
+        if(demand==Demand.LIVE) frames.accept(current);
+    }
+    // Only package notifications, helper reattachment or an explicit replacement invalidate a negative lookup.
+    boolean refreshPackage() {
+        if (loader == null && !packageMissing && !failed) return false;
         try {
-            return !java.util.Objects.equals(loadedPath, identity.getPackageManager()
-                    .getApplicationInfo("com.byd.sr", 0).sourceDir);
+            String path=identity.getPackageManager().getApplicationInfo(SrWire.SR,0).sourceDir;
+            if (!failed && !packageMissing && java.util.Objects.equals(loadedPath,path)) return false;
         } catch (PackageManager.NameNotFoundException removed) {
+            if (packageMissing) return false;
+            releasePackage();
+            rememberMissing(removed);
             return true;
         }
+        releasePackage();
+        return true;
     }
     void releasePackage() {
         setDemand(Demand.OFF);
-        loader=null; loadedPath=null; api=null; callbackClass=null;
+        packageMissing=false; loader=null; loadedPath=null; api=null; callbackClass=null;
         getTopic=null; getPayload=null; getTimestamp=null; failed=false;
         measurements.clear();
     }
     void close() {
-        ++epoch; ++generation; packets.clear(); handler.removeCallbacks(stale);
+        ++epoch; packets.clear(); handler.removeCallbacks(stale);
+        if(traffic!=null) { reportTraffic("stop"); traffic=null; }
+        ++generation;
         if(proxy!=null) {
             for(long topic:new LinkedHashSet<>(subscribed)) cleanup("unsubscribe",()->command("unsubscribe",topic));
             if(started) cleanup("stopClient",()->command("stopClient",SERVICE));

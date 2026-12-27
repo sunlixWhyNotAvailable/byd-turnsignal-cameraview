@@ -7,6 +7,49 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class LatestValueDispatcherTest {
+    @Test public void adasDiagnosticsSeparateReplacementFromControlAndPause() {
+        Deque<Runnable> tasks=new ArrayDeque<>();
+        DistanceAdasTraffic traffic=new DistanceAdasTraffic(9);
+        LatestValueDispatcher<DistanceAdasTraffic> queue=new LatestValueDispatcher<>(tasks::addLast,
+                (stats,token)->stats.count(DistanceAdasTraffic.Counter.PROCESSED),DistanceAdasTraffic::discarded);
+        for(int i=0;i<2;i++) {
+            traffic.received(DistanceAdasSource.Demand.LIVE);
+            queue.offer(traffic);
+        }
+        queue.control(()->{});
+        traffic.received(DistanceAdasSource.Demand.PAUSED);
+        traffic.count(DistanceAdasTraffic.Counter.DROP_PAUSED);
+        traffic.received(DistanceAdasSource.Demand.LIVE);
+        queue.offer(traffic);
+        while(!tasks.isEmpty()) tasks.removeFirst().run();
+        Object[] values=traffic.snapshot(3,DistanceAdasSource.Demand.LIVE,"ready",true,"stop");
+        Map<Object,Object> fields=new HashMap<>();
+        for(int i=0;i<values.length;i+=2) fields.put(values[i],values[i+1]);
+        assertEquals(4L,fields.get("received"));
+        assertEquals(3L,fields.get("live"));
+        assertEquals(1L,fields.get("paused"));
+        assertEquals(1L,fields.get("drop_paused"));
+        assertEquals(1L,fields.get("drop_replaced"));
+        assertEquals(1L,fields.get("drop_cleared"));
+        assertEquals(1L,fields.get("processed"));
+        assertEquals(0L,fields.get("in_flight"));
+    }
+
+    @Test public void stopAccountsForCallbackStillCopyingBeforeGenerationChange() {
+        DistanceAdasTraffic stats=new DistanceAdasTraffic(1);
+        LatestValueDispatcher<String> queue=new LatestValueDispatcher<>(task->fail("late enqueue"),(v,t)->fail());
+        long ticket=queue.ticket();
+        stats.received(DistanceAdasSource.Demand.LIVE);
+        queue.clear();
+        Object[] stop=stats.snapshot(1,DistanceAdasSource.Demand.OFF,"waiting_first_packet",true,"stop");
+        assertFalse(queue.offerIfCurrent(ticket,"late callback"));
+        stats.count(DistanceAdasTraffic.Counter.DROP_GENERATION);
+        List<Object> fields=Arrays.asList(stop);
+        assertEquals(1L,fields.get(fields.indexOf("received")+1));
+        assertEquals(1L,fields.get(fields.indexOf("in_flight")+1));
+        assertEquals(0L,fields.get(fields.indexOf("drop_generation")+1));
+    }
+
     @Test public void callbackCopyStartedBeforePauseCannotReplaceFirstResumedPacket() {
         Deque<Runnable> tasks = new ArrayDeque<>();
         List<String> delivered = new ArrayList<>();
