@@ -39,6 +39,9 @@
     <string name="adas_restore_warning">"Restore the original package from backup? The ADAS scene will be unavailable in BYD Extend. Your scene settings will be kept."</string>
     <string name="adas_install">"Install"</string>
     <string name="adas_restore">"Restore original"</string>
+    <string name="adas_uninstall">"Uninstall"</string>
+    <string name="adas_uninstall_warning">"Uninstall the BYD Extend ADAS package? The ADAS scene will be unavailable. Your scene settings in Extend will be kept."</string>
+    <string name="adas_uninstalled">"ADAS package uninstalled."</string>
     <string name="adas_preflight">"Checking compatibility…"</string>
     <string name="adas_download">"Downloading the ADAS package…"</string>
     <string name="adas_verify">"Verifying integrity and signature…"</string>

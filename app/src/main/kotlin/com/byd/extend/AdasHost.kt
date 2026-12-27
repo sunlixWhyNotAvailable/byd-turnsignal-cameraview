@@ -77,7 +77,7 @@ class AdasHost {
         val action = AdasAction.valueOf(requireNotNull(data.readString()))
         val token = requireNotNull(data.readString())
         require(token.length < 2048 && (request == AdasRequest.Recover) == (action == AdasAction.Recover))
-        val fd = if (request == AdasRequest.Apply && action != AdasAction.Restore)
+        val fd = if (request == AdasRequest.Apply && action.needsRelease)
             ParcelFileDescriptor.CREATOR.createFromParcel(data) else null
         try {
             val document = if (request.needsManifest(action)) requireNotNull(data.readString()).also {
@@ -154,7 +154,8 @@ class AdasHost {
                                     stage(AdasStep.VerifyBackup)
                                     disk.stockSize()
                                 } else 0L
-                                device.checkSpace(current, target?.bytes ?: 0L, backup, request == AdasRequest.Prepare)
+                                if (action != AdasAction.Uninstall)
+                                    device.checkSpace(current, target?.bytes ?: 0L, backup, request == AdasRequest.Prepare)
                                 if (request == AdasRequest.Apply) {
                                     AdasReplacement(device, disk, ::stage).run(action, current) {
                                         val source = requireNotNull(fd)

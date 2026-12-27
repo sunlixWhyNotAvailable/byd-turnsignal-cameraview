@@ -83,6 +83,12 @@ internal class AdasDownload(
     }
 
     fun finish(action: AdasAction?, installed: AdasIdentity) {
+        if (action == AdasAction.Uninstall) {
+            forgetAction()
+            if (installed.kind != AdasKind.Missing)
+                throw AdasFailure(AdasProblem.Changed, "ADAS still visible after uninstall: ${installed.kind} r${installed.revision}")
+            return
+        }
         if (action == AdasAction.Recover && !installed.compatible) forgetAction()
         else discard("applied")
     }

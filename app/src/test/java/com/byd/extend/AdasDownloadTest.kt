@@ -37,6 +37,19 @@ class AdasDownloadTest {
         context.getSharedPreferences("settings", 0).edit().remove(GuardRecovery.KEY_USER_SHUTDOWN).commit()
     }
 
+    @Test fun uninstallReceiptRequiresMissingPackageAndCannotBeReplayed() {
+        for (kind in listOf(AdasKind.Compatible, AdasKind.Original, AdasKind.Missing)) {
+            val action = AdasAction.Uninstall
+            prefs.edit().putString("action", action.name).putString("apply", "receipt").commit()
+            if (kind == AdasKind.Missing) restarted().finish(action, AdasIdentity(kind))
+            else assertEquals(AdasProblem.Changed, assertThrows(AdasFailure::class.java) {
+                restarted().finish(action, AdasIdentity(kind))
+            }.problem)
+            assertFalse(prefs.contains("action"))
+            assertFalse(prefs.contains("apply"))
+        }
+    }
+
     private fun complete() {
         apk.writeText("apk")
         shadowOf(downloads.getRequest(id)).status = DownloadManager.STATUS_SUCCESSFUL

@@ -22,6 +22,9 @@ internal data class AdasUi(
 ) {
     val busy get() = step !in listOf(AdasStep.Idle, AdasStep.Done, AdasStep.Error, AdasStep.Cancelled)
     val ready get() = installed?.compatible == true && !busy && !pending
+    // A registration for another user can disappear without changing the local package token.
+    val retryInspection get() = problem == AdasProblem.Adb || problem == AdasProblem.Changed ||
+        (problem == AdasProblem.Protected && installed != null && !installed.protected && installed.kind != AdasKind.Unknown)
 }
 
 /** Application-owned observation. DownloadManager owns the transfer, the guard owns replacement. */
@@ -73,13 +76,14 @@ internal object AdasInstaller {
         }
     }
 
-    fun start(context: Context, action: AdasAction, target: AdasManifest? = null) =
-        submit(context, action, target = target)
+    fun start(context: Context, action: AdasAction, target: AdasManifest? = null,
+              expected: AdasIdentity? = state.value.installed) =
+        submit(context, action, target = target, expected = expected)
 
-    private fun submit(context: Context, requested: AdasAction?, retry: Boolean = false, target: AdasManifest? = null) {
+    private fun submit(context: Context, requested: AdasAction?, retry: Boolean = false, target: AdasManifest? = null,
+                       expected: AdasIdentity? = state.value.installed) {
         if (!lock.tryLock()) return
         val app = context.applicationContext
-        val expected = state.value.installed
         ui.value = state.value.copy(checking = true)
         scope.launch {
             try {
@@ -107,6 +111,14 @@ internal object AdasInstaller {
 
     internal fun nextAction(pending: Boolean, actual: AdasIdentity, inspected: AdasIdentity,
                             requested: AdasAction?, saved: AdasAction?): AdasAction? {
+        if (requested == AdasAction.Uninstall) {
+            if (pending || saved != null)
+                throw AdasFailure(AdasProblem.Interrupted, "Another ADAS operation precedes uninstall")
+            if (actual != inspected || !inspected.allows(AdasAction.Uninstall, false))
+                throw AdasFailure(AdasProblem.Changed, "ADAS uninstall target changed during inspection")
+        }
+        if (saved == AdasAction.Uninstall)
+            throw AdasFailure(AdasProblem.Interrupted, "Refusing to replay ADAS uninstall")
         if (!pending) return saved ?: requested
         if (inspected != actual)
             throw AdasFailure(AdasProblem.Changed, "ADAS changed during pending operation inspection")
@@ -174,7 +186,7 @@ internal object AdasInstaller {
             ui.value = state.value.copy(target = target)
             authorize(context)
             // Apply performs the same package/space checks without reserving another download.
-            if (action == AdasAction.Restore || (target != null && !transfer.active(target)))
+            if (action == AdasAction.Restore || action == AdasAction.Uninstall || (target != null && !transfer.active(target)))
                 call(AdasRequest.Prepare, action, token, target = target)
             val file = if (target != null) {
                 val apk = transfer.acquire(action, token, target) ?: return

@@ -15,7 +15,7 @@ import java.util.zip.ZipFile
 
 internal enum class AdasKind { Missing, Original, Legacy, Compatible, Unknown }
 internal enum class AdasAction {
-    Install, Update, Restore, Recover;
+    Install, Update, Restore, Recover, Uninstall;
     val needsRelease get() = this == Install || this == Update
 }
 internal enum class AdasProblem(val installDetail: Boolean = false) {
@@ -59,6 +59,7 @@ internal data class AdasIdentity(
         AdasAction.Install -> kind == AdasKind.Original || kind == AdasKind.Missing
         AdasAction.Update -> (compatible || kind == AdasKind.Legacy) && target != null && revision < target.revision
         AdasAction.Restore -> backup && (compatible || kind == AdasKind.Legacy || kind == AdasKind.Missing)
+        AdasAction.Uninstall -> compatible || kind == AdasKind.Legacy
         AdasAction.Recover -> false // journal only
     }
 }

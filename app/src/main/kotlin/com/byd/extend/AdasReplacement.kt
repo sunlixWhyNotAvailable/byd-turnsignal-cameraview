@@ -19,7 +19,7 @@ internal interface AdasDevice {
     fun install(snapshot: AdasStore.Snapshot, replace: Boolean)
 }
 
-/** Persist both sides before the first Package Manager change. Never infer removal from an ADB timeout. */
+/** Persist both sides of replacements. Never infer removal from an ADB timeout. */
 internal class AdasReplacement(
     private val device: AdasDevice, private val store: AdasStore, private val stage: (AdasStep) -> Unit
 ) {
@@ -37,6 +37,18 @@ internal class AdasReplacement(
         checkIdentity(expected)
         if (!expected.allows(action, store.hasBackup, store.target))
             throw AdasFailure(AdasProblem.Changed, "Invalid $action for $expected")
+        if (action == AdasAction.Uninstall) {
+            // One Package Manager operation. There is no replacement to roll back or replay.
+            paused {
+                device.preflight(expected, action)
+                checkIdentity(expected)
+                stage(AdasStep.Remove)
+                device.remove(expected)
+                stage(AdasStep.Check)
+                checkIdentity(AdasIdentity(AdasKind.Missing))
+            }
+            return
+        }
         device.preflight(expected, action)
         val destination = if (action == AdasAction.Restore) {
             stage(AdasStep.VerifyBackup)

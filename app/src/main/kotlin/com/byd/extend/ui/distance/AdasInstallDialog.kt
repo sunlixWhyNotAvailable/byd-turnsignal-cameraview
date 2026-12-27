@@ -18,7 +18,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,6 +63,7 @@ private fun AdasUi.message(): Int = when (step) {
         AdasAction.Install -> R.string.adas_installed
         AdasAction.Update -> R.string.adas_updated
         AdasAction.Restore -> R.string.adas_restored
+        AdasAction.Uninstall -> R.string.adas_uninstalled
         AdasAction.Recover -> R.string.adas_recovered
         null -> 0
     }
@@ -97,8 +97,12 @@ internal fun AdasInstallDialog(
     val context = LocalContext.current
     val installed = state.installed
     val busy = state.busy || state.checking
-    var confirm by rememberSaveable(installed?.token) { mutableStateOf(false) }
+    var pendingAction by remember(installed) { mutableStateOf<AdasAction?>(null) }
     val restore = installed?.allows(AdasAction.Restore, state.backup) == true
+    val uninstall = installed?.allows(AdasAction.Uninstall, state.backup) == true
+    val confirmation = pendingAction?.takeIf { installed?.allows(it, state.backup) == true &&
+        !state.pending && !state.retryInspection && state.problem != AdasProblem.Unsupported }
+    val confirm = confirmation != null
     val shape = RoundedCornerShape(10.dp)
     fun fileSize(bytes: Long) = android.text.format.Formatter.formatFileSize(context, bytes)
     // Looking up a release must never hold the installer lock or gate offline restoration.
@@ -171,7 +175,12 @@ internal fun AdasInstallDialog(
                     installed == null || state.problem == AdasProblem.Unsupported -> Unit
                     state.problem == AdasProblem.Protected && !confirm -> Unit
                     installed.protected -> Text(strings.distanceText(installed.protectionMessage()), color = palette.yellow)
-                    confirm && restore -> Text(strings.distanceText(R.string.adas_restore_warning), color = palette.text)
+                    confirmation == AdasAction.Uninstall -> {
+                        Text(strings.distanceText(R.string.adas_uninstall_warning), color = palette.text)
+                        Text(strings.distanceText(if (state.backup) R.string.adas_backup_saved else R.string.adas_no_backup),
+                            color = if (state.backup) palette.muted else palette.yellow, fontSize = 14.sp)
+                    }
+                    confirmation == AdasAction.Restore -> Text(strings.distanceText(R.string.adas_restore_warning), color = palette.text)
                     installed.kind == AdasKind.Original -> {
                         if (!cached) Text(strings.distanceText(R.string.adas_install_info), color = palette.text)
                         Text(strings.distanceText(R.string.adas_replace_warning), fontSize = 14.sp, color = palette.yellow)
@@ -191,13 +200,14 @@ internal fun AdasInstallDialog(
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (confirm && restore && !busy && !state.pending) {
+                if (confirmation != null && !busy) {
                     DistanceActionButton(strings.distanceText(R.string.cancel), palette = palette,
-                        modifier = Modifier.weight(1f)) { confirm = false }
-                    DistanceActionButton(strings.distanceText(R.string.adas_restore), palette = palette,
+                        modifier = Modifier.weight(1f)) { pendingAction = null }
+                    DistanceActionButton(strings.distanceText(if (confirmation == AdasAction.Uninstall)
+                        R.string.adas_uninstall else R.string.adas_restore), palette = palette,
                         modifier = Modifier.weight(1.5f), destructive = true, maxLines = 2) {
-                        confirm = false
-                        AdasInstaller.start(context, AdasAction.Restore)
+                        pendingAction = null
+                        AdasInstaller.start(context, confirmation, expected = installed)
                     }
                 } else {
                     DistanceActionButton(strings.distanceText(R.string.update_dialog_close), palette = palette,
@@ -209,16 +219,20 @@ internal fun AdasInstallDialog(
                         }
                     }
                     if (!busy && installed != null && state.problem != AdasProblem.Unsupported) {
-                        if (state.pending || state.problem == AdasProblem.Adb || state.problem == AdasProblem.Changed) {
+                        if (state.pending || state.retryInspection) {
                             DistanceActionButton(strings.distanceText(R.string.distance_sr_retry), palette = palette,
                                 modifier = Modifier.weight(1f), primary = true) {
                                 if (state.pending) AdasInstaller.start(context, AdasAction.Recover)
                                 else AdasInstaller.refresh(context, retry = true)
                             }
                         } else if (!installed.protected && installed.kind != AdasKind.Unknown) {
-                            if (restore || installed.compatible || installed.kind == AdasKind.Legacy)
+                            DistanceActionButton(strings.distanceText(R.string.adas_uninstall), palette = palette,
+                                modifier = Modifier.weight(1f), destructive = true, enabled = uninstall, maxLines = 2) {
+                                pendingAction = AdasAction.Uninstall
+                            }
+                            if (restore || uninstall)
                                 DistanceActionButton(strings.distanceText(R.string.adas_restore), palette = palette,
-                                    modifier = Modifier.weight(1.55f), enabled = restore, maxLines = 2) { confirm = true }
+                                    modifier = Modifier.weight(1.55f), enabled = restore, maxLines = 2) { pendingAction = AdasAction.Restore }
                             if (failed) {
                                 DistanceActionButton(strings.distanceText(R.string.distance_sr_retry), palette = palette,
                                     modifier = Modifier.weight(1f), primary = true) { attempt++ }

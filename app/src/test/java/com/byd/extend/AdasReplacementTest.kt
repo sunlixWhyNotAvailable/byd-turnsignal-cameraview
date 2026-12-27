@@ -43,17 +43,19 @@ class AdasReplacementTest {
     }
 
     private val phone = object : AdasDevice {
+        private var prepared: AdasAction? = null
         override fun current() = current
         override fun files() = assets.listFiles()!!.sortedBy { it.name }
         override fun inspect(file: File) = listOf(stock, older, mod, newer).single { it.token == file.readText() }
         override fun preflight(current: AdasIdentity, action: AdasAction) {
             if (!helperAvailable) throw AdasFailure(AdasProblem.Adb, "helper stopped")
+            prepared = action
         }
         override fun pause() { events += "pause" }
         override fun resume() { events += "resume" }
         override fun remove(expected: AdasIdentity) {
             assertEquals(expected, current)
-            assertTrue(store.interrupted)
+            assertEquals(prepared != AdasAction.Uninstall, store.interrupted)
             if (current == stock) assertEquals(2, store.stock().files.size)
             events += "remove"
             files().forEach { it.delete() }
@@ -108,6 +110,7 @@ class AdasReplacementTest {
             assertEquals(reason, identity.blockReason)
             assertFalse(AdasUi(installed = identity).ready)
             assertFalse(identity.allows(AdasAction.Restore, true))
+            assertFalse(identity.allows(AdasAction.Uninstall, true))
         }
         assertTrue(AdasUi(mod).ready)
         assertFalse(AdasUi(mod, pending = true).ready)
@@ -181,6 +184,83 @@ class AdasReplacementTest {
         change(AdasAction.Install)
         assertEquals(mod, current)
         assertFalse(store.hasBackup)
+    }
+
+    @Test fun uninstallDoesNotNeedABackupCatalogueOrStagedApk() {
+        for (pkg in listOf(older, mod, newer)) {
+            setup(pkg)
+            events.clear()
+            val offline = AdasStore(temp.newFolder())
+            AdasReplacement(phone, offline) { events += it.name }.run(AdasAction.Uninstall, pkg) {
+                fail("Uninstall must not prepare an APK")
+            }
+            assertEquals(absent, current)
+            assertEquals(listOf("Preflight", "pause", "Remove", "remove", "Check", "resume"), events)
+            assertFalse(offline.hasBackup)
+            assertFalse(offline.interrupted)
+        }
+    }
+
+    @Test fun uninstallKeepsTheStockBackupForExplicitOfflineRestore() {
+        setup()
+        change(AdasAction.Install)
+        val backup = store.stock()
+        events.clear()
+        change(AdasAction.Uninstall)
+        assertEquals(absent, current)
+        assertFalse("install" in events)
+        assertEquals(backup, store.stock())
+        assertTrue(current.allows(AdasAction.Restore, store.hasBackup))
+        change(AdasAction.Restore) { fail("Offline restore must not download") }
+        assertEquals(stock, current)
+        assertEquals(listOf("stock", "language"), phone.files().map { it.readText() })
+        assertEquals(1, events.count { it == "remove" })
+    }
+
+    @Test fun uninstallRejectsProtectedOriginalMissingAndStaleTargets() {
+        for (pkg in listOf(stock, absent, mod.copy(system = true), mod.copy(updatedSystem = true),
+            mod.copy(sharedUid = true), mod.copy(user = 10), mod.copy(kind = AdasKind.Unknown))) {
+            assertFalse(pkg.allows(AdasAction.Uninstall, true))
+            current = pkg
+            assertThrows(AdasFailure::class.java) { change(AdasAction.Uninstall) }
+        }
+        setup(mod)
+        val swapped = object : AdasDevice by phone {
+            override fun pause() { current = newer }
+        }
+        assertThrows(AdasFailure::class.java) {
+            AdasReplacement(swapped, store) {}.run(AdasAction.Uninstall, mod) {}
+        }
+        assertEquals(newer, current)
+        assertEquals("resume", events.last())
+        assertFalse("remove" in events)
+    }
+
+    @Test fun uninstallChecksAbsenceAndKeepsThePrimaryFailureWithoutReplaying() {
+        setup(mod)
+        val unchanged = object : AdasDevice by phone {
+            override fun remove(expected: AdasIdentity) { events += "request" }
+        }
+        val mismatch = assertThrows(AdasFailure::class.java) {
+            AdasReplacement(unchanged, store) {}.run(AdasAction.Uninstall, mod) {}
+        }
+        assertEquals(AdasProblem.Changed, mismatch.problem)
+        assertEquals(listOf("pause", "request", "resume"), events)
+        val interrupted = object : AdasDevice by phone {
+            override fun remove(expected: AdasIdentity) {
+                phone.remove(expected)
+                throw IOException("lost PM response")
+            }
+            override fun resume() { throw IOException("resume failed") }
+        }
+        val error = assertThrows(IOException::class.java) {
+            AdasReplacement(interrupted, store) {}.run(AdasAction.Uninstall, mod) {}
+        }
+        assertEquals("lost PM response", error.message)
+        assertEquals("resume failed", error.suppressed.single().message)
+        change(AdasAction.Recover)
+        assertEquals(absent, current)
+        assertEquals(1, events.count { it == "remove" })
     }
 
     @Test fun failedUpdateNeverDeletesAndKeepsOriginal() {

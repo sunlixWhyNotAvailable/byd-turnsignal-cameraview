@@ -14,6 +14,35 @@ import java.lang.reflect.InvocationTargetException
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [32])
 class AdasInstallTest {
+    @Test fun helperProtectionAllowsInspectionWithoutRepeatingUninstall() {
+        val pkg = AdasIdentity(AdasKind.Compatible, 103, 3, token = "unchanged")
+        val refused = AdasUi(pkg, AdasAction.Uninstall, AdasStep.Error, AdasProblem.Protected)
+        assertTrue(refused.retryInspection)
+        assertNull(AdasInstaller.nextAction(false, pkg, pkg, null, null))
+        assertFalse(refused.copy(installed = pkg.copy(system = true)).retryInspection)
+        assertFalse(refused.copy(installed = AdasIdentity(AdasKind.Unknown)).retryInspection)
+    }
+
+    @Test fun uninstallRequiresFreshConsentWithoutAnIncomingApk() {
+        val installed = AdasIdentity(AdasKind.Compatible, 103, 3, token = "confirmed")
+        val uninstall = AdasAction.Uninstall
+        assertFalse(AdasRequest.Prepare.needsManifest(uninstall))
+        assertFalse(AdasRequest.Apply.needsManifest(uninstall))
+        assertEquals(uninstall, AdasInstaller.nextAction(false, installed, installed, uninstall, null))
+        assertThrows(AdasFailure::class.java) {
+            AdasInstaller.nextAction(false, installed, installed.copy(token = "changed"), uninstall, null)
+        }
+        assertThrows(AdasFailure::class.java) {
+            AdasInstaller.nextAction(false, installed, installed, null, uninstall)
+        }
+        assertThrows(AdasFailure::class.java) {
+            AdasInstaller.nextAction(true, installed, installed, uninstall, null)
+        }
+        assertThrows(AdasFailure::class.java) {
+            AdasInstaller.nextAction(false, installed, installed, uninstall, AdasAction.Update)
+        }
+    }
+
     @Test fun manualInstallReconcilesWithoutSavedActionOrApplyingAgain() {
         val installed = AdasIdentity(AdasKind.Compatible, 103, 3, token = "verified")
         for (saved in listOf(null, AdasAction.Update)) {

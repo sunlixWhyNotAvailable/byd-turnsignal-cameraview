@@ -39,6 +39,9 @@
     <string name="adas_restore_warning">"要从备份恢复原始安装包吗？BYD Extend 将无法显示 ADAS 场景，但会保留场景设置。"</string>
     <string name="adas_install">"安装"</string>
     <string name="adas_restore">"恢复原始版本"</string>
+    <string name="adas_uninstall">"卸载"</string>
+    <string name="adas_uninstall_warning">"要卸载 BYD Extend 的 ADAS 软件包吗？卸载后将无法使用 ADAS 场景。Extend 中的场景设置将保留。"</string>
+    <string name="adas_uninstalled">"已卸载 ADAS 软件包。"</string>
     <string name="adas_preflight">"正在检查兼容性…"</string>
     <string name="adas_download">"正在下载 ADAS 软件包…"</string>
     <string name="adas_verify">"正在验证完整性和签名…"</string>

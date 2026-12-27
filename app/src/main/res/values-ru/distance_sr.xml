@@ -39,6 +39,9 @@
     <string name="adas_restore_warning">"Восстановить оригинальный пакет из резервной копии? ADAS-сцена станет недоступна в BYD Extend. Настройки сцены сохранятся."</string>
     <string name="adas_install">"Установить"</string>
     <string name="adas_restore">"Восстановить оригинал"</string>
+    <string name="adas_uninstall">"Удалить"</string>
+    <string name="adas_uninstall_warning">"Удалить пакет ADAS для BYD Extend? ADAS-сцена станет недоступна. Настройки сцены в Extend сохранятся."</string>
+    <string name="adas_uninstalled">"Пакет ADAS удалён."</string>
     <string name="adas_preflight">"Проверяем совместимость…"</string>
     <string name="adas_download">"Загружаем пакет ADAS…"</string>
     <string name="adas_verify">"Проверяем целостность и подпись…"</string>
