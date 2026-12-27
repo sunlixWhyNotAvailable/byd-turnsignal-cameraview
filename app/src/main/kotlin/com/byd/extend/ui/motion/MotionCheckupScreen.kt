@@ -49,6 +49,7 @@ internal fun MotionCheckupSection(colors: UiPalette, strings: UiStrings,
 @Composable
 internal fun MotionCheckupDialog(colors: UiPalette, strings: UiStrings, onClose: () -> Unit) {
     val context = LocalContext.current
+    val storageGranted = remember(context) { motionRecordingStoragePermissionGranted(context) }
     val results = remember { mutableStateMapOf<Int, MotionCheckupClient.Update>() }
     DisposableEffect(context) {
         results.clear()
@@ -91,6 +92,9 @@ internal fun MotionCheckupDialog(colors: UiPalette, strings: UiStrings, onClose:
                             StatusPill(StatusUiState(status, tone, true), status, colors)
                         }
                         val reason = when (result?.reason) {
+                            "storage_permission" -> R.string.motion_check_storage_required
+                            null -> if (index == MotionCheckupClient.RECORDING && !storageGranted)
+                                R.string.motion_check_storage_required else null
                             "access_ok" -> R.string.motion_check_access_ok
                             "detector_ok" -> R.string.motion_check_detector_ok
                             "frames_clear" -> R.string.motion_check_frames_clear

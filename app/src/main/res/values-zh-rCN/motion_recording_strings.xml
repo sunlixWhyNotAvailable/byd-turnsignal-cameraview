@@ -115,4 +115,5 @@
     <string name="motion_archive_prev_month">"上个月"</string>
     <string name="motion_archive_next_month">"下个月"</string>
     <string name="motion_limit_apply">"确定"</string>
+    <string name="motion_archive_read_required">要查看录像和存储空间使用情况，请在系统设置中允许 BYD Extend 读取文件。</string>
 </resources>

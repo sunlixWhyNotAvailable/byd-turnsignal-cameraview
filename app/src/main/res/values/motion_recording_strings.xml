@@ -115,4 +115,5 @@
     <string name="motion_archive_prev_month">"Previous month"</string>
     <string name="motion_archive_next_month">"Next month"</string>
     <string name="motion_limit_apply">"OK"</string>
+    <string name="motion_archive_read_required">Allow BYD Extend to read storage in system settings to view recordings and storage usage.</string>
 </resources>

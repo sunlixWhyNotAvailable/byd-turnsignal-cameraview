@@ -1,11 +1,15 @@
 package com.byd.extend.ui.motion
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.core.content.ContextCompat
 import coil3.ImageLoader
 import coil3.memory.MemoryCache
 import com.byd.extend.MotionConfig
@@ -35,6 +39,17 @@ internal class MotionArchiveState private constructor(context: Context) : Closea
     private val refreshMutex = Mutex()
     private val pendingThumbnailRefreshes = mutableStateMapOf<String, Long>()
     private var closed = false
+
+    private fun canReadArchive() = !motionStoragePermissionNeeds(Build.VERSION.SDK_INT).read ||
+        ContextCompat.checkSelfPermission(appContext, Manifest.permission.READ_EXTERNAL_STORAGE) ==
+            PackageManager.PERMISSION_GRANTED
+
+    var readGranted by mutableStateOf(canReadArchive())
+        private set
+
+    fun refreshReadPermission() {
+        readGranted = canReadArchive()
+    }
 
     var entries by mutableStateOf(emptyList<MotionMediaLibrary.Entry>())
         private set
@@ -96,6 +111,8 @@ internal class MotionArchiveState private constructor(context: Context) : Closea
 
     private suspend fun refreshSnapshotLocked(): Boolean {
         if (closed) return false
+        refreshReadPermission()
+        if (!readGranted) return false
         if (!hasSnapshot) loading = true
         val previousEntries = entries
         val hadSnapshot = hasSnapshot

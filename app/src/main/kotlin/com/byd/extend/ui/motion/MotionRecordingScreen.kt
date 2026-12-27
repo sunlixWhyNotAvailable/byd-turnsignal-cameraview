@@ -167,7 +167,7 @@ internal fun FormScope.MotionRecordingScreen(
         context.getSharedPreferences(MotionConfig.RECORDING_PREFS, Context.MODE_PRIVATE)
     }
     var options by remember(context) { mutableStateOf(RecordingOptions.from(MotionConfig.readEffective(context))) }
-    val stats = archiveState.stats
+    val stats = if (archiveState.readGranted) archiveState.stats else null
     var composition by rememberSaveable { mutableStateOf(false) }
     var microphoneGranted by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
@@ -257,16 +257,11 @@ internal fun FormScope.MotionRecordingScreen(
             setRecordingMode(mode)
             return
         }
-        val needs = motionStoragePermissionNeeds(Build.VERSION.SDK_INT)
-        val (read, write) = refreshStoragePermissions()
-        if (motionStoragePermissionsGranted(needs, read, write)) setRecordingMode(mode)
+        val missing = missingMotionStoragePermissions(context)
+        if (missing.isEmpty()) setRecordingMode(mode)
         else {
             pendingRecordingMode = mode
-            val missing = buildList {
-                if (needs.read && !read) add(Manifest.permission.READ_EXTERNAL_STORAGE)
-                if (needs.write && !write) add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-            }
-            recordingStoragePermissions.launch(missing.toTypedArray())
+            recordingStoragePermissions.launch(missing)
         }
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -372,7 +367,7 @@ internal fun FormScope.MotionRecordingScreen(
             }
             row("storage-hint") { Text(strings.motionText(R.string.motion_storage_hint), color = colors.muted, fontSize = 13.sp) }
             row("volumes") {
-                MotionStorageCards(stats, options, colors, strings,
+                MotionStorageCards(stats, options, colors, strings, archiveState.readGranted,
                     onInternalLimit = { save(options.copy(internalLimit = it)) },
                     onInternalKeep = { save(options.copy(internalKeepFree = it)) },
                     onInternalFree = { save(options.copy(internalFreeGb = it)) },
@@ -481,6 +476,7 @@ private fun MotionStorageCards(
     options: RecordingOptions,
     colors: UiPalette,
     strings: UiStrings,
+    readGranted: Boolean,
     onInternalLimit: (Int) -> Unit,
     onInternalKeep: (Boolean) -> Unit,
     onInternalFree: (Int) -> Unit,
@@ -508,8 +504,13 @@ private fun MotionStorageCards(
                 Text(strings.motionText(R.string.motion_storage_sd), color = colors.text, fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold)
             })
-            StoragePairRow({ MotionStorageStatus(internal, stats != null, colors, strings) },
-                { MotionStorageStatus(sd, stats != null, colors, strings) })
+            if (readGranted) {
+                StoragePairRow({ MotionStorageStatus(internal, stats != null, colors, strings) },
+                    { MotionStorageStatus(sd, stats != null, colors, strings) })
+            } else {
+                Text(strings.motionText(R.string.motion_archive_read_required), color = colors.yellow,
+                    fontSize = 13.sp, modifier = Modifier.padding(horizontal = 12.dp))
+            }
             StoragePairRow({ MotionStorageSummary(internal, colors, strings) },
                 { MotionStorageSummary(sd, colors, strings) })
             StoragePairRow({ MotionStorageBar(internal, options.enabled && (!options.sd || options.fallback),
@@ -830,10 +831,13 @@ internal fun MotionArchiveDialog(
                 }
                 ActionButton(strings.motionText(R.string.motion_close), colors = colors, onClick = onClose)
             }
-            if (!archiveState.hasSnapshot) {
+            if (!archiveState.readGranted || !archiveState.hasSnapshot) {
                 Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    Text(strings.motionText(if (loading) R.string.motion_storage_loading
-                        else R.string.motion_storage_unreadable), color = colors.muted,
+                    Text(strings.motionText(when {
+                        !archiveState.readGranted -> R.string.motion_archive_read_required
+                        loading -> R.string.motion_storage_loading
+                        else -> R.string.motion_storage_unreadable
+                    }), color = colors.muted,
                         fontSize = 15.sp, textAlign = TextAlign.Center)
                 }
             } else BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {

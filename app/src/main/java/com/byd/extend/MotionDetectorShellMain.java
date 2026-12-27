@@ -2191,6 +2191,17 @@ public final class MotionDetectorShellMain {
                 check.frames.motionObserved() ? "frames_motion" : "frames_clear",
                 "Two fresh frames processed", false);
         check.stage = MotionCheckupClient.RECORDING;
+        try {
+            String denial = MotionShellMediaContext.appStorageDenial(systemContext.getPackageManager(), appUid);
+            if (denial != null) {
+                completeCheck(check, MotionCheckupClient.NOT_CHECKED, "storage_permission", denial, true);
+                return;
+            }
+        } catch (Exception failure) {
+            logMotionError(check.id, "check_recording_permission", summary(failure), failure, 0L);
+            completeCheck(check, MotionCheckupClient.ERROR, "check_failed", summary(failure), true);
+            return;
+        }
         checkResult(check, MotionCheckupClient.RUNNING, "", "", false);
         control.removeCallbacks(check.timeout);
         control.postDelayed(check.timeout, Math.max(0L, check.deadline - SystemClock.elapsedRealtime()));

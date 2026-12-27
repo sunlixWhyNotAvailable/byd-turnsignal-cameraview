@@ -17,6 +17,7 @@
     <string name="motion_check_frames_clear">Fresh frames processed successfully. No motion detected — this is a normal result. Positive motion recognition has not been checked.</string>
     <string name="motion_check_frames_motion">Fresh frames processed; the detector reported motion. No warning was triggered.</string>
     <string name="motion_check_recording_ok">The temporary video was saved and deleted.</string>
+    <string name="motion_check_storage_required">Recording test skipped. Allow storage access for BYD Extend in system settings and run the check again.</string>
     <string name="motion_check_busy">Motion is already active or preparing. It was not interrupted. Try again after it finishes.</string>
     <string name="motion_check_power">This check is available only while the vehicle is on.</string>
     <string name="motion_check_cancelled">Check cancelled; unfinished stages remain unverified.</string>

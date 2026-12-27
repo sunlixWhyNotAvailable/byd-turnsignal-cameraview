@@ -17,6 +17,7 @@
     <string name="motion_check_frames_clear">新画面处理成功。未检测到移动属于正常结果，尚未验证实际移动识别。</string>
     <string name="motion_check_frames_motion">新画面已处理，检测器报告了移动。未触发警告。</string>
     <string name="motion_check_recording_ok">临时视频已保存并删除。</string>
+    <string name="motion_check_storage_required">已跳过录像测试。请在系统设置中允许 BYD Extend 访问存储空间，然后重新检查。</string>
     <string name="motion_check_busy">Motion 正在运行或准备中，未被中断。请在结束后重试。</string>
     <string name="motion_check_power">此检查仅在车辆开启时可用。</string>
     <string name="motion_check_cancelled">检查已取消；未完成的阶段仍未验证。</string>

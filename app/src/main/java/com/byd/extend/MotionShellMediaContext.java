@@ -71,24 +71,35 @@ final class MotionShellMediaContext implements AutoCloseable {
                 == PackageManager.PERMISSION_GRANTED;
     }
 
-    boolean hasAppPermission(String permission) {
-        // Package identity was UID-verified in the constructor. Query the package grant directly;
-        // never borrow the shell process's own permission result for the app's mic/storage gate.
-        return shellContext.getPackageManager().checkPermission(permission, OWNER_PACKAGE)
-                == PackageManager.PERMISSION_GRANTED;
+    // A declined app grant skips only the recording step, before the media bridge scans thumbnails.
+    static String appStorageDenial(PackageManager packages, int appUid) throws PackageManager.NameNotFoundException {
+        if (Build.VERSION.SDK_INT < 23 || Build.VERSION.SDK_INT > 32) return null;
+        if (packages.getPackageUid(OWNER_PACKAGE, 0) != appUid)
+            throw new SecurityException("Motion owner UID does not match package");
+        String read = appPermissionDenial(packages, Manifest.permission.READ_EXTERNAL_STORAGE);
+        return read != null ? read : appPermissionDenial(packages, Manifest.permission.WRITE_EXTERNAL_STORAGE);
     }
 
     String motionPermissionDenial(String permission) {
         if (!hasShellPermission(permission)) return "shell denied " + permission;
+        return appPermissionDenial(shellContext.getPackageManager(), permission);
+    }
+
+    private static String appPermissionDenial(PackageManager packages, String permission) {
         if (Manifest.permission.READ_EXTERNAL_STORAGE.equals(permission) && Build.VERSION.SDK_INT > 32
                 || Manifest.permission.WRITE_EXTERNAL_STORAGE.equals(permission) && Build.VERSION.SDK_INT > 28)
             return null;
-        return hasAppPermission(permission) ? null : OWNER_PACKAGE + " denied " + permission;
+        return hasAppPermission(packages, permission) ? null : OWNER_PACKAGE + " denied " + permission;
+    }
+
+    private static boolean hasAppPermission(PackageManager packages, String permission) {
+        return packages.checkPermission(permission, OWNER_PACKAGE) == PackageManager.PERMISSION_GRANTED;
     }
 
     boolean hasAppOemCleanupPermissions() {
-        return Build.VERSION.SDK_INT < 23 || (hasAppPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
-                && hasAppPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE));
+        PackageManager packages = shellContext.getPackageManager();
+        return Build.VERSION.SDK_INT < 23 || (hasAppPermission(packages, Manifest.permission.READ_EXTERNAL_STORAGE)
+                && hasAppPermission(packages, Manifest.permission.WRITE_EXTERNAL_STORAGE));
     }
 
     private static File validatePrivateDirectory(File directory) throws IOException {

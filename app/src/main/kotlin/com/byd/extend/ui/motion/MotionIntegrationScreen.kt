@@ -152,7 +152,10 @@ internal fun FormScope.MotionIntegrationScreen(
                 main.post { reloadSettings() }
         }
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) reloadSettings()
+            if (event == Lifecycle.Event.ON_RESUME) {
+                archiveState.refreshReadPermission()
+                reloadSettings()
+            }
         }
         val modePreferences = listOf(store.preferences,
             context.getSharedPreferences(MotionConfig.RECORDING_PREFS, Context.MODE_PRIVATE),
@@ -178,6 +181,10 @@ internal fun FormScope.MotionIntegrationScreen(
     var tab by remember(uiSession) { mutableIntStateOf(uiSession.motionCameraTab()) }
     var archiveRefreshKey by remember { mutableIntStateOf(0) }
     var checkupOpen by rememberSaveable { mutableStateOf(false) }
+    val checkupPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        archiveState.refreshReadPermission()
+        checkupOpen = true
+    }
     val chargeState = rememberCameraChargeState(context)
     val battery: @Composable () -> Unit = {
         CameraChargeSettingsSection(colors, strings, chargeState, enabled = anyModeEnabled)
@@ -189,8 +196,10 @@ internal fun FormScope.MotionIntegrationScreen(
             archiveState.archiveOpen = false
         }
     }
-    LaunchedEffect(lifecycle, archiveState, archiveState.archiveOpen, archivePlayerOpen, tab, archiveRefreshKey) {
-        if ((tab != 1 && !archiveState.archiveOpen) || archivePlayerOpen) return@LaunchedEffect
+    LaunchedEffect(lifecycle, archiveState, archiveState.readGranted, archiveState.archiveOpen,
+        archivePlayerOpen, tab, archiveRefreshKey) {
+        if (!archiveState.readGranted || (tab != 1 && !archiveState.archiveOpen) || archivePlayerOpen)
+            return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             archiveState.refreshSnapshot()
             while (isActive) {
@@ -228,7 +237,10 @@ internal fun FormScope.MotionIntegrationScreen(
         }
     }
     row("camera-checkup") {
-        MotionCheckupSection(colors, strings, parkedBatteryNotice = tab != 2) { checkupOpen = true }
+        MotionCheckupSection(colors, strings, parkedBatteryNotice = tab != 2) {
+            val missing = missingMotionStoragePermissions(context)
+            if (missing.isEmpty()) checkupOpen = true else checkupPermissions.launch(missing)
+        }
         Spacer(Modifier.height(12.dp))
     }
     row("camera-tabs") {
@@ -358,7 +370,10 @@ internal fun FormScope.MotionIntegrationScreen(
     CompositionLocalProvider(LocalMotionCameraHost provides cameraHost) {
         MotionRecordingScreen(colors, strings, archiveState, showContent = tab == 1, battery = battery,
             detectorAvailable = detectorAvailable,
-            onArchiveRefresh = { archiveRefreshKey++ })
+            onArchiveRefresh = {
+                archiveState.refreshReadPermission()
+                archiveRefreshKey++
+            })
     }
     if (tab == 2) CameraViewingScreen(colors, strings, chargeState)
 

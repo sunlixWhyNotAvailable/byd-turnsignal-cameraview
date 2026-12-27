@@ -91,6 +91,19 @@ internal fun motionStoragePermissionNeeds(apiLevel: Int) = MotionStoragePermissi
     write = apiLevel in 23..28,
 )
 
+internal fun missingMotionStoragePermissions(apiLevel: Int, granted: (String) -> Boolean): Array<String> {
+    val needs = motionStoragePermissionNeeds(apiLevel)
+    return buildList {
+        if (needs.read && !granted(Manifest.permission.READ_EXTERNAL_STORAGE)) add(Manifest.permission.READ_EXTERNAL_STORAGE)
+        if (needs.write && !granted(Manifest.permission.WRITE_EXTERNAL_STORAGE)) add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+    }.toTypedArray()
+}
+
+internal fun missingMotionStoragePermissions(context: Context) =
+    missingMotionStoragePermissions(Build.VERSION.SDK_INT) {
+        ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+    }
+
 internal fun motionStoragePermissionsGranted(
     needs: MotionStoragePermissionNeeds,
     readGranted: Boolean,
@@ -99,14 +112,8 @@ internal fun motionStoragePermissionsGranted(
 
 /** Java bridge for the same permission range used by the recording UI before enabling capture. */
 @JvmName("motionRecordingStoragePermissionGranted")
-fun motionRecordingStoragePermissionGranted(context: Context): Boolean {
-    val needs = motionStoragePermissionNeeds(Build.VERSION.SDK_INT)
-    val read = !needs.read || ContextCompat.checkSelfPermission(
-        context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-    val write = !needs.write || ContextCompat.checkSelfPermission(
-        context, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-    return motionStoragePermissionsGranted(needs, read, write)
-}
+fun motionRecordingStoragePermissionGranted(context: Context): Boolean =
+    missingMotionStoragePermissions(context).isEmpty()
 
 internal fun motionArchiveDateRange(from: LocalDate, to: LocalDate, zone: ZoneId): MotionArchiveBounds? {
     if (from.isAfter(to)) return null

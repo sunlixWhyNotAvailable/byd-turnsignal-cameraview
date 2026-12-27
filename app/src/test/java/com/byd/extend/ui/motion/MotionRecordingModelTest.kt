@@ -5,6 +5,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
+import android.Manifest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -134,6 +135,16 @@ class MotionRecordingModelTest {
         assertEquals(listOf("sd-new", "sd-earlier"), motionArchiveProject(
             afterSnapshotDelete, MotionArchiveStorageFilter.SD, "tablet", setOf("sd-a"), bounds, oldestFirst = false,
         ))
+    }
+
+    @Test fun recordingAndCheckupRequestOnlyMissingStoragePermissions() {
+        val read = Manifest.permission.READ_EXTERNAL_STORAGE
+        val write = Manifest.permission.WRITE_EXTERNAL_STORAGE
+        assertEquals(listOf(read, write), missingMotionStoragePermissions(28) { false }.toList())
+        assertEquals(listOf(write), missingMotionStoragePermissions(28) { it == read }.toList())
+        assertEquals(listOf(read), missingMotionStoragePermissions(31) { false }.toList())
+        assertTrue(missingMotionStoragePermissions(32) { it == read }.isEmpty())
+        assertTrue(missingMotionStoragePermissions(33) { error("No legacy permission expected") }.isEmpty())
     }
 
     @Test fun recordingStoragePermissionsMatchApiRequirements() {

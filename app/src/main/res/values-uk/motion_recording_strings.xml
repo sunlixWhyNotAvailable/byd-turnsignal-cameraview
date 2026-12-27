@@ -115,4 +115,5 @@
     <string name="motion_archive_prev_month">"Попередній місяць"</string>
     <string name="motion_archive_next_month">"Наступний місяць"</string>
     <string name="motion_limit_apply">"Ок"</string>
+    <string name="motion_archive_read_required">Щоб переглянути записи й обсяг зайнятого місця, дозвольте BYD Extend читати файли в системних налаштуваннях.</string>
 </resources>

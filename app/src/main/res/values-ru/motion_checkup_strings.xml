@@ -17,6 +17,7 @@
     <string name="motion_check_frames_clear">Свежие кадры успешно обработаны. Движение не обнаружено — это нормальный результат. Распознавание реального движения ещё не проверено.</string>
     <string name="motion_check_frames_motion">Свежие кадры обработаны; детектор сообщил о движении. Предупреждение не запускалось.</string>
     <string name="motion_check_recording_ok">Временное видео сохранено и удалено.</string>
+    <string name="motion_check_storage_required">Запись пропущена. Разрешите BYD Extend доступ к хранилищу в системных настройках и повторите проверку.</string>
     <string name="motion_check_busy">Motion уже работает или готовится. Его работа не прервана. Повторите проверку после завершения.</string>
     <string name="motion_check_power">Эта проверка доступна только на включённом авто.</string>
     <string name="motion_check_cancelled">Проверка отменена; незавершённые этапы остаются непроверенными.</string>
