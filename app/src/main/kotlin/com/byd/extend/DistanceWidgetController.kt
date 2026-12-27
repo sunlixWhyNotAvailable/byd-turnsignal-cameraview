@@ -358,6 +358,12 @@ class DistanceWidgetController internal constructor(
             "waiting", waitingForConditions))
     }
     private fun reconcile() {
+        if (!settings.enabled && editor == null && !preview && displayManager != null) {
+            displayManager?.unregisterDisplayListener(displayListener)
+            displayManager = null
+            displayCached = false
+            cachedDisplay = null
+        }
         schedulePreparation()
         val next = settings.distanceDemand(powerOn, appVisible || tabletHidden, preview && !tabletHidden)
         if (demand != next) {

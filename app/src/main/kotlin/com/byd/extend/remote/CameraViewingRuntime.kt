@@ -83,7 +83,8 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
     private var snapshotRevision = 0L
     @Volatile private var listener: Consumer<JSONObject>? = null
     private var chargeObservation: AutoCloseable? = null
-    private var networkRegistered = false
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var chargeGeneration = 0L
     private var activeNetwork: Network? = null
     private var networkEpoch = 0L
         set(value) {
@@ -161,10 +162,11 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
     private fun egressReady(p: Profile): Boolean = if (p.method == "vdo") apn3.canStart() else apn3.tunnelReady()
     private fun recovered(p: Profile): Boolean = tunnelRecovered(p.method, p.retryOnNetwork, p.run != null,
         p.attemptPath, apn3.tunnelNetwork(), p.blockedIp, apn3::nativePinned)
-    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+    private fun newNetworkCallback() = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            CameraTunnelProvider.notifyNetworkChanged()
             execute {
+                if (networkCallback !== this) return@execute
+                CameraTunnelProvider.notifyNetworkChanged()
                 if (activeNetwork != network) {
                     activeNetwork = network
                     networkEpoch++
@@ -176,11 +178,15 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
             }
         }
         override fun onLost(network: Network) {
-            CameraTunnelProvider.notifyNetworkChanged()
-            execute { if (activeNetwork == network) { activeNetwork = null; networkEpoch++ } }
+            execute {
+                if (networkCallback !== this) return@execute
+                CameraTunnelProvider.notifyNetworkChanged()
+                if (activeNetwork == network) { activeNetwork = null; networkEpoch++ }
+            }
         }
         override fun onCapabilitiesChanged(network: Network, capabilities: android.net.NetworkCapabilities) {
             execute {
+                if (networkCallback !== this) return@execute
                 if (activeNetwork == network && networkValidated &&
                     (!capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
                      !capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED))) {
@@ -191,8 +197,9 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
             }
         }
         override fun onLinkPropertiesChanged(network: Network, properties: android.net.LinkProperties) {
-            CameraTunnelProvider.notifyNetworkChanged()
             execute {
+                if (networkCallback !== this) return@execute
+                CameraTunnelProvider.notifyNetworkChanged()
                 if (activeNetwork == network) profiles.values.forEach { it.run?.publisher?.networkChanged() }
                 retryStoppedProfiles(network, "link_properties")
             }
@@ -325,7 +332,12 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
         check(!shutdownRequested || operation == "shutdown") { "viewing_shutting_down" }
         try { when (operation) {
             "provision" -> provision(payload)
-            "configure" -> { presentation(payload); configure(payload.getBoolean("enabled")) }
+            "configure" -> {
+                val requested = payload.getBoolean("enabled")
+                if (!requested) configure(false)
+                presentation(payload)
+                if (requested) configure(true)
+            }
             "authorize", "reconnect" -> {
                 val profile = profile(payload)
                 require(!profile.pendingRevoke) { "revocation_pending" }
@@ -362,7 +374,7 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
                 if (profiles.values.none { it.run != null || it.startPending || it.retryOnNetwork || it.method in egressReconnect })
                     apn3.setViewingEnabled(false)
             }
-            "reconfigured" -> {
+                "reconfigured" -> if (enabled) {
                 observeCharge()
                 profiles.values.forEach { p -> p.run?.let { run ->
                 if (run.viewer && payload.optBoolean("restartVideo", true)) {
@@ -426,10 +438,7 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
             profiles[method] = p
         }
         require(profiles.keys == METHODS.toSet())
-        if (!networkRegistered) {
-            connectivity.registerDefaultNetworkCallback(networkCallback)
-            networkRegistered = true
-        }
+
         presentation(payload)
         configure(payload.getBoolean("enabled"))
     }
@@ -476,26 +485,58 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
         }
     }
 
-    private fun observeCharge() {
+    private fun stopChargeObservation() {
+        chargeGeneration++
+        chargeSnapshot = ViewerBatteryStatus(null, 0L)
         chargeObservation?.close()
         chargeObservation = null
-        chargeSnapshot = ViewerBatteryStatus(null, 0L)
+    }
+
+    private fun observeCharge() {
+        stopChargeObservation()
+        val generation = chargeGeneration
         chargeObservation = RemoteCameraPreparation.observeCharge(context) { value ->
-            chargeSnapshot = ViewerBatteryStatus(value, SystemClock.elapsedRealtime())
-            execute { chargeChanged(value) }
+            val observed = SystemClock.elapsedRealtime()
+            execute {
+                if (enabled && generation == chargeGeneration) {
+                    chargeSnapshot = ViewerBatteryStatus(value, observed)
+                    chargeChanged(value)
+                }
+            }
         }
     }
 
+    private fun stopNetworkObserver() {
+        networkCallback?.let { connectivity.unregisterNetworkCallback(it) }
+        networkCallback = null
+        activeNetwork = null
+        networkValidated = false
+        networkProperties = null
+    }
+
     private fun configure(value: Boolean) {
+        if (value && networkCallback == null) {
+            val callback = newNetworkCallback()
+            connectivity.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        }
         enabled = value
         if (!value) egressReconnect.clear()
         apn3.setViewingEnabled(value)
         for (p in profiles.values) {
             try {
-                if (!enabled) stop(p, awaitNetworkClose = true)
+                if (!enabled) {
+                    if (p.phase != "revoking") stop(p, awaitNetworkClose = true)
+                }
                 else if (!p.pendingRevoke && (p.authorized || p.config.optBoolean("legacyIdentity")) && p.run == null)
                     connect(p, false)
             } catch (failure: Exception) { failed(p, failure) }
+        }
+        if (!enabled) {
+            try { stopChargeObservation() }
+            catch (e: Exception) { CameraViewingDiagnostics.failure("charge_cleanup", "shared", e) }
+            try { stopNetworkObserver() }
+            catch (e: Exception) { CameraViewingDiagnostics.failure("network_cleanup", "shared", e) }
         }
     }
 
@@ -1463,13 +1504,10 @@ class CameraViewingRuntime(private val context: Context, directory: File, ownerU
                         if (primary == null) failure = error else primary.addSuppressed(error)
                     }
                 }
-                cleanup("close charge observation") { chargeObservation?.close(); chargeObservation = null }
+                cleanup("close charge observation") { stopChargeObservation() }
                 cleanup("close archive") { if (archiveDelegate.isInitialized()) archive.close() }
                 cleanup("close mode settings") { modeSettings.close() }
-                cleanup("unregister network callback") {
-                    if (networkRegistered) connectivity.unregisterNetworkCallback(networkCallback)
-                    networkRegistered = false
-                }
+                cleanup("unregister network callback") { stopNetworkObserver() }
                 failure?.let { throw it }
             }.get(30, TimeUnit.SECONDS)
         } catch (failure: Throwable) {

@@ -100,6 +100,24 @@ public final class WeatherRuntime {
     private PrerequisiteState waitState = PrerequisiteState.READY;
     private final WeatherLocationMonitor locationMonitor;
     private String selectedSource = "none";
+    private final SourceWindow sourceWindow = new SourceWindow();
+
+    static final class SourceWindow {
+        private long due;
+        private boolean seenFix;
+
+        long change(long now, boolean hasFix, boolean manual) {
+            boolean first = !seenFix && hasFix;
+            seenFix |= hasFix;
+            if (manual || first) due = 0;
+            else if (due == 0) due = now + 1_500L;
+            return Math.max(0L, due - now);
+        }
+
+        boolean waiting() { return due != 0; }
+        void finish() { due = 0; }
+        void reset() { finish(); seenFix = false; }
+    }
     private volatile Call activeCall;
     private final OkHttpClient http = new OkHttpClient.Builder()
             .connectTimeout(CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
@@ -159,7 +177,10 @@ public final class WeatherRuntime {
             emit("weather_vehicle_power", "known", known, "off", off,
                     "suspended", !vehiclePower.allowsRequests());
             locationMonitor.setActive(started && enabled && vehiclePower.allowsRequests());
-            if (!vehiclePower.allowsRequests()) selectedSource = "none";
+            if (!vehiclePower.allowsRequests()) {
+                selectedSource = "none";
+                sourceWindow.reset();
+            }
             if (vehiclePower.allowsRequests()) {
                 if (started && enabled) scheduleLocked(0L);
             } else {
@@ -187,7 +208,10 @@ public final class WeatherRuntime {
             boolean changed = enabled != nowEnabled;
             enabled = nowEnabled;
             locationMonitor.setActive(started && enabled && vehiclePower.allowsRequests());
-            if (!enabled) selectedSource = "none";
+            if (!enabled) {
+                selectedSource = "none";
+                sourceWindow.reset();
+            }
             cancelScheduledLocked();
             if (!nowEnabled) {
                 cancelledCallback = requestPending ? pendingCallback : activeCallback;
@@ -219,7 +243,15 @@ public final class WeatherRuntime {
     /** Queues one request. A second request while one is active is deliberately ignored. */
     public boolean requestNow(String reason, ResultCallback callback) {
         synchronized (stateLock) {
-            if (!started || !enabled || !vehiclePower.allowsRequests() || inFlight || requestPending) return false;
+            if (!started || !enabled || !vehiclePower.allowsRequests() || inFlight) return false;
+            if (requestPending) {
+                if (!sourceWindow.waiting() || "scheduled".equals(reason)) return false;
+                // A manual refresh takes the pending automatic slot.
+                generation++;
+                cancelActiveLocked();
+                clearPendingLocked();
+                sourceWindow.finish();
+            }
             cancelScheduledLocked();
             requestPending = true;
             locationAttempt.clear();
@@ -243,6 +275,7 @@ public final class WeatherRuntime {
             started = false;
             enabled = false;
             generation++;
+            sourceWindow.reset();
             cancelScheduledLocked();
             clearPendingLocked();
             cancelActiveLocked();
@@ -566,6 +599,7 @@ public final class WeatherRuntime {
             if (!selectedSource.equals(selection.source)) {
                 selectedSource = selection.source;
                 ResultCallback callback = requestPending ? pendingCallback : activeCallback;
+                long delay = sourceWindow.change(SystemClock.elapsedRealtime(), selection.fix != null, callback != null);
                 activeCallback = null;
                 generation++;
                 cancelScheduledLocked();
@@ -575,6 +609,18 @@ public final class WeatherRuntime {
                 pendingGeneration = generation;
                 pendingReason = "location_source_changed";
                 pendingCallback = callback;
+                if (delay > 0) {
+                    long owner = generation;
+                    activeFuture = executor.schedule(() -> {
+                        synchronized (stateLock) {
+                            if (!isCurrent(owner) || !requestPending) return;
+                            sourceWindow.finish();
+                            queuePrerequisiteCheckLocked("location");
+                        }
+                    }, delay, TimeUnit.MILLISECONDS);
+                    return;
+                }
+                sourceWindow.finish();
             }
             if (requestPending) {
                 if (prerequisiteCheckQueued) prerequisiteRecheckRequested = true;
@@ -592,7 +638,7 @@ public final class WeatherRuntime {
     }
     private void queuePrerequisiteCheckLocked(String trigger) {
         if (!started || !enabled || !vehiclePower.allowsRequests() || !requestPending || prerequisiteCheckQueued
-                || executor.isShutdown()) return;
+                || sourceWindow.waiting() || executor.isShutdown()) return;
         prerequisiteCheckQueued = true;
         final long requestGeneration = pendingGeneration;
         FutureTask<Void> task = new FutureTask<>(() -> {

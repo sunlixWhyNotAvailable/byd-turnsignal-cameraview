@@ -8,6 +8,21 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 public final class WeatherLocationSelectionTest {
+    @Test public void automaticChangesShareOneDeadlineAndManualAndFirstFixSkipIt() {
+        WeatherRuntime.SourceWindow window = new WeatherRuntime.SourceWindow();
+        assertEquals(0, window.change(100, true, false));
+        assertEquals(1500, window.change(200, true, false));
+        assertEquals(900, window.change(800, false, false));
+        assertEquals(100, window.change(1600, true, false));
+        assertEquals(0, window.change(1700, true, false));
+        window.finish();
+        assertEquals(1500, window.change(1800, true, false));
+        assertEquals(0, window.change(2000, true, true));
+        assertFalse(window.waiting());
+        window.reset();
+        assertEquals(0, window.change(2500, true, false));
+    }
+
     @Test public void vehiclePowerSuspendsUnknownAndOffAndDeduplicatesOn() {
         WeatherPowerState power = new WeatherPowerState();
         assertFalse(power.allowsRequests());

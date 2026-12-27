@@ -4,6 +4,44 @@ package com.byd.extend;
 final class CameraSourceDemand {
     private CameraSourceDemand() {}
 
+    static final int BLIND = 1, PARKING = 2, BSD = 4, GEAR = 8, STEERING = 16, DIAGNOSTICS = 32,
+            REVERSE = 64;
+    static final int SPEED = BLIND | PARKING;
+
+    static boolean needsBsd(int turnMode, boolean auto, int warning) {
+        return auto || turnMode == RearBlindSettings.WITH_OBJECT
+                || turnMode == RearBlindSettings.ALWAYS && warning != CameraShellProtocol.WARNING_MODE_OFF;
+    }
+
+    static boolean needsSteering(android.content.SharedPreferences settings) {
+        return settings.getBoolean(ReverseCameraController.PREF_ENABLED, false)
+                && (ReverseGuidanceSettings.isDirectionGuidelinesEnabled(settings, false)
+                || ReverseGuidanceSettings.isDirectionGuidelinesEnabled(settings, true)
+                || ReverseGuidanceSettings.isCameraShiftWithSteeringEnabled(settings, false)
+                || ReverseGuidanceSettings.isCameraShiftWithSteeringEnabled(settings, true));
+    }
+
+    static boolean needsPanorama(android.content.SharedPreferences settings) {
+        return RearBlindSettings.enabled(settings)
+                || settings.getBoolean(BlindSpotOverlayController.PREF_FRONT_ENABLED, false)
+                || settings.getBoolean(ReverseCameraController.PREF_ENABLED, false)
+                || RearviewMirrorSettings.enabled(settings);
+    }
+
+    static int telemetry(android.content.SharedPreferences settings, boolean allowed,
+            boolean parking, boolean diagnostic) {
+        int demand = diagnostic ? DIAGNOSTICS | BSD | GEAR | STEERING : 0;
+        if (!allowed) return demand;
+        if (parking) demand |= PARKING;
+        if (RearBlindSettings.enabled(settings)
+                || settings.getBoolean(BlindSpotOverlayController.PREF_FRONT_ENABLED, false)) demand |= BLIND;
+        if (needsBsd(RearBlindSettings.turnMode(settings), RearBlindSettings.autoShow(settings),
+                BlindSpotOverlayController.readWarningMode(settings))) demand |= BSD;
+        if (settings.getBoolean(ReverseCameraController.PREF_ENABLED, false)) demand |= GEAR | REVERSE;
+        if (needsSteering(settings)) demand |= STEERING;
+        return demand;
+    }
+
     /** Startup is permissive; only five completed failed GETs release a confirmed OFF. */
     static final class PowerGate {
         static final class Snapshot {

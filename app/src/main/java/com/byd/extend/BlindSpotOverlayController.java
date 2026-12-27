@@ -1595,7 +1595,7 @@ final class BlindSpotOverlayController {
                             oemPanoramaKnown, oemPanoramaVisible,
                             pane.profile.rear()
                                     ? rearPanoramaSuppression : frontPanoramaSuppression);
-            if (pane.profile.rear()) {
+            if (pane.profile.rear() && autoShow) {
                 boolean right = pane.profile.right();
                 boolean valid = right ? rightBsdValid : leftBsdValid;
                 int raw = valid ? (right ? rightBsdRaw : leftBsdRaw) : -1;
@@ -1616,6 +1616,10 @@ final class BlindSpotOverlayController {
                             "min_kph", minSpeed, "max_kph", maxSpeed, "hold_s", objectSeconds,
                             "show", show, "reason", reason);
                 }
+            } else if (pane.profile.rear() && pane.lastAutoRaw != Integer.MIN_VALUE) {
+                pane.objectHold.clear();
+                pane.lastAutoRaw = Integer.MIN_VALUE;
+                pane.lastAutoReason = null;
             }
             if (available) {
                 availableMask |= pane.profile.bit();

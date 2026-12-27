@@ -110,12 +110,30 @@ internal object DeveloperMailbox {
                 main.post { ready=true; schedule() }
             } catch(e: Exception) { failed("storage",e) }
         }
+    }
+
+    private var networkObserver: ConnectivityManager.NetworkCallback? = null
+    private fun observeNetwork(needed: Boolean) {
+        if (needed == (networkObserver != null)) return
+        val cm = ctx.getSystemService(ConnectivityManager::class.java)
         try {
-            ctx.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object: ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(n: Network) { main.post { networkChanged() } }
-            override fun onLost(n: Network) { main.post { networkChanged() } }
-            override fun onCapabilitiesChanged(n: Network,c: NetworkCapabilities) { main.post { networkChanged() } }
-        })
+            if (!needed) {
+                networkObserver?.let(cm::unregisterNetworkCallback)
+                networkObserver = null
+                connectedNetwork = null
+                networkOnline = false
+                return
+            }
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                private fun changed() = main.post { if (networkObserver === this) networkChanged() }
+                override fun onAvailable(network: Network) { changed() }
+                override fun onLost(network: Network) { changed() }
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) { changed() }
+            }
+            cm.registerDefaultNetworkCallback(callback)
+            networkObserver = callback
+            connectedNetwork = cm.activeNetwork
+            networkOnline = online()
         } catch (e: RuntimeException) { failed("wake-listeners",e) }
     }
     @JvmStatic fun runtime(value: Boolean) { runtimeAlive=value; schedule() }
@@ -148,6 +166,7 @@ internal object DeveloperMailbox {
         if (!initialized) return
         conditions.running = runtimeAlive || uiVisible
         val needed = conditions.running && (active || controlPending)
+        observeNetwork(needed)
         if (observingDisplay == needed) return
         observingDisplay = needed
         UpdateHintRuntime.get(ctx).observeMailDisplay(needed)

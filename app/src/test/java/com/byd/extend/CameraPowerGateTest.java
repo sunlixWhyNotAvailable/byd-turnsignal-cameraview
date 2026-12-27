@@ -4,6 +4,25 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class CameraPowerGateTest {
+    @Test public void camerasRequestOnlyTheirOwnTelemetry() {
+        CameraRuntimePreferences settings = new CameraRuntimePreferences();
+        assertEquals(0, CameraSourceDemand.telemetry(settings, true, false, false));
+        assertEquals(CameraSourceDemand.PARKING, CameraSourceDemand.telemetry(settings, true, true, false));
+        RearBlindSettings.setAutoShow(settings, true);
+        assertEquals(CameraSourceDemand.BSD | CameraSourceDemand.BLIND | CameraSourceDemand.PARKING,
+                CameraSourceDemand.telemetry(settings, true, true, false));
+        assertEquals(0, CameraSourceDemand.telemetry(settings, false, true, false));
+        int editor = CameraSourceDemand.telemetry(settings, true, false, true);
+        settings.edit().putBoolean(ReverseCameraController.PREF_ENABLED, true).apply();
+        assertTrue((editor & CameraSourceDemand.GEAR) != 0);
+        assertEquals(CameraSourceDemand.REVERSE,
+                editor ^ CameraSourceDemand.telemetry(settings, true, false, true));
+        assertTrue(CameraSourceDemand.needsBsd(RearBlindSettings.WITH_OBJECT, false, 0));
+        assertTrue(CameraSourceDemand.needsBsd(RearBlindSettings.ALWAYS, false, 1));
+        assertFalse(CameraSourceDemand.needsBsd(RearBlindSettings.ALWAYS, false, 0));
+        assertFalse(CameraSourceDemand.needsBsd(RearBlindSettings.OFF, false, 1));
+    }
+
     @Test public void startupUnknownAllowsAndConfirmedOffSurvivesFourFailedGets() {
         CameraSourceDemand.PowerGate gate = new CameraSourceDemand.PowerGate();
         assertEquals(0, gate.snapshot().revision);

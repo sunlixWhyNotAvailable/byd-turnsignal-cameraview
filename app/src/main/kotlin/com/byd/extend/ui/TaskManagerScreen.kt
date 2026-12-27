@@ -77,32 +77,47 @@ internal fun TaskManagerScreen(p: UiPalette, s: UiStrings, adbReady: Boolean) {
     var snapshot by remember { mutableStateOf(if (demo) TaskSnapshot(8, 8388608, List(40) {
         com.byd.extend.TaskPoint(it * 1000L, 250 + it % 5 * 10, 3025412, 43, it == 0)
     }, emptyList()) else null) }
-    var apps by remember { mutableStateOf(if (demo) listOf(
-        TaskRow("extend", "BYD Extend", 1201, 9, 74240, false, true),
-        TaskRow("system", "Android", 122, 32, 115712, true, false),
-    ) else emptyList()) }
+    val mb = s.resource(R.string.tasks_mb)
+    var received by remember { mutableStateOf(snapshot) }
+    var apps by remember { mutableStateOf(emptyList<TaskRow>()) }
     var orderedAt by remember { mutableStateOf(emptyList<TaskRow>()) }
     var failed by remember { mutableStateOf(false) }
 
-    LaunchedEffect(adbReady, paused, lifecycle, packages) {
+    LaunchedEffect(received, packages, s.locale, mb) {
+        val sample = received ?: return@LaunchedEffect
+        try {
+            val updated = withContext(Dispatchers.IO) {
+                val groups = if (demo) listOf(
+                    TaskRow("extend", "BYD Extend", 1201, 9, 74240, false, true),
+                    TaskRow("system", "Android", 122, 32, 115712, true, false)
+                ) else taskGroups(sample.processes, packages.own, packages::lookup)
+                groups.map { it.formatted(s.locale, mb) }
+            }
+            if (received !== sample) return@LaunchedEffect
+            snapshot = sample
+            apps = updated
+            if (orderedAt.isEmpty() || (!touching && !list.isScrollInProgress && !list.canScrollBackward &&
+                    apps.none { it.key in expanded && it.visibleIn(filter) })) orderedAt = apps
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CameraViewingDiagnostics.failure("prepare_rows", "task_monitor", e)
+            failed = true
+        }
+    }
+
+    LaunchedEffect(adbReady, paused, lifecycle) {
         if (demo || !adbReady || paused) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             TaskMonitorLink.attached.collectLatest { helper ->
                 failed = false
                 snapshot = null
+                received = null
                 if (helper == null) return@collectLatest
                 val receiver = TaskReceiver()
                 try {
                     withContext(Dispatchers.IO) { TaskMonitorLink.watch(helper, true, receiver) }
-                    for (sample in receiver.snapshots) {
-                        val updated = withContext(Dispatchers.IO) {
-                            taskGroups(sample.processes, packages.own, packages::lookup)
-                        }
-                        snapshot = sample
-                        apps = updated
-                        if (orderedAt.isEmpty() || (!touching && !list.isScrollInProgress && !list.canScrollBackward &&
-                            apps.none { it.key in expanded && it.visibleIn(filter) })) orderedAt = apps
-                    }
+                    for (sample in receiver.snapshots) received = sample
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -216,8 +231,7 @@ internal fun TaskManagerScreen(p: UiPalette, s: UiStrings, adbReady: Boolean) {
                 }, state = list) {
                     items(rows, key = { it.second.key }) { (app, row) ->
                         val open = app.key in expanded
-                        val ram = if (row.ram < 0) "—" else "${(row.ram / 1024.0).roundToInt()} ${s.resource(R.string.tasks_mb)}"
-                        TaskLine(app, row, packages, open, percent(row.cpu), ram, p, s) {
+                        TaskLine(app, row, packages, open, row.cpuText, row.ramText, p, s) {
                             expanded = if (open) expanded - app.key else expanded + app.key
                         }
                     }

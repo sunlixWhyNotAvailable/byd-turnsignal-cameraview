@@ -67,6 +67,7 @@ final class FixedBydTelemetryManager {
     private final Object managerListener;
     private final Map<Long, Client> clients = new LinkedHashMap<>();
     private final Map<Integer, Set<Integer>> enabled = new LinkedHashMap<>();
+    private Map<Integer, int[]> requested = java.util.Collections.emptyMap();
     private long nextId;
     private boolean registered;
 
@@ -165,7 +166,9 @@ final class FixedBydTelemetryManager {
                 register.invoke(manager, managerListener);
                 registered = true;
             }
-            enableMissing(union());
+            Map<Integer, int[]> fields = union();
+            enableMissing(fields);
+            requested = fields;
             client.active = true;
         } catch (Exception failure) {
             Client removed = clients.remove(id);
@@ -188,6 +191,8 @@ final class FixedBydTelemetryManager {
     private synchronized void unsubscribe(long id) {
         Client removed = clients.remove(id);
         if (removed == null) return;
+        removed.active = false;
+        requested = union();
         disableUnownedDevices(devices(removed));
         if (clients.isEmpty() && registered) {
             try { unregister.invoke(manager, managerListener); } catch (Exception ignored) {}
@@ -197,6 +202,11 @@ final class FixedBydTelemetryManager {
 
     private synchronized void dispatchCallback(
             int device, int fid, Object value, long receivedMs) {
+        int[] fields = requested.get(device);
+        if (fields == null) return;
+        int index = 0;
+        while (index < fields.length && fields[index] != fid) index++;
+        if (index == fields.length) return;
         List<Client> snapshot = new ArrayList<>(clients.values());
         for (Client client : snapshot) {
             if (!client.active || !client.accepts(device, fid)) continue;

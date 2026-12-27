@@ -2,6 +2,7 @@ package com.byd.extend.ui
 
 import com.byd.extend.NO_READING
 import com.byd.extend.TaskProcess
+import kotlin.math.roundToInt
 
 internal enum class TaskColumn { Name, Pid, Cpu, Ram }
 
@@ -9,9 +10,16 @@ internal data class TaskApp(val uid: Int, val pkg: String, val title: String, va
 internal data class TaskRow(
     val key: String, val name: String, val pid: Int, val cpu: Int, val ram: Int,
     val system: Boolean, val own: Boolean, val pkg: String? = null,
-    val children: List<TaskRow> = emptyList()
+    val children: List<TaskRow> = emptyList(),
+    val cpuText: String = "—", val ramText: String = "—"
 ) {
     fun visibleIn(filter: Int) = filter == 0 || system == (filter == 2)
+
+    fun formatted(locale: java.util.Locale, mb: String): TaskRow = copy(
+        cpuText = if (cpu < 0) "—" else String.format(locale, "%.1f%%", cpu / 10.0),
+        ramText = if (ram < 0) "—" else "${(ram / 1024.0).roundToInt()} $mb",
+        children = children.map { it.formatted(locale, mb) }
+    )
 }
 
 internal fun taskGroups(processes: List<TaskProcess>, own: TaskApp, lookup: (Int) -> List<TaskApp>): List<TaskRow> {

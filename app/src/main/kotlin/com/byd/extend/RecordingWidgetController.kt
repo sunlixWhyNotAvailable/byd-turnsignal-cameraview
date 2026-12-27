@@ -23,6 +23,7 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
     private var stopped = false
     private val writes = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val displayManager = context.getSystemService(DisplayManager::class.java)
+    private var observingDisplay = false
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(id: Int) = render()
         override fun onDisplayRemoved(id: Int) = render()
@@ -100,7 +101,7 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
         stopped = true
         try { hideWindows(); windows.close() }
         finally {
-            try { displayManager.unregisterDisplayListener(displayListener) }
+            try { if (observingDisplay) displayManager.unregisterDisplayListener(displayListener) }
             finally { writes.shutdown() }
         }
     } }
@@ -140,7 +141,7 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
             if (menuAttached) { remove(menuContent, "menu_close"); menuAttached = false }
         }) { next -> closeMenu(); select(next) }
         installTouch()
-        displayManager.registerDisplayListener(displayListener, main)
+
     }
     private fun strings() = AppLanguage.localizedContext(context, AppLanguage.read(context.settings)).resources
     private fun dp(value: Float) = (value * resources.displayMetrics.density).roundToInt()
@@ -169,6 +170,12 @@ internal class RecordingWidgetController(private val context: CameraRuntimeConte
 
     private fun render() {
         val widget = widgetSettings
+        val needed = !stopped && widget.enabled && powerOn
+        if (needed != observingDisplay) {
+            if (needed) displayManager.registerDisplayListener(displayListener, main)
+            else displayManager.unregisterDisplayListener(displayListener)
+            observingDisplay = needed
+        }
         val display = context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
         val visible = powerOn && !tabletHidden && !stopped && widget.enabled && !widget.hidden && !editing && CameraRuntimeContext.overlayAllowed(context)
             && context.getSystemService(PowerManager::class.java).isInteractive && display?.state == Display.STATE_ON

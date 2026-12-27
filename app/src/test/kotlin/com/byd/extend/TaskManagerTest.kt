@@ -14,6 +14,19 @@ import org.robolectric.annotation.Config
 class TaskManagerTest {
     private val extend = TaskApp(10119, "com.byd.extend", "BYD Extend", false)
 
+    @Test fun formatsBothRowsWithoutChangingNumericMetrics() {
+        val row = com.byd.extend.ui.TaskRow("a", "A", 2, 19, 1536, false, true)
+        val group = row.copy(children = listOf(row.copy(cpu = -1, ram = -1)))
+        val formatted = group.formatted(java.util.Locale.GERMANY, "MB")
+        assertEquals("1,9%", formatted.cpuText)
+        assertEquals("2 MB", formatted.ramText)
+        assertEquals("—", formatted.children.single().cpuText)
+        assertEquals("—", formatted.children.single().ramText)
+        assertEquals("1.9%", formatted.formatted(java.util.Locale.US, "MB").cpuText)
+        assertEquals(1536, formatted.ram)
+        assertEquals(19, formatted.cpu)
+    }
+
     @Test fun normalizesCountersAcrossAllCoresAndRejectsReusedPids() {
         // Consecutive eight-core SL06 samples. Idle includes iowait.
         val start = CpuTicks(143938107, 55072227 + 88794L)

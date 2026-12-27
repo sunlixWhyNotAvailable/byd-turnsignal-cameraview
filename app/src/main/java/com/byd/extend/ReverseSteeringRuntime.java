@@ -44,6 +44,7 @@ final class ReverseSteeringRuntime {
     private byte[] pendingCallbackBytes;
     private long pendingCallbackReceivedMs;
     private boolean callbackPosted;
+    private volatile int sourceEpoch;
     private Object[] pendingStateEvent;
     private boolean stateEventPosted;
 
@@ -62,8 +63,13 @@ final class ReverseSteeringRuntime {
     /** Model lookup belongs to the app UID; only fixed telemetry runs in this shell process. */
     void configure(ReverseSteeringModelConfig config) {
         synchronized (lifecycleLock) {
+            if (worker == null && !startRequested) {
+                modelConfig = config;
+                return;
+            }
             ensureWorkerLocked();
             worker.post(() -> {
+                if (config == null && modelConfig == null) return;
                 if (config != null && config.sameModel(modelConfig) && startedOnWorker) return;
                 resetSource();
                 modelConfig = config;
@@ -137,6 +143,7 @@ final class ReverseSteeringRuntime {
         try {
             telemetryManager = FixedBydTelemetryManager.get(context);
             try {
+                int epoch = ++sourceEpoch;
                 subscription = telemetryManager.subscribe(
                         new FixedBydTelemetryManager.Request[]{
                                 new FixedBydTelemetryManager.Request(SETTING_DEVICE_TYPE,
@@ -148,12 +155,12 @@ final class ReverseSteeringRuntime {
 
                             @Override public void onBytes(
                                     int device, int fid, byte[] value, long receivedMs) {
-                                queueCallback(fid, value, receivedMs);
+                                queueCallback(epoch, fid, value, receivedMs);
                             }
 
                             @Override public void onError(String reason, long receivedMs) {
                                 Handler target = worker;
-                                if (target != null) target.post(() -> listenerFailed(reason));
+                                if (target != null) target.post(() -> { if (sourceEpoch == epoch) listenerFailed(reason); });
                             }
                         });
                 callbackAvailable = true;
@@ -203,6 +210,12 @@ final class ReverseSteeringRuntime {
     private void resetSource() {
         Handler target = worker;
         if (target != null) target.removeCallbacks(reconcile);
+        synchronized (callbackLock) {
+            sourceEpoch++;
+            pendingCallbackBytes = null;
+            callbackPosted = false;
+            if (target != null) target.removeCallbacks(drainCallback);
+        }
         closeSubscription();
         telemetryManager = null;
         startedOnWorker = false;
@@ -292,11 +305,12 @@ final class ReverseSteeringRuntime {
         invalidate("listener_error", reason);
     }
 
-    private void queueCallback(int fid, byte[] bytes, long receivedMs) {
+    private void queueCallback(int epoch, int fid, byte[] bytes, long receivedMs) {
         Handler target;
         synchronized (lifecycleLock) { target = worker; }
         if (target == null) return;
         synchronized (callbackLock) {
+            if (sourceEpoch != epoch) return;
             pendingCallbackFid = fid;
             pendingCallbackBytes = bytes == null ? null : bytes.clone();
             pendingCallbackReceivedMs = receivedMs;

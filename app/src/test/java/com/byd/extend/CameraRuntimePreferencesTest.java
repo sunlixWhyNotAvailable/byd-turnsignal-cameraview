@@ -5,6 +5,21 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class CameraRuntimePreferencesTest {
+    @Test public void heartbeatAloneDoesNotChangeCameraSettings() {
+        Map<String, Object> before = Map.of("service_heartbeat_ms", 1L, "camera_enabled", true);
+        assertTrue(CameraRuntimeClient.changes(before, Map.of("camera_enabled", true)).isEmpty());
+        assertEquals(Map.of("camera_enabled", false), CameraRuntimeClient.changes(before,
+                Map.of("service_heartbeat_ms", 2L, "camera_enabled", false)));
+    }
+
+    @Test public void cropAndCalibrationWarmMeshesWithoutCellularOrHeartbeatChanges() {
+        assertTrue(CameraMeshPreparation.affectsMesh("direct_crop_left_width"));
+        assertTrue(CameraMeshPreparation.affectsMesh("parking_direct_crop_v1_left_height"));
+        assertTrue(CameraMeshPreparation.affectsMesh("camera_dewarp_v3_reverse_1_projection"));
+        assertFalse(CameraMeshPreparation.affectsMesh(MotionConfig.CELLULAR_MODE_PREF));
+        assertFalse(CameraMeshPreparation.affectsMesh("service_heartbeat_ms"));
+    }
+
     @Test public void firstAppSnapshotReplacesShellBootstrapDefaults() {
         CameraRuntimePreferences preferences = new CameraRuntimePreferences();
         preferences.edit().putInt("scale", 100).apply();

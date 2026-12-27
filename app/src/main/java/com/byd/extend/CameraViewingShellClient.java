@@ -159,6 +159,12 @@ public final class CameraViewingShellClient implements AutoCloseable {
 
     /** Apply a logging toggle only when its helper already exists; this never launches it. */
     public boolean configureDiagnosticsIfConnected(boolean enabled) throws Exception {
+        if (!attachIfRunning()) return false;
+        request("diagnostics", new JSONObject().put("extended", enabled));
+        return true;
+    }
+
+    public boolean attachIfRunning() throws Exception {
         synchronized (observerLock) {
             ShellCallback previousCallback;
             Listener listenerToRestore;
@@ -180,7 +186,7 @@ public final class CameraViewingShellClient implements AutoCloseable {
                 detach(previousCallback.owner, previousCallback);
             if (listenerToRestore != null) setListener(listenerToRestore);
         }
-        request("diagnostics", new JSONObject().put("extended", enabled));
+
         return true;
     }
 

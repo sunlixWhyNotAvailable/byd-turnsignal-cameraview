@@ -37,6 +37,15 @@ public final class ParkingRadarRuntime {
         running=true;
         for (Source source:sources) { source.recovery.start(); source.register(); }
     }); }
+    void refresh() {
+        dispatch(() -> {
+            if (!running) return;
+            for (Source source : sources) {
+                if (source.listener != null && source.device != null && source.read != null)
+                    source.readSnapshot(source.generation);
+            }
+        });
+    }
     public void stop() { dispatch(() -> {
         running=false;
         for (Source source:sources) source.stop("stopped");
@@ -61,6 +70,7 @@ public final class ParkingRadarRuntime {
         final int[] fids;
         Object device;
         volatile Object listener;
+        Method read;
         Method unregister;
         volatile long generation;
         volatile long failedGeneration;
@@ -115,21 +125,12 @@ public final class ParkingRadarRuntime {
                 });
                 Class<?> type=Class.forName(deviceClass);
                 device=getInstance(type);
-                Method read=type.getMethod("get",int[].class,Class.class);
+                read=type.getMethod("get",int[].class,Class.class);
                 Method register=findListenerMethod(device,"registerListener",true,listener);
                 unregister=findListenerMethod(device,"unregisterListener",false,listener);
                 register.invoke(device,listener,fids);
                 state.registered(family,token);
-                for (int fid:fids) {
-                    if (failedGeneration==token || generation!=token) break;
-                    long revision=state.revision(fid);
-                    try {
-                        int value=integerValue(read.invoke(device,new int[]{fid},Integer.TYPE));
-                        if (state.initialRead(fid,value,SystemClock.elapsedRealtime(),token,revision))
-                            received(token, fid, value);
-                    } catch (Throwable failure) { error("initial_get",this,fid,failure); }
-                }
-                publish();
+                readSnapshot(token);
                 if (failedGeneration!=token && (recovery.attempts() == 0 || DiagnosticLogPolicy.extended()))
                     events.accept("distance_radar_listener",new Object[]{"action","registered",
                         "family",family,"device_class",deviceClass,"generation",token,
@@ -137,6 +138,19 @@ public final class ParkingRadarRuntime {
                         "user",android.os.Process.myUid()/100000,"package",context.getPackageName()});
             } catch (Throwable failure) { fail("register",failure,token); }
         }
+        void readSnapshot(long token) {
+            for (int fid:fids) {
+                if (failedGeneration==token || generation!=token) break;
+                long revision=state.revision(fid);
+                try {
+                    int value=integerValue(read.invoke(device,new int[]{fid},Integer.TYPE));
+                    if (state.initialRead(fid,value,SystemClock.elapsedRealtime(),token,revision))
+                        received(token, fid, value);
+                } catch (Throwable failure) { error("initial_get",this,fid,failure); }
+            }
+            publish();
+        }
+
         boolean contains(int fid) { for (int value:fids) if (value==fid) return true; return false; }
         void fail(String operation,Throwable failure,long token) {
             if (!state.fail(family,token,operation+"_error")) return;

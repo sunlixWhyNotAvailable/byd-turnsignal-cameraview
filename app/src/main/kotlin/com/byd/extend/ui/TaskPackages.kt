@@ -16,6 +16,7 @@ internal class TaskPackages(context: Context) {
     private val icons = mutableMapOf<String, ImageBitmap>()
 
     @Suppress("DEPRECATION")
+    @Synchronized
     fun lookup(uid: Int): List<TaskApp> = known.getOrPut(uid) {
         try {
             manager.getPackagesForUid(uid).orEmpty().mapNotNull { pkg ->

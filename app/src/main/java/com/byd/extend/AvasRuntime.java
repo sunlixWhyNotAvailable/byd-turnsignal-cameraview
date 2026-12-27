@@ -186,6 +186,11 @@ final class AvasRuntime implements AutoCloseable {
         reportStatus();
     }
 
+    boolean hasExteriorSession() {
+        AvasAudioPlayer current = player;
+        return !closed && current != null && current.hasExteriorSession();
+    }
+
     void navigationVolumeChanged() {
         AvasAudioPlayer current = player;
         if (!closed && current != null) current.navigationVolumeChanged();
@@ -228,8 +233,7 @@ final class AvasRuntime implements AutoCloseable {
         lastMotionPowerSentAt = lastMotionLockSentAt = Long.MIN_VALUE;
         event("motion_telemetry_demand", "enabled", enabled);
         if (!started) return;
-        if (enabled) telemetryController.activateForMotion();
-        else updateTelemetry();
+        updateTelemetry(enabled);
     }
 
     synchronized void setCameraTelemetryEnabled(boolean enabled) {
@@ -238,8 +242,7 @@ final class AvasRuntime implements AutoCloseable {
         lastMotionPower = Integer.MIN_VALUE;
         lastMotionPowerSentAt = Long.MIN_VALUE;
         if (!started) return;
-        if (enabled) telemetryController.activateForMotion();
-        else updateTelemetry();
+        updateTelemetry(enabled);
     }
 
     String cameraPowerStateSnapshot() {
@@ -759,13 +762,15 @@ final class AvasRuntime implements AutoCloseable {
         }
     }
 
-    private synchronized void updateTelemetry() {
+    private void updateTelemetry() { updateTelemetry(false); }
+
+    private synchronized void updateTelemetry(boolean refresh) {
         if (!started || closed) return;
-        boolean enabled = motionTelemetryEnabled || cameraTelemetryEnabled || config.engine.enabled;
+        boolean enabled = motionTelemetryEnabled || config.engine.enabled;
         for (AvasConfig.Profile profile : config.profiles) enabled |= profile.enabled;
         MicrophoneSession microphone = microphoneSession;
         enabled |= microphone != null && !microphone.terminal();
-        if (enabled) telemetryController.activate();
+        if (enabled || cameraTelemetryEnabled) telemetryController.activate(!enabled, refresh);
         else telemetryController.deactivate();
     }
 
@@ -902,7 +907,7 @@ final class AvasRuntime implements AutoCloseable {
             moveAtomic(temporary, CONFIG);
             return true;
         } catch (Exception failure) {
-            event("avas_config_error", "operation", "save", "error", failure.toString());
+            event("avas_config_error", "operation", "save", "error", android.util.Log.getStackTraceString(failure));
             return false;
         } finally {
             if (temporary != null) {

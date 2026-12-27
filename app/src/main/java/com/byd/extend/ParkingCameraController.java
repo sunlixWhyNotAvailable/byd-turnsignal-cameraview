@@ -77,10 +77,14 @@ final class ParkingCameraController {
         evaluate();
     }
 
-    void acceptRadarSnapshot(ParkingRadarState.Snapshot snapshot) {
-        if (shutdown) return;
+    boolean enabled() { return potentialMask != 0; }
+
+    void acceptRadarSnapshot(ParkingRadarState.Snapshot snapshot, long since) {
+        if (shutdown || !enabled()) return;
         int[] values = snapshot.raw();
         boolean[] valid = snapshot.valid();
+        long[] received = snapshot.received();
+        for (int i = 0; i < valid.length; i++) valid[i] &= received[i] >= since;
         System.arraycopy(values, 0, radarRaw, 0, radarRaw.length);
         System.arraycopy(valid, 0, radarValid, 0, radarValid.length);
         evaluate();
@@ -141,6 +145,7 @@ final class ParkingCameraController {
         if (shutdown || event == null) return;
         try {
             String kind = event.optString("kind");
+            if (!enabled() && ("vehicle_state".equals(kind) || kind.startsWith("parking_radar_"))) return;
             long now = event.optLong("t_ms", SystemClock.elapsedRealtime());
             if ("parking_radar_snapshot".equals(kind)) {
                 applyRadarSnapshot(event, now);
@@ -418,12 +423,22 @@ final class ParkingCameraController {
     private void evaluate() {
         if (shutdown || closeRetryState.blocksEvaluation()) return;
         long now = SystemClock.elapsedRealtime();
-        potentialMask = potentialMask(rules);
+        if (!enabled()) {
+            speedValid = false;
+            desiredMask = 0;
+            resetRadarSession(false);
+            handler.removeCallbacks(retry);
+            handler.removeCallbacks(closeTick);
+        }
         if (potentialMask != lastPotentialMask) {
             lastPotentialMask = potentialMask;
             membershipGeneration++;
             if (attachedGroupMask != 0
                     && !closeParkingGroup("parking_membership_changed")) return;
+        }
+        if (!enabled()) {
+            closeParkingGroup("parking_disabled");
+            return;
         }
         desiredMask = policy.update(rules, maxSpeedKph,
                 radarRaw, radarValid,
@@ -449,11 +464,7 @@ final class ParkingCameraController {
                 pane.wantVisible = false;
             }
         }
-        if (potentialMask == 0) {
-            if (!closeParkingGroup("parking_disabled")) return;
-        } else {
-            attachParkingGroup();
-        }
+        attachParkingGroup();
         handler.removeCallbacks(closeTick);
         if (!shutdown) handler.postDelayed(closeTick, ParkingCameraTriggerPolicy.CLOSE_DELAY_MS);
     }
@@ -474,6 +485,7 @@ final class ParkingCameraController {
 
     private void reloadSettings() {
         rules = ParkingCameraSettings.readRules(settings);
+        potentialMask = potentialMask(rules);
         maxSpeedKph = ParkingCameraSettings.readMaxSpeed(settings);
         allowDuringReverse = ParkingCameraSettings.readAllowDuringReverse(settings);
     }

@@ -133,7 +133,17 @@ final class RearviewMirrorController {
         this.eventSink = eventSink;
         preferences = context.getSharedPreferences("settings", Context.MODE_PRIVATE);
         displays = context.getSystemService(DisplayManager.class);
-        if (displays != null) displays.registerDisplayListener(displayListener, handler);
+    }
+
+    private boolean observingDisplay;
+
+    private void observeDisplay() {
+        boolean needed = !shutdown && (requestId != 0 || stopping
+                || runtimeAllowed && RearviewMirrorSettings.enabled(preferences));
+        if (displays == null || observingDisplay == needed) return;
+        if (needed) displays.registerDisplayListener(displayListener, handler);
+        else displays.unregisterDisplayListener(displayListener);
+        observingDisplay = needed;
     }
 
     void attachHelper(CameraHelperMain.HelperBinder value) {
@@ -243,6 +253,7 @@ final class RearviewMirrorController {
     }
 
     private void evaluate() {
+        observeDisplay();
         boolean visibleDemand = wanted() && helper != null;
         if (!visibleDemand) {
             if (helper != null) helper.setMirrorSourceDemand(false, false);
@@ -579,6 +590,7 @@ final class RearviewMirrorController {
                             "error", failure.toString());
                 } finally {
                     stopping = false;
+                    observeDisplay();
                 }
             }
             boolean shouldReconcile = reconcileAfterStop;
@@ -610,7 +622,7 @@ final class RearviewMirrorController {
         recovery.clear();
         readiness.freshCycle();
         if (helper != null) helper.setMirrorSourceDemand(false, false);
-        if (displays != null) displays.unregisterDisplayListener(displayListener);
+        observeDisplay();
         stop("shutdown", false);
     }
 

@@ -121,7 +121,7 @@ final class ReverseCameraController {
         lastOwnSwitching = switchByGear();
         updateNativeDirection(sessionPolicy.raw, sessionPolicy.gearValid, "settings_changed");
         if (!enabled()) {
-            sessionPolicy.eligible = false;
+            clearGearSample();
             pendingAutomaticMode = -1;
             direction.reset();
             CameraHelperMain.HelperBinder activeHelper = helper;
@@ -141,6 +141,7 @@ final class ReverseCameraController {
         runtimeAllowed = allowed;
         updateNativeDirection(sessionPolicy.raw, sessionPolicy.gearValid, "vehicle_power");
         if (!allowed) {
+            clearGearSample();
             if (helper != null) helper.clearReverseSourceDemand();
             stop("vehicle_power_off", false);
         } else {
@@ -389,7 +390,15 @@ final class ReverseCameraController {
         }
     }
 
+    private void clearGearSample() {
+        gearValid = reverse = sessionPolicy.eligible = sessionPolicy.gearValid = false;
+        sessionPolicy.raw = -1;
+        sessionPolicy.gear = ReverseGearSessionPolicy.Gear.UNKNOWN;
+        steeringSample = ReverseSteeringSample.UNKNOWN;
+    }
+
     private void applySourceState(int raw, boolean valid, String source) {
+        if (!enabled() && activeRequestId == 0 && !stopping) return;
         updateSessionPolicy(raw, valid, source);
         evaluate();
     }

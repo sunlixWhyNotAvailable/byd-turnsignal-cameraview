@@ -48,6 +48,7 @@ final class BlindSpotWarningRuntime {
 
     void reportStatus() {
         runOnHandler(() -> {
+            if (!started) return;
             emit("bsd_listener_status", "ok", listenerHealthy,
                     "device", DEVICE_TYPE, "tx", TRANSACTION,
                     "left_fid", LEFT_FID, "right_fid", RIGHT_FID);
@@ -79,11 +80,11 @@ final class BlindSpotWarningRuntime {
                         if ("onDataChanged".equals(method.getName())) {
                             int fid = (Integer) getEventId.invoke(args[0]);
                             int raw = (Integer) getEventValue.invoke(args[0]);
-                            handler.post(() -> acceptValue(fid, raw, "callback"));
+                            handler.post(() -> { if (listener == proxy) acceptValue(fid, raw, "callback"); });
                         } else if ("onError".equals(method.getName())) {
                             int code = (Integer) args[0];
                             String message = String.valueOf(args[1]);
-                            handler.post(() -> listenerFailed(code + ": " + message));
+                            handler.post(() -> { if (listener == proxy) listenerFailed(code + ": " + message); });
                         }
                         return null;
                     });
@@ -126,10 +127,12 @@ final class BlindSpotWarningRuntime {
         } catch (Throwable failure) {
             error = summary(failure);
         }
+        listener = null;
         listenerHealthy = false;
         leftValid = false;
         rightValid = false;
         emit("bsd_listener_stopped", "unregistered", unregistered, "error", error);
+        emitState("stopped", -1);
     }
 
     private void readInitial(Class<?> deviceType, int fid) {

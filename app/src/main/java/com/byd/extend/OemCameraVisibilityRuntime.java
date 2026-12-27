@@ -99,6 +99,11 @@ final class OemCameraVisibilityRuntime {
         scheduleReconcile(false);
     }
 
+    void stop() {
+        stopped = true;
+        runOnHandler(this::stopOnHandler);
+    }
+
     /** Called only after the service has sealed its runtime queue. */
     void stopForTeardown() {
         stopped = true;
@@ -107,7 +112,7 @@ final class OemCameraVisibilityRuntime {
 
     /** Replays the cached edge for a newly attached controller callback. */
     void reportStatus() {
-        runOnHandler(() -> emitVisibility("status", ACTION_PANO));
+        runOnHandler(() -> { if (started && !stopped) emitVisibility("status", ACTION_PANO); });
     }
 
     private void scheduleReconcile(boolean startup) {

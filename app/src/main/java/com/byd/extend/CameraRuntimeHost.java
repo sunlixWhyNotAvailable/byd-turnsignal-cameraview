@@ -100,6 +100,12 @@ final class CameraRuntimeHost {
     private boolean vehiclePowerOff;
     private int vehiclePowerFailureCount;
     private final Runnable discoveryRetry = this::retryCameraDiscovery;
+    private volatile int telemetryDemand;
+    private boolean discoveryNeeded;
+    private boolean parkingRadar;
+    private long parkingSince;
+
+    int telemetryDemand() { return telemetryDemand; }
     private IBinder cameraEndpointFor(IBinder owner) { return new Binder() {
         @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
             if (Binder.getCallingUid() != appUid) throw new SecurityException("camera caller denied");
@@ -202,7 +208,7 @@ final class CameraRuntimeHost {
                     context.settings.updateFromClient(delta);
                     distance.settingsChanged();
                 }
-                if (settings.isEmpty() && ("parking".equals(scope) || "sync".equals(scope))) {
+                if (settings.isEmpty() && "sync".equals(scope)) {
                     reply.writeNoException();
                     reply.writeBundle(context.settings.updateFromClient(Bundle.EMPTY));
                     return operation;
@@ -290,8 +296,13 @@ final class CameraRuntimeHost {
                     helper.updateCameraChannels(context.settings.incomingChannels(settings, false, false));
                     context.overlayAllowed = flag;
                     Bundle unsaved = context.settings.updateFromClient(settings);
-                    recordingWidget.settingsChanged();
-                    CameraMeshPreparation.warmSettings(context);
+                    boolean recording = false, geometry = false;
+                    if (settings != null) for (String key : settings.keySet()) {
+                        recording |= key.startsWith("record_widget_") || AppLanguage.KEY.equals(key);
+                        geometry |= CameraMeshPreparation.affectsMesh(key);
+                    }
+                    if (recording) recordingWidget.settingsChanged();
+                    if (geometry) CameraMeshPreparation.warmSettings(context);
                     if (!"sync".equals(scope)) applySettings(scope);
                     return unsaved;
                 case ACK_SETTINGS: context.settings.acknowledge(settings); break;
@@ -385,6 +396,7 @@ final class CameraRuntimeHost {
                             });
                             worker.linkToDeath(motionDeath, 0);
                         }
+                    reconcileDiscovery();
                         if (operation == MOTION_BIND_WORKER) {
                             sendMotionBaseline(motionDisplay);
                         }
@@ -785,6 +797,7 @@ final class CameraRuntimeHost {
                 config.mirrorCabin);
         try {
             lifetime.start(this::initialize);
+                reconcileDiscovery();
             attachViewerExterior(output, requestId);
             viewerComposerExternal = true;
             viewerExteriorErrorReference = null;
@@ -812,6 +825,7 @@ final class CameraRuntimeHost {
                     if (externalFailure == null) {
                         try {
                             lifetime.start(this::initialize);
+                reconcileDiscovery();
                             attachViewerExterior(output, viewerRequestId);
                             viewerComposerExternal = true;
                         } catch (Throwable failure) {
@@ -1020,6 +1034,7 @@ final class CameraRuntimeHost {
         viewerDeath = null;
         viewerSession = null;
         viewerGeneration = 0;
+        reconcileDiscovery();
     }
 
     private void reportViewerCleanupFailure(String operation, Throwable failure) {
@@ -1080,6 +1095,7 @@ final class CameraRuntimeHost {
         catch (Exception error) { event("motion_detach_error", "error", error.toString()); }
         finishMotionWakeRecovery(retiringSession, retiringEpoch);
         motionWakeRecovery.clear();
+        reconcileDiscovery();
     }
 
     private void initializeForCaller(boolean motionBind) {
@@ -1112,7 +1128,8 @@ final class CameraRuntimeHost {
         post(() -> {
             if (!lifetime.stopped()) {
                 OemCameraApi.invalidateFailure();
-                discoverCamera();
+                discoveryNeeded = false;
+                reconcileDiscovery();
             }
         });
     }
@@ -1126,12 +1143,23 @@ final class CameraRuntimeHost {
         reverse = new ReverseCameraController(context, handler, helper::emitControllerEvent,
                 active -> { blind.setReversePriority(active); parking.setReversePriority(active); });
         mirror = new RearviewMirrorController(context, handler, this::event);
-        discoverCamera();
+
         updateCameraVisibility();
         applyVehiclePower();
         blind.attachHelper(helper); reverse.attachHelper(helper);
         parking.attachHelper(helper);
         mirror.attachHelper(helper);
+    }
+
+    private void reconcileDiscovery() {
+        boolean needed = !lifetime.stopped() && (motionWorker != null || viewerOwner != null
+                || vehiclePower.ordinaryAllowed() && (preview || visible || DiagnosticLogPolicy.extended()
+                || (telemetryDemand & (CameraSourceDemand.SPEED | CameraSourceDemand.GEAR)) != 0
+                || RearviewMirrorSettings.enabled(context.settings)));
+        if (needed == discoveryNeeded) return;
+        discoveryNeeded = needed;
+        if (needed) discoverCamera();
+        else handler.removeCallbacks(discoveryRetry);
     }
 
     private void discoverCamera() {
@@ -1145,7 +1173,7 @@ final class CameraRuntimeHost {
 
     private void retryCameraDiscovery() {
         handler.removeCallbacks(discoveryRetry);
-        if (!lifetime.stopped()
+        if (!lifetime.stopped() && discoveryNeeded
                 && helper.retryCameraDiscovery()
                 == CameraHelperMain.DiscoveryResult.RETRYABLE_FAILURE) {
             postDelayed(discoveryRetry, 3_000);
@@ -1208,8 +1236,23 @@ final class CameraRuntimeHost {
     }
 
     private void reconcileRadar() {
-        boolean needed = !lifetime.stopped() && (distanceRadarNeeded
-                || vehiclePower.ordinaryAllowed() && CameraHelperService.anyParkingEnabled(context.settings));
+        int next = lifetime.stopped() ? 0 : CameraSourceDemand.telemetry(context.settings,
+                vehiclePower.ordinaryAllowed(), parking != null && parking.enabled(),
+                preview || visible || DiagnosticLogPolicy.extended());
+        if (next != telemetryDemand) {
+            telemetryDemand = next;
+            platformSignal.accept(SETTINGS, next);
+        }
+        reconcileDiscovery();
+        boolean parkingNeeded = (next & CameraSourceDemand.PARKING) != 0;
+        if (parkingNeeded && !parkingRadar) {
+            parkingSince = android.os.SystemClock.elapsedRealtime();
+            if (radar != null) radar.refresh();
+        } else if (!parkingNeeded && parkingRadar && parking != null) {
+            parking.clearRadar();
+        }
+        parkingRadar = parkingNeeded;
+        boolean needed = !lifetime.stopped() && (distanceRadarNeeded || parkingNeeded);
         if (needed == (radar != null)) return;
         long epoch = ++radarEpoch;
         lastRadar = null;
@@ -1222,7 +1265,7 @@ final class CameraRuntimeHost {
                     handler::post, (snapshot, ignored) -> {
                         if (lifetime.stopped() || radarEpoch != epoch || radar == null) return;
                         lastRadar = snapshot;
-                        if (parking != null) parking.acceptRadarSnapshot(snapshot);
+                if (parkingRadar) parking.acceptRadarSnapshot(snapshot, parkingSince);
                         if (distanceRadarNeeded) distance.radarSnapshot(snapshot);
                     });
             radar = new ParkingRadarRuntime(distanceIdentity, new Handler(radarThread.getLooper()),
@@ -1281,6 +1324,8 @@ final class CameraRuntimeHost {
     }
 
     void acceptTelemetry(String line) {
+        if ((telemetryDemand & CameraSourceDemand.SPEED) == 0
+                && "vehicle_state".equals(DiagnosticLogPolicy.kind(line))) return;
         long received = DiagnosticLogPolicy.extended() ? android.os.SystemClock.elapsedRealtime() : 0;
         if (line != null && DiagnosticLogPolicy.diagnosticOnly(DiagnosticLogPolicy.kind(line))) return;
         JSONObject parsed = parseEvent(line);
@@ -1501,6 +1546,7 @@ final class CameraRuntimeHost {
     void loggingChanged() {
         distance.loggingChanged();
         post(() -> {
+            if (lifetime.started() && !lifetime.stopped()) reconcileRadar();
             try { sendMotion(new JSONObject().put("kind", "motion_logging")); }
             catch (org.json.JSONException error) { event("motion_telemetry_error", "error", error.toString()); }
         });
@@ -1552,6 +1598,9 @@ final class CameraRuntimeHost {
         if (event == null) {
             blind.acceptEvent(line); reverse.acceptEvent(line); parking.acceptEvent(line);
             mirror.acceptEvent(line);
+        } else if ("vehicle_state".equals(event.optString("kind"))) {
+            if ((telemetryDemand & CameraSourceDemand.BLIND) != 0) blind.acceptEvent(event, received);
+            if (parkingRadar && event.optLong("t_ms", 0) >= parkingSince) parking.acceptEvent(event);
         } else {
             blind.acceptEvent(event, received); reverse.acceptEvent(event); parking.acceptEvent(event);
             mirror.acceptEvent(event);

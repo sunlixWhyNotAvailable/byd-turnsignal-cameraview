@@ -207,7 +207,10 @@ public final class Apn3Network implements AutoCloseable {
     }
 
     @SuppressWarnings("deprecation")
+    private boolean registryRecoveryPending;
+
     private void initializeRegistry() throws Exception {
+        registryRecoveryPending = true;
         if (store == null) {
             processStart = processStart(Process.myPid());
             store = new Apn3Store(SHARED, boot, Apn3Network::secure);
@@ -260,6 +263,7 @@ public final class Apn3Network implements AutoCloseable {
             Files.delete(receipt.toPath());
         }
         recovery.recover();
+        registryRecoveryPending = false;
     }
     // Route I/O must never hold the configuration/scheduling monitor.
     private final Object routeLock = new Object();
@@ -304,14 +308,18 @@ public final class Apn3Network implements AutoCloseable {
         current = this;
     }
 
-    private void initialize() throws Exception {
-        if (setupComplete) return;
+    private void ensureDirectory() throws Exception {
         if (Process.myUid() != 2000) throw new SecurityException("APN3 requires shell UID 2000");
         Files.createDirectories(root.toPath());
         if (Files.isSymbolicLink(root.toPath()) || Os.stat(root.getPath()).st_uid != 2000)
             throw new SecurityException("Untrusted APN3 state directory");
         Os.chmod(root.getPath(), 0700);
         boot = read(new File("/proc/sys/kernel/random/boot_id"));
+    }
+
+    private void initialize() throws Exception {
+        if (setupComplete) return;
+        ensureDirectory();
         initializeRegistry();
         connectivity().registerNetworkCallback(new NetworkRequest.Builder().removeCapability(
                 NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(), callback);
@@ -341,6 +349,7 @@ public final class Apn3Network implements AutoCloseable {
         synchronized (diagnosticLock) {
             int previousMode = mode; long previousRequest = request;
             mode = value; request = generation; diagnosticRevision++;
+            if (value == 2 && (previousMode != value || previousRequest != generation)) status = "pending";
             configuration = "phase=received first=" + first + " previous_mode=" + previousMode
                     + " previous_generation=" + previousRequest + " " + diagnosticState();
         }
@@ -473,6 +482,26 @@ public final class Apn3Network implements AutoCloseable {
         timer = worker.schedule(this::reconcile, 0, TimeUnit.MILLISECONDS);
     }
 
+    private void stopObservers() {
+        setupComplete = false;
+        if (observer != null) { observer.stopWatching(); observer = null; }
+        if (displays != null) {
+            try { displays.unregisterDisplayListener(wake); }
+            catch (RuntimeException error) { failure("wake_cleanup", error); }
+            displays = null;
+        }
+        if (networkRegistered) {
+            try { connectivity.unregisterNetworkCallback(callback); }
+            catch (RuntimeException error) { failure("network_cleanup", error); }
+            networkRegistered = false;
+        }
+        if (powerSubscription != null) {
+            try { powerSubscription.close(); }
+            catch (RuntimeException failure) { failure("power_cleanup", failure); }
+            powerSubscription = null;
+        }
+    }
+
     private void reconcile() {
         final long revision;
         final long generation;
@@ -489,8 +518,24 @@ public final class Apn3Network implements AutoCloseable {
         long started = SystemClock.elapsedRealtime();
         String operation = "ordinary_network";
         try {
+            if (!viewingEnabled) {
+                operation = "idle_release";
+                startAllowed = false;
+                retire("viewing_disabled");
+                if (registryRecoveryPending || receipt.exists()
+                        || store == null && Files.exists(SHARED.resolve(Apn3Store.FILE))) {
+                    ensureDirectory();
+                    initializeRegistry();
+                }
+                if (requestedMode == 2 && "pending".equals(status)) {
+                    operation = "idle_capability";
+                    ensureDirectory();
+                    checkCapability();
+                }
+                return;
+            }
             if (requestedMode == 2) ordinary = ordinaryPath() != null;
-            if (mode == 2 || receipt.exists() || Files.exists(SHARED.resolve(Apn3Store.FILE))) {
+            if (registryRecoveryPending || mode == 2 || receipt.exists() || Files.exists(SHARED.resolve(Apn3Store.FILE))) {
                 operation = "initialize";
                 initialize();
             }
@@ -604,25 +649,27 @@ public final class Apn3Network implements AutoCloseable {
             failure("reconcile_" + operation, error);
             try {
                 retire("reconcile_error operation=" + operation);
-                if (ordinary && store != null && routes == null && !"ordinary_pins".equals(operation)) {
+                if (viewingEnabled && ordinary && store != null && routes == null && !"ordinary_pins".equals(operation)) {
                     refreshPinned(newSession(), null, started);
                 }
             } catch (Exception secondary) {
                 error.addSuppressed(secondary);
                 failure("cleanup_after_failure", error);
             }
-            startAllowed = ordinary && !drainPending && !switching;
+            startAllowed = viewingEnabled && ordinary && !drainPending && !switching;
             if (store != null && !setupComplete && mode == 2 && "pending".equals(status)) {
                 try { checkCapability(); }
                 catch (Exception check) { error.addSuppressed(check); failure("capability_after_failure", error); }
             }
         } finally {
+            if (!viewingEnabled && routes == null && !drainPending) stopObservers();
             synchronized (this) { if (closed || wakeRevision != revision) startAllowed = false; }
             boolean notificationFailed = false;
             try { if (!closed) listener.accept(status, false); }
             catch (Throwable error) { notificationFailed = true; failure("notification", error); }
             synchronized (this) {
-                if (!closed && wakeRevision == revision && (mode == 2 || routes != null || drainPending || notificationFailed)) {
+                if (!closed && wakeRevision == revision && (viewingEnabled && mode == 2
+                        || routes != null || registryRecoveryPending || drainPending || notificationFailed)) {
                     long age = offSince < 0 ? Long.MAX_VALUE : SystemClock.elapsedRealtime() - offSince;
                     timer = worker.schedule(this::reconcile, age < 30_000 ? 5 : 30, TimeUnit.SECONDS);
                 }
@@ -1231,22 +1278,7 @@ public final class Apn3Network implements AutoCloseable {
             worker.submit(() -> {
                 flushDeferredCleanup(SystemClock.elapsedRealtime());
                 cancelLookups();
-                if (observer != null) observer.stopWatching();
-                if (displays != null) {
-                    try { displays.unregisterDisplayListener(wake); }
-                    catch (RuntimeException error) { failure("wake_cleanup", error); }
-                    displays = null;
-                }
-                if (networkRegistered) {
-                    try { connectivity.unregisterNetworkCallback(callback); }
-                    catch (RuntimeException error) { failure("network_cleanup", error); }
-                    networkRegistered = false;
-                }
-                if (powerSubscription != null) {
-                    try { powerSubscription.close(); }
-                    catch (RuntimeException failure) { failure("power_cleanup", failure); }
-                    powerSubscription = null;
-                }
+                stopObservers();
                 cleanup();
                 return null;
             }).get(30, TimeUnit.SECONDS);

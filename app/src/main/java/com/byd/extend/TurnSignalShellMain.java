@@ -261,9 +261,7 @@ public final class TurnSignalShellMain {
 
         void start() {
             runtime.start();
-            warningRuntime.start();
-            reverseGearRuntime.start();
-            reverseSteeringRuntime.start();
+            handler.post(this::reconcileCameraTelemetry);
             handler.post(() -> powerStateChanged("helper_start"));
             if (avasRuntime != null) {
                 try {
@@ -502,6 +500,7 @@ public final class TurnSignalShellMain {
                     runtime.resetTelemetryDiagnostics();
                     CameraRuntimeHost cameras = cameraRuntime;
                     if (cameras != null) cameras.loggingChanged();
+                handler.post(this::reconcileCameraTelemetry);
                     reply.writeNoException();
                     return true;
                 }
@@ -825,6 +824,8 @@ public final class TurnSignalShellMain {
                         }
                         // This helper will be reattached: keep the metadata executor and power state.
                         musicRuntime.configure(false);
+            cameraDemand = 0;
+            runtime.cameraDemand(false, false);
                         reverseGearRuntime.stop();
                         reverseSteeringRuntime.stop();
                         warningRuntime.stop();
@@ -987,9 +988,7 @@ public final class TurnSignalShellMain {
                 if (nonAvasStopped) {
                     nonAvasStopped = false;
                     if (!guardDetachPending) runtime.start();
-                    warningRuntime.start();
-                    reverseGearRuntime.start();
-                    reverseSteeringRuntime.start();
+                    reconcileCameraTelemetry();
                 }
                 awaitingControllerAttach = false;
                 handler.removeCallbacks(recoveryRunnable);
@@ -1071,8 +1070,47 @@ public final class TurnSignalShellMain {
             }
         }
 
+        private int cameraDemand;
+
+        private void reconcileCameraTelemetry() {
+            if (processTerminationRequested || nonAvasStopped) return;
+            CameraRuntimeHost host = cameraRuntime;
+            int next = host == null || host.isStopped() ? 0 : host.telemetryDemand();
+            if (DiagnosticLogPolicy.extended()) next |= CameraSourceDemand.DIAGNOSTICS
+                    | CameraSourceDemand.BSD | CameraSourceDemand.GEAR | CameraSourceDemand.STEERING;
+            int changed = cameraDemand ^ next;
+            if (changed == 0) return;
+            cameraDemand = next;
+            runtime.cameraDemand((next & (CameraSourceDemand.SPEED | CameraSourceDemand.DIAGNOSTICS)) != 0,
+                    (next & changed & CameraSourceDemand.SPEED) != 0);
+            if ((changed & CameraSourceDemand.BSD) != 0) {
+                if ((next & CameraSourceDemand.BSD) != 0) warningRuntime.start();
+                else warningRuntime.stop();
+            }
+            if ((changed & CameraSourceDemand.GEAR) != 0) {
+                if ((next & CameraSourceDemand.GEAR) != 0) reverseGearRuntime.start();
+                else reverseGearRuntime.stop();
+            } else if ((next & changed & CameraSourceDemand.REVERSE) != 0) {
+                // The editor may already own the listener while reverse mode is enabled in R.
+                reverseGearRuntime.reportStatus();
+            }
+            if ((changed & CameraSourceDemand.STEERING) != 0) {
+                if ((next & CameraSourceDemand.STEERING) != 0) reverseSteeringRuntime.start();
+                else reverseSteeringRuntime.stop();
+            } else if ((next & changed & CameraSourceDemand.REVERSE) != 0
+                    && (next & CameraSourceDemand.STEERING) != 0) {
+                reverseSteeringRuntime.reportStatus();
+            }
+        }
+
         private void platformSignal(int operation, int value) {
+            if (operation == CameraRuntimeHost.NAV_VOLUME
+                    && (avasRuntime == null || !avasRuntime.hasExteriorSession())) return;
             handler.post(() -> {
+                if (operation == CameraRuntimeHost.SETTINGS) {
+                    reconcileCameraTelemetry();
+                    return;
+                }
                 if (operation == CameraRuntimeHost.MOTION_UNBIND_WORKER) {
                     CameraRuntimeHost cameras = cameraRuntime;
                     if (cameras == null || !cameras.hasMotionWorker()) {
@@ -1714,6 +1752,7 @@ public final class TurnSignalShellMain {
                 if (cameraRuntime != failed) return;
                 cameraRuntime = null;
             }
+            handler.post(this::reconcileCameraTelemetry);
             if (avasRuntime != null) handler.post(() -> {
                 CameraRuntimeHost current = cameraRuntime;
                 if (current == null || current.isStopped()) avasRuntime.setCameraTelemetryEnabled(false);
@@ -1723,7 +1762,11 @@ public final class TurnSignalShellMain {
         private void forwardEventLine(String line) {
             CameraRuntimeHost cameras = cameraRuntime;
             if (cameras != null && !cameras.isStopped()) cameras.acceptTelemetry(line);
-            if (DiagnosticLogPolicy.shouldPersist(DiagnosticLogPolicy.kind(line))) {
+            String kind = DiagnosticLogPolicy.kind(line);
+            if ("vehicle_state".equals(kind) && !DiagnosticLogPolicy.extended()
+                    && (cameras == null || (cameras.telemetryDemand() & CameraSourceDemand.DIAGNOSTICS) == 0))
+                return;
+            if (DiagnosticLogPolicy.shouldPersist(kind)) {
                 DiagnosticLogPolicy.print(line);
                 scheduleStdoutFlush();
             }

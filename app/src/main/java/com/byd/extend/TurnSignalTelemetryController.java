@@ -734,6 +734,7 @@ final class TurnSignalTelemetryController implements AutoCloseable {
 
     @Override public void close() {
         active = false;
+        subscribed = false;
         generation++;
         arrivals = new ArrivalState();
         closeSubscription();

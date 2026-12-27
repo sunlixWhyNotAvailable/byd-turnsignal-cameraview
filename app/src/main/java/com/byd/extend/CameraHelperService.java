@@ -251,7 +251,7 @@ public final class CameraHelperService extends Service {
             GuardRecovery.heartbeat(CameraHelperService.this);
             liveHeartbeat = android.os.SystemClock.elapsedRealtime();
             CameraHelperMain.HelperBinder activeHelper = helper;
-            if (activeHelper != null) activeHelper.configureAvas();
+            if (activeHelper != null) activeHelper.refreshAvas();
             if (motionRuntime != null) motionRuntime.refresh();
             reconcileAvasRecovery(false, healthyForPeriodicWake(true)
                     ? "service_heartbeat" : "service_not_ready");

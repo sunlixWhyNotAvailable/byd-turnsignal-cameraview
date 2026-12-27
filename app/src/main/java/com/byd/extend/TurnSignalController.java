@@ -65,6 +65,7 @@ final class TurnSignalController {
                 if (stopped || value == null) return;
                 try { provisionEnginePack(value, avasLibrary.loadConfig().engine.packId); }
                 catch (Exception failure) {
+                    confirmedAvas = null;
                     emit("avas_engine_pack_transfer_error", "pack", key, "error", Log.getStackTraceString(failure));
                 }
             });
@@ -118,6 +119,9 @@ final class TurnSignalController {
     private ReverseSteeringModelConfig.Capture steeringCapture;
     private ReverseSteeringModelConfig steeringModel;
     private IBinder steeringModelHelper;
+    private volatile boolean steeringNeeded;
+    private boolean steeringUnavailableSent;
+    private boolean musicFocusActive;
     private ReverseSteeringModelConfig.Selection steeringFailureSelection;
     private String steeringFailureMessage = "";
     private ReverseSteeringModelConfig.Selection steeringModelFailureCache;
@@ -130,6 +134,9 @@ final class TurnSignalController {
     private volatile IBinder avmShell;
     private IBinder.DeathRecipient helperDeathRecipient;
     private IBinder avasSyncedBinder;
+    private IBinder confirmedAvas;
+    private String confirmedAudioSettings;
+    private int confirmedEngineKey;
     private final Set<String> transferredAvasAssets = new HashSet<>();
     private final PendingAvasOperations pendingAvas = new PendingAvasOperations();
     private volatile String desiredAvasAudition = "";
@@ -484,7 +491,7 @@ final class TurnSignalController {
         });
     }
 
-    void configureAvas() {
+    void configureAvas(boolean heartbeat) {
         worker.execute(() -> {
             if (stopped) return;
             IBinder value = healthyHelper();
@@ -498,6 +505,9 @@ final class TurnSignalController {
                 emitAvasError("config", null, null, "helper_unavailable");
                 return;
             }
+            if (heartbeat && value == confirmedAvas
+                    && settings.getString(AvasAudioLibrary.PREF_CONFIG, "").equals(confirmedAudioSettings)
+                    && engineKey() == confirmedEngineKey) return;
             syncAvas(value);
         });
     }
@@ -2598,6 +2608,7 @@ final class TurnSignalController {
                     settings.getBoolean("motion_monitoring_enabled", false));
             transactConfig(value);
             transactHazardThanksConfig(value);
+            musicFocusActive = false;
             transactMusicConfig(value,
                     settings.getBoolean("music_visualizer_enabled", false),
                     settings.getBoolean("music_capture_focus_on_open", true),
@@ -2783,16 +2794,28 @@ final class TurnSignalController {
         }
     }
 
+    private int engineKey() {
+        return CameraButtonBindings.load(settings, CameraButtonBindings.Action.AvasEngine).keyCode;
+    }
+
     private void syncAvas(IBinder value) {
+        confirmedAvas = null;
         try {
             avasLibrary.ensureBuiltins();
+            String saved = settings.getString(AvasAudioLibrary.PREF_CONFIG, "");
+            int key = engineKey();
             AvasConfig config = avasLibrary.loadConfig();
+            boolean transferred = true;
             for (AvasConfig.Profile profile : config.profiles) {
                 for (AvasConfig.Asset asset : profile.assets) {
-                    ensureAvasAsset(value, profile.id, profile.assets, asset.id);
+                    transferred &= ensureAvasAsset(value, profile.id, profile.assets, asset.id);
                 }
             }
-            transactAvasConfig(value, avasLibrary.loadConfig());
+            if (transactAvasConfig(value, config) && transferred) {
+                confirmedAvas = value;
+                confirmedAudioSettings = saved;
+                confirmedEngineKey = key;
+            }
         } catch (Throwable error) {
             emitAvasError("config", null, null, summary(error));
         }
@@ -3040,13 +3063,27 @@ final class TurnSignalController {
             data.writeInt(settings.getBoolean(MusicSettings.PLAYER_ICON, MusicSettings.DEFAULT_SHOW_PLAYER_ICON) ? 1 : 0);
             data.writeString(MusicSettings.encode(MusicSettings.excluded(settings)));
             requireTransact(value, TurnSignalShellProtocol.TX_CONFIGURE_MUSIC, data, reply);
+            boolean active = enabled && captureFocusOnOpen;
+            if (active && !musicFocusActive) WeatherRefreshAccessibilityService.replayMusicForeground();
+            musicFocusActive = active;
         } finally {
             data.recycle();
             reply.recycle();
         }
     }
 
+    void steeringDemand(boolean needed, boolean force) {
+        boolean changed = steeringNeeded != needed;
+        steeringNeeded = needed;
+        if (!needed || stopped || (!changed && !force)) return;
+        worker.execute(() -> {
+            if (force) steeringModelFailureCache = null;
+            syncSteeringModel(helper, true);
+        });
+    }
+
     private void syncSteeringModel(IBinder value, boolean attaching) {
+        if (!steeringNeeded) return;
         if (stopped || value == null || helper != value || !healthy) return;
         if (steeringModelLoadPending) return;
         long now = SystemClock.elapsedRealtime();
@@ -3186,6 +3223,7 @@ final class TurnSignalController {
             IBinder value, ReverseSteeringModelConfig model,
             ReverseSteeringModelConfig.Capture capture) {
         if (stopped || value == null || helper != value || !healthy) return;
+        if (model == null && steeringUnavailableSent && steeringModelHelper == value) return;
         try {
             Parcel data = Parcel.obtain();
             Parcel reply = Parcel.obtain();
@@ -3199,6 +3237,7 @@ final class TurnSignalController {
                 requireTransact(value, TurnSignalShellProtocol.TX_CONFIGURE_REVERSE_STEERING,
                         data, reply);
                 steeringModelHelper = value;
+                steeringUnavailableSent = model == null;
                 if (model != null) {
                     steeringFailureSelection = null;
                     steeringFailureMessage = "";
@@ -3219,6 +3258,7 @@ final class TurnSignalController {
                 reply.recycle();
             }
         } catch (Throwable failure) {
+            steeringModelHelper = null;
             // Model availability must never make the camera/AVAS helper unavailable.
             reportSteeringModelFailure(failure, capture);
         }
@@ -3292,10 +3332,10 @@ final class TurnSignalController {
         }
     }
 
-    private void transactAvasConfig(IBinder value, AvasConfig config) throws Exception {
+    private boolean transactAvasConfig(IBinder value, AvasConfig config) throws Exception {
+        confirmedAvas = null;
         AvasConfig.Engine engine = config.engine;
-        if (engine.buttonOnly && CameraButtonBindings.load(settings,
-                CameraButtonBindings.Action.AvasEngine).keyCode < 0) {
+        if (engine.buttonOnly && engineKey() < 0) {
             config = config.withEngine(new AvasConfig.Engine(engine.enabled, engine.packId,
                     engine.exteriorEnabled, engine.exteriorVolume, engine.interiorEnabled,
                     engine.interiorVolume, engine.navigationPriority, false, engine.soundInPark));
@@ -3310,11 +3350,12 @@ final class TurnSignalController {
             data.recycle();
             reply.recycle();
         }
-        try { provisionEnginePack(value, config.engine.packId); }
+        try { provisionEnginePack(value, config.engine.packId); return true; }
         catch (Exception failure) {
             // Configuration is already delivered; only this engine waits for its content.
             emit("avas_engine_pack_transfer_error", "pack", config.engine.packId,
                     "error", Log.getStackTraceString(failure));
+            return false;
         }
     }
 
@@ -4764,6 +4805,8 @@ final class TurnSignalController {
         try {
             JSONObject event = new JSONObject(line);
             String kind = event.optString("kind");
+            if ("avas_config_error".equals(kind) && "save".equals(event.optString("operation")) && !stopped)
+                worker.execute(() -> confirmedAvas = null);
             int eventRequestId = event.optInt("request_id", 0);
             int eventAttempt = event.optInt("attempt", 0);
             if (shouldSuppressStockAvmError(

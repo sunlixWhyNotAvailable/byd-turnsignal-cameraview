@@ -235,6 +235,7 @@ public final class MotionRuntime implements AutoCloseable {
         }
         MotionConfig next = MotionConfig.readEffective(context);
         retentionObserver.setEnabled(next.oemCleanup);
+        if (!explicitPublish && submittedConfig != null && next.sameSettings(config)) return;
         String nextJson = next.toJson();
         boolean modified = !nextJson.equals(submittedConfig);
         config = next;

@@ -5,6 +5,22 @@ import org.json.JSONObject;
 import static org.junit.Assert.*;
 
 public class MotionConfigTest {
+    @Test public void heartbeatComparesEffectiveValuesIncludingRevisionsAndOrder() throws Exception {
+        MotionConfig config = MotionConfig.parse("{}");
+        assertTrue(config.sameSettings(MotionConfig.parse(config.toJson())));
+        java.util.Iterator<String> keys = new JSONObject(config.toJson()).keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            JSONObject changed = new JSONObject(config.toJson());
+            Object value = changed.get(key);
+            if (value instanceof Boolean) changed.put(key, !((Boolean) value));
+            else if (value instanceof Number) changed.put(key, ((Number) value).longValue() + 1);
+            else if (key.equals("order")) changed.put(key, "3,2,1,0");
+            MotionConfig next = MotionConfig.parse(changed.toString());
+            assertEquals(key, config.toJson().equals(next.toJson()), config.sameSettings(next));
+        }
+    }
+
     @Test public void warningGateRetainsMasterAndFollowsOnceCompletion() throws Exception {
         MotionConfig gated = MotionConfig.parse("{\"warning\":true}");
         assertTrue(gated.warningSelected);

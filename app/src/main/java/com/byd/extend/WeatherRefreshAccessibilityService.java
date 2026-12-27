@@ -254,6 +254,21 @@ public final class WeatherRefreshAccessibilityService extends AccessibilityServi
         TabletAccess.connected(this);
     }
 
+    static void replayMusicForeground() {
+        WeatherRefreshAccessibilityService service = activeService;
+        if (service != null) service.steeringHandler.post(() -> {
+            if (service == activeService && !service.foregroundPackage.isEmpty())
+                service.publishMusicForeground();
+        });
+    }
+
+    private void publishMusicForeground() {
+        SharedPreferences prefs = preferences();
+        if (prefs.getBoolean("music_visualizer_enabled", false)
+                && prefs.getBoolean("music_capture_focus_on_open", true))
+            CameraHelperService.noteMusicForegroundPackage(foregroundPackage);
+    }
+
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
         if (event == null) return;
@@ -264,13 +279,14 @@ public final class WeatherRefreshAccessibilityService extends AccessibilityServi
             String next = MusicMediaKeyPolicy.isValidPackage(value) ? value : "";
             if (!next.equals(foregroundPackage)) {
                 foregroundPackage = next;
-                CameraHelperService.noteMusicForegroundPackage(next);
+                publishMusicForeground();
             }
             return;
         }
         if (event.getEventType() != AccessibilityEvent.TYPE_VIEW_CLICKED
                 || event.getPackageName() == null
-                || !WEATHER_PACKAGE.contentEquals(event.getPackageName())) {
+                || !WEATHER_PACKAGE.contentEquals(event.getPackageName())
+                || !preferences().getBoolean(WeatherRuntime.PREF_ENABLED, false)) {
             return;
         }
         AccessibilityNodeInfo source = event.getSource();
@@ -493,26 +509,26 @@ public final class WeatherRefreshAccessibilityService extends AccessibilityServi
 
     private List<CameraButtonGesturePolicy.Assignment> currentAssignments(
             SharedPreferences preferences) {
-        List<CameraButtonGesturePolicy.Assignment> result = new ArrayList<>(7);
+        List<CameraButtonGesturePolicy.Assignment> result = java.util.Collections.emptyList();
         if (preferences.getBoolean(DistanceWidgetStore.ENABLED, false))
-            addAssignment(result, preferences, CameraButtonBindings.Action.DistanceVisibility, 1L);
-        addAssignment(result, preferences, CameraButtonBindings.Action.ReverseSource,
+            result = addAssignment(result, preferences, CameraButtonBindings.Action.DistanceVisibility, 1L);
+        result = addAssignment(result, preferences, CameraButtonBindings.Action.ReverseSource,
                 CameraProbeActivity.reverseOwnerEpochSnapshot());
         boolean mirrorEnabled = RearviewMirrorSettings.enabled(preferences);
         if (mirrorEnabled && RearviewMirrorSettings.frontIntegrated(preferences)) {
-            addAssignment(result, preferences, CameraButtonBindings.Action.MirrorSource, 3L);
+            result = addAssignment(result, preferences, CameraButtonBindings.Action.MirrorSource, 3L);
         }
         if (mirrorEnabled) {
-            addAssignment(result, preferences, CameraButtonBindings.Action.MirrorVisibility, 1L);
+            result = addAssignment(result, preferences, CameraButtonBindings.Action.MirrorVisibility, 1L);
         }
         if (AvasMicrophoneSettings.enabled(preferences)) {
-            addAssignment(result, preferences, CameraButtonBindings.Action.AvasMicrophone, 1L);
+            result = addAssignment(result, preferences, CameraButtonBindings.Action.AvasMicrophone, 1L);
         }
         if (engineConfig.enabled && (engineConfig.exteriorEnabled || engineConfig.interiorEnabled)) {
-            addAssignment(result, preferences, CameraButtonBindings.Action.AvasEngine, 1L);
+            result = addAssignment(result, preferences, CameraButtonBindings.Action.AvasEngine, 1L);
         }
         if (HazardThanksSettings.enabled(preferences)) {
-            addAssignment(result, preferences, CameraButtonBindings.Action.HazardThanks, 1L);
+            result = addAssignment(result, preferences, CameraButtonBindings.Action.HazardThanks, 1L);
         }
         return result;
     }
@@ -527,12 +543,15 @@ public final class WeatherRefreshAccessibilityService extends AccessibilityServi
         }
     }
 
-    private static void addAssignment(List<CameraButtonGesturePolicy.Assignment> result,
+    private static List<CameraButtonGesturePolicy.Assignment> addAssignment(
+            List<CameraButtonGesturePolicy.Assignment> result,
             SharedPreferences preferences, CameraButtonBindings.Action action, long contextToken) {
         CameraButtonBindings.Binding binding = CameraButtonBindings.load(preferences, action);
         if (binding.source == CameraButtonBindings.Source.AndroidKey && binding.isAssigned()) {
+            if (result.isEmpty()) result = new ArrayList<>(7);
             result.add(new CameraButtonGesturePolicy.Assignment(action, binding, contextToken));
         }
+        return result;
     }
 
     void dispatchRescueButtonAction(CameraButtonBindings.Action action,

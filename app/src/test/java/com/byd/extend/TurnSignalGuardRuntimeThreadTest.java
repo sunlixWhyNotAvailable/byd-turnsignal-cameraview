@@ -63,6 +63,7 @@ public final class TurnSignalGuardRuntimeThreadTest {
             });
             assertTrue(detached.await(WAIT_SECONDS, TimeUnit.SECONDS));
             assertEquals("telemetry_stopped", events.get(events.size() - 1));
+            assertFalse(events.contains("telemetry_ready"));
             assertFalse(markerInvoked.get());
             TimeUnit.MILLISECONDS.sleep(150);
             assertEquals(0, lateEvents.get());
@@ -70,6 +71,8 @@ public final class TurnSignalGuardRuntimeThreadTest {
             watchStoppedRuntime.set(false);
             runtime.start();
             assertTrue(secondStart.await(WAIT_SECONDS, TimeUnit.SECONDS));
+            runtime.cameraDemand(true, true);
+            runtime.cameraDemand(false, false);
 
             AtomicBoolean terminalEventPrecededCompletion = new AtomicBoolean();
             CountDownLatch shutdown = new CountDownLatch(1);
@@ -83,6 +86,8 @@ public final class TurnSignalGuardRuntimeThreadTest {
             thread.join(TimeUnit.SECONDS.toMillis(WAIT_SECONDS));
 
             assertTrue(terminalEventPrecededCompletion.get());
+            assertTrue(events.contains("telemetry_ready"));
+            assertEquals(3, java.util.Collections.frequency(events, "telemetry_stopped"));
             assertFalse(thread.isAlive());
             assertFalse(markerInvoked.get());
             assertFalse(eventThreads.isEmpty());

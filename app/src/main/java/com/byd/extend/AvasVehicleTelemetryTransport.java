@@ -13,6 +13,9 @@ final class AvasVehicleTelemetryTransport implements AvasTelemetryController.Tra
 
     private final Context context;
     private IBinder service;
+    private boolean powerOnly;
+
+    @Override public void powerOnly(boolean enabled) { powerOnly = enabled; }
 
     AvasVehicleTelemetryTransport(Context context) { this.context = context; }
 
@@ -20,9 +23,11 @@ final class AvasVehicleTelemetryTransport implements AvasTelemetryController.Tra
             AvasTelemetryController.Listener callback) throws Exception {
         FixedBydTelemetryManager.Subscription subscription =
                 FixedBydTelemetryManager.get(context).subscribe(
-                        new FixedBydTelemetryManager.Request[]{
-                                new FixedBydTelemetryManager.Request(POWER_DEVICE, POWER_FID),
-                                new FixedBydTelemetryManager.Request(LOCK_DEVICE, LOCK_FID)},
+                powerOnly ? new FixedBydTelemetryManager.Request[]{
+                        new FixedBydTelemetryManager.Request(POWER_DEVICE, POWER_FID)}
+                        : new FixedBydTelemetryManager.Request[]{
+                        new FixedBydTelemetryManager.Request(POWER_DEVICE, POWER_FID),
+                        new FixedBydTelemetryManager.Request(LOCK_DEVICE, LOCK_FID)},
                         new FixedBydTelemetryManager.Listener() {
                             @Override public void onValue(
                                     int device, int fid, int value, long receivedMs) {
@@ -37,6 +42,7 @@ final class AvasVehicleTelemetryTransport implements AvasTelemetryController.Tra
 
     @Override public AvasTelemetryController.Snapshot read() {
         AvasTelemetryController.ReadResult power = readInt(POWER_DEVICE, POWER_FID);
+        if (powerOnly) return new AvasTelemetryController.Snapshot(power.value, -1, power.failure, null);
         AvasTelemetryController.ReadResult lock = readInt(LOCK_DEVICE, LOCK_FID);
         return new AvasTelemetryController.Snapshot(
                 power.value, lock.value, power.failure, lock.failure);

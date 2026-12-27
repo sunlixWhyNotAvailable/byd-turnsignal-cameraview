@@ -61,7 +61,8 @@ final class AvasAudioPlayer implements AutoCloseable {
     private ExteriorGain activeMicrophoneGain;
     private AvasFocusMaintainer activeFocusMaintainer;
     private AudioFocusRequest exteriorSessionFocus;
-    private int exteriorSessionUsers;
+    private volatile int exteriorSessionUsers;
+    private boolean navigationPriority;
     private int exteriorPriorityUsers;
     private int exteriorSessionSavedVolume;
     private boolean navigationSessionActive;
@@ -96,11 +97,21 @@ final class AvasAudioPlayer implements AutoCloseable {
         navigationMonitor = new AvasNavigationMonitor(manager, nav, this::navigationChanged);
     }
 
-    void setNavigationPriority(boolean enabled) { navigationMonitor.configure(enabled); }
+    void setNavigationPriority(boolean enabled) {
+        synchronized (exteriorSessionLock) {
+            navigationPriority = enabled;
+            navigationMonitor.configure(enabled && exteriorSessionUsers > 0);
+        }
+    }
+
+    boolean hasExteriorSession() { return exteriorSessionUsers > 0; }
 
     void navigationVolumeChanged() {
         ExteriorGain[] outputs;
-        synchronized (exteriorSessionLock) { outputs = exteriorOutputs.toArray(new ExteriorGain[0]); }
+        synchronized (exteriorSessionLock) {
+            if (exteriorOutputs.isEmpty()) return;
+            outputs = exteriorOutputs.toArray(new ExteriorGain[0]);
+        }
         // Do not hold the session lock while entering a gain's lock (close uses the reverse order).
         for (ExteriorGain output : outputs) output.refreshNavigationVolume();
     }
@@ -603,12 +614,14 @@ final class AvasAudioPlayer implements AutoCloseable {
                 return;
             }
             try {
+                navigationMonitor.configure(navigationPriority);
                 exteriorSuspended = navigationBlocked;
                 if (!exteriorSuspended) prepareExteriorRoute(focus, diagnostics);
                 exteriorSessionFocus = focus;
                 exteriorSessionUsers = 1;
                 exteriorPriorityUsers = focus == null ? 0 : 1;
             } catch (Exception failure) {
+                navigationMonitor.configure(false);
                 try {
                     boolean rejected = failure instanceof AvasExteriorRoute.Rejected;
                     restore(focus, diagnostics, rejected);
@@ -672,6 +685,7 @@ final class AvasAudioPlayer implements AutoCloseable {
         synchronized (exteriorSessionLock) {
             if (exteriorSessionUsers <= 0) return;
             int users = --exteriorSessionUsers;
+            if (users == 0) navigationMonitor.configure(false);
             if (priority && exteriorPriorityUsers > 0) exteriorPriorityUsers--;
             if (users > 0 && exteriorPriorityUsers == 0 && exteriorSessionFocus != null) {
                 stopFocusMaintainer(activeFocusMaintainer);

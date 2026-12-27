@@ -60,6 +60,8 @@ final class TurnSignalGuardRuntime {
     private final HazardThanksSequence hazardThanks = new HazardThanksSequence();
 
     private boolean started;
+    private boolean monitoring;
+    private boolean cameraRequested;
     private boolean requestedEnabled;
     private boolean hazardThanksEnabled;
     private int hazardThanksFlashes = 2;
@@ -196,14 +198,17 @@ final class TurnSignalGuardRuntime {
             int correctionDelay,
             int maxSpeed,
             int initialAssumedLatchState) {
-        runOnHandler(() -> configureOnHandler(
-                enabled, outward, center, correctionDelay, maxSpeed,
-                initialAssumedLatchState), "configure");
+        runOnHandler(() -> {
+            configureOnHandler(enabled, outward, center, correctionDelay, maxSpeed, initialAssumedLatchState);
+            reconcileMonitoring(false);
+        }, "configure");
     }
 
     void configureHazardThanks(boolean enabled, int flashes) {
-        runOnHandler(() -> configureHazardThanksOnHandler(enabled, flashes),
-                "configure_hazard_thanks");
+        runOnHandler(() -> {
+            configureHazardThanksOnHandler(enabled, flashes);
+            reconcileMonitoring(false);
+        }, "configure_hazard_thanks");
     }
 
     void startHazardThanks(String source, long requestedAtMs) {
@@ -219,6 +224,10 @@ final class TurnSignalGuardRuntime {
 
     void reportStatus() {
         runOnHandler(() -> {
+            if (!monitoring) {
+                emitGuardConfig();
+                return;
+            }
             emit("telemetry_ready", "ok", telemetryReady(),
                     "listener_ok", listenerHealthy, "poll_ok", pollHealthy,
                     "control_ready", setLightFeature != null,
@@ -231,7 +240,10 @@ final class TurnSignalGuardRuntime {
     }
 
     void setManualTurnState(int payload) {
-        runOnHandler(() -> setManualTurnStateOnHandler(payload), "manual_state_set");
+        runOnHandler(() -> {
+            reconcileMonitoring(true);
+            setManualTurnStateOnHandler(payload);
+        }, "manual_state_set");
     }
 
     private void startOnHandler() {
@@ -239,11 +251,46 @@ final class TurnSignalGuardRuntime {
         lifecycleGeneration++;
         runtimeStartedAtMs = SystemClock.elapsedRealtime();
         selfCheck();
+        emit("guard_self_check", "ok", true);
         started = true;
         lastControlInitAttemptAt = Long.MIN_VALUE;
         controlInitRetryStopped = false;
         lastControlInitError = null;
         lastControlInitDiagnostic = null;
+        reconcileMonitoring(false);
+    }
+
+    void cameraDemand(boolean enabled, boolean refresh) {
+        runOnHandler(() -> {
+            cameraRequested = enabled;
+            boolean running = monitoring;
+            reconcileMonitoring(false);
+            if (running && refresh && monitoring) emitCameraState();
+        }, "camera_demand");
+    }
+
+    private void reconcileMonitoring(boolean manual) {
+        if (!started) return;
+        boolean needed = manual || requestedEnabled || hazardThanksEnabled || cameraRequested
+                || hazardThanks.active() || hazardThanksOwnsRequest || manualCommandPending
+                || guardDisableResetPending || speedLimitCleanupPending || hazardCleanupPending
+                || pendingNeutralizeReason != null || confirmationPending || sessionActive
+                || telemetryRecoveryCleanup.pending || startupCleanupMarkerPendingGeneration != 0;
+        if (monitoring == needed) return;
+        monitoring = needed;
+        if (!needed) {
+            handler.removeCallbacksAndMessages(timerToken);
+            timerToken = new Object();
+            telemetryController.close();
+            resetGesture();
+            cameraShortTurn.reset();
+            latestStalk = latestBlink = -1;
+            latestSpeedKph = latestAngle = Float.NaN;
+            lastSampleAt = lastPollAt = lastCameraStateAt = 0;
+            listenerHealthy = pollHealthy = false;
+            emit("telemetry_stopped", "reason", "idle");
+            return;
+        }
         initializeControlIfNeeded();
         String error = null;
         try {
@@ -256,7 +303,6 @@ final class TurnSignalGuardRuntime {
             emit("telemetry_start_failed", "operation", "telemetry_start",
                     "error", diagnostic(failure));
         }
-        emit("guard_self_check", "ok", true);
         emit("telemetry_ready", "ok", telemetryReady(),
                 "listener_ok", listenerHealthy, "poll_ok", pollHealthy,
                 "control_ready", setLightFeature != null,
@@ -274,9 +320,10 @@ final class TurnSignalGuardRuntime {
         finishHazardThanks("runtime_stopped", "cancelled", "");
         if (!started) return;
         started = false;
-        boolean resetLatch = requestedEnabled;
+        monitoring = false;
+        guardDisableResetPending |= requestedEnabled;
         requestedEnabled = false;
-        guardDisableResetPending = resetLatch;
+        hazardThanksEnabled = false;
         evaluateGuardDisableReset();
         manualConfirmationGeneration++;
         manualCommandPending = false;
@@ -527,7 +574,7 @@ final class TurnSignalGuardRuntime {
             startupCleanupFreshGeneration = 0;
             return;
         }
-        if (waking) {
+        if (waking && monitoring) {
             invalidateTelemetryOwnership("wake_reseed");
             telemetryController.reseed();
         }
@@ -567,12 +614,13 @@ final class TurnSignalGuardRuntime {
     }
 
     private void pollAndSchedule() {
-        if (!started) return;
+        if (!started || !monitoring) return;
         initializeControlIfNeeded();
         if (hazardThanks.active()) pollHazardThanks();
         telemetryController.tick();
         evaluateTelemetryDeadlines();
-        if (started) postTimer(pollRunnable, PERIOD_MS);
+        reconcileMonitoring(false);
+        if (started && monitoring) postTimer(pollRunnable, PERIOD_MS);
     }
 
     private void startHazardThanksOnHandler(String source, long requestedAtMs) {
@@ -2150,6 +2198,7 @@ final class TurnSignalGuardRuntime {
     }
 
     private void emitCameraState() {
+        if (!cameraRequested) return;
         long emittedAt = SystemClock.elapsedRealtime();
         lastCameraStateAt = emittedAt;
         boolean valid = pollHealthy && Float.isFinite(latestSpeedKph)

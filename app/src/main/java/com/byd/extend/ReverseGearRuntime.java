@@ -19,6 +19,7 @@ final class ReverseGearRuntime {
     private java.lang.reflect.Method readValue;
     private FixedBydTelemetryManager.Subscription subscription;
     private boolean started;
+    private int generation;
     private boolean listenerRegistered;
     private boolean listenerHealthy;
     private boolean valid;
@@ -43,6 +44,7 @@ final class ReverseGearRuntime {
 
     void reportStatus() {
         runOnHandler(() -> {
+            if (!started) return;
             emitListener("status", listenerHealthy, "");
             if (started && listenerHealthy) readCurrent("status_read");
             else emitState("status");
@@ -52,6 +54,7 @@ final class ReverseGearRuntime {
     private void startOnHandler() {
         if (started) return;
         started = true;
+        int epoch = ++generation;
         try {
             if (android.os.Build.VERSION.SDK_INT != 29) {
                 Class<?> deviceType = Class.forName("android.hardware.bydauto.gearbox.BYDAutoGearboxDevice");
@@ -65,10 +68,10 @@ final class ReverseGearRuntime {
                     new FixedBydTelemetryManager.Listener() {
                         @Override public void onValue(
                                 int deviceType, int fid, int value, long receivedMs) {
-                            handler.post(() -> acceptValue(fid, value, "callback"));
+                            handler.post(() -> { if (epoch == generation) acceptValue(fid, value, "callback"); });
                         }
                         @Override public void onError(String reason, long receivedMs) {
-                            handler.post(() -> listenerFailed(-1, reason));
+                            handler.post(() -> { if (epoch == generation) listenerFailed(-1, reason); });
                         }
                     });
             listenerRegistered = true;
@@ -91,6 +94,7 @@ final class ReverseGearRuntime {
     private void stopOnHandler() {
         if (!started) return;
         started = false;
+        generation++;
         boolean unregistered = false;
         String error = "";
         try {

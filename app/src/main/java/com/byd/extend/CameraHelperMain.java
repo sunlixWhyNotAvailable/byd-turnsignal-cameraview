@@ -173,7 +173,7 @@ final class CameraHelperMain {
             turnController = new TurnSignalController(
                     context, callbackHandler, this::acceptShellEvent, this::acceptControllerEvent);
             cameraRuntime = context instanceof CameraRuntimeContext ? null
-                    : new CameraRuntimeClient(context, callbackHandler, this::forwardLine);
+                    : new CameraRuntimeClient(context, callbackHandler, this::forwardLine, turnController::steeringDemand);
         }
 
         CameraRuntimeClient cameraRuntime() { return cameraRuntime; }
@@ -196,7 +196,8 @@ final class CameraHelperMain {
             turnController.reportCameraShellState();
             emit("reverse_camera_state", "active", activeReverseControllerRequestId > 0,
                     "request_id", activeReverseControllerRequestId);
-            discoverCamera();
+            if (panorama != null) reportPanorama();
+            else if (discoveryError != null) emit("camera_discovery", "ok", false, "error", discoveryError);
             emit("camera_geometry_snapshot", "sizes", PanoramaViewSizes.snapshot());
         }
 
@@ -272,8 +273,12 @@ final class CameraHelperMain {
             turnController.applyParkingRadar(anyEnabled);
         }
 
+        void refreshAvas() {
+            turnController.configureAvas(true);
+        }
+
         public void configureAvas() {
-            turnController.configureAvas();
+            turnController.configureAvas(false);
         }
 
         public void configureCalls(boolean needed) {
@@ -643,14 +648,18 @@ final class CameraHelperMain {
                     ? DiscoveryResult.TERMINAL_UNSUPPORTED_ID : discoverCameraInternal();
         }
 
+        private void reportPanorama() {
+            emit("camera_discovery", "ok", true, "camera_id", cameraId, "camera_tag", cameraTag,
+                    "selection", panorama.basis, "retained", true);
+        }
+
         private DiscoveryResult discoverCameraInternal() {
             if (cameraRuntime != null) {
                 return cameraRuntime.connectionResult();
             }
             try {
                 if (camera != null && panorama != null) {
-                    emit("camera_discovery", "ok", true, "camera_id", cameraId, "camera_tag", cameraTag,
-                            "selection", panorama.basis, "retained", true);
+                    reportPanorama();
                     return DiscoveryResult.READY;
                 }
                 exemptHiddenApis();

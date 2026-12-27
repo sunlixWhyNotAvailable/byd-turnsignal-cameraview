@@ -47,7 +47,7 @@ class CameraViewingController private constructor(private val context: Context) 
             || key == com.byd.extend.MotionConfig.CELLULAR_SCREEN_OFF_PREF)
             execute("cellular_setting") {
                 MotionRuntime.settingsChanged(context)
-                accept(ensureClient().command("configure", presentationPayload().put("enabled", CameraChargeSettings.isRemoteViewingEnabled(context))))
+                deliverEnabled(++configDeliveryGeneration)
                 refresh()
             }
         if (key == AppLanguage.KEY || key == "ui_dark_theme" || key == RemoteCameraView.PREFERENCE_KEY
@@ -119,6 +119,10 @@ class CameraViewingController private constructor(private val context: Context) 
             .putBoolean(com.byd.extend.MotionConfig.CELLULAR_PREF, value == 1)
             .putLong(com.byd.extend.MotionConfig.CELLULAR_GENERATION_PREF,
                 if (value != old && value != 0) generation + 1 else generation).commit())
+        // Explicit APN3 selection requests a one-shot capability check even with viewing off.
+        if (value == 2 && old != value && !CameraChargeSettings.isRemoteViewingEnabled(context)) {
+            accept(ensureClient(false).command("configure", presentationPayload().put("enabled", false)))
+        }
         refresh()
     }
 
@@ -251,16 +255,34 @@ class CameraViewingController private constructor(private val context: Context) 
     private fun deliverEnabled(generation: Long, attempt: Int = 0) {
         if (generation != configDeliveryGeneration) return
         val desired = CameraChargeSettings.isRemoteViewingEnabled(context)
-        if (!desired && !preferences.getBoolean("helper_provisioned", false)) return
         try {
-            val connected = ensureClient(desired)
-            accept(connected.command("configure", presentationPayload().put("enabled", desired)))
-            if (desired) prepareBackend(connected)
+            if (!desired) {
+                withRunningClient { accept(it.command("configure", presentationPayload().put("enabled", false))) }
+                return
+            }
+            val connected = ensureClient(true)
+            accept(connected.command("configure", presentationPayload().put("enabled", true)))
+            prepareBackend(connected)
         } catch (failure: Exception) {
             if (attempt < 2 && failure !is PendingViewingRequest) main.postDelayed({ execute("config_retry") {
                 deliverEnabled(generation, attempt + 1)
             } }, if (attempt == 0) 1_000L else 3_000L)
             throw failure
+        }
+    }
+
+    private fun withRunningClient(action: (CameraViewingShellClient) -> Unit) {
+        client?.let {
+            if (it.isConnected) return action(it)
+            it.close()
+            client = null
+        }
+        // Stopping a surviving worker must not depend on provisioning credentials.
+        CameraViewingShellClient(context).use {
+            if (!it.attachIfRunning()) return
+            apn3StatusRevision = -1L
+            pendingRequest = 0L
+            action(it)
         }
     }
 
@@ -329,8 +351,10 @@ class CameraViewingController private constructor(private val context: Context) 
         backend.execute {
             val failure = runCatching {
                 connected.prepareCameraBackend()
-                connected.command("reconfigured", JSONObject().put("restartVideo", reset)
-                    .put("extendedLogs", extendedLogsEnabled()))
+                if (CameraChargeSettings.isRemoteViewingEnabled(context)) {
+                    connected.command("reconfigured", JSONObject().put("restartVideo", reset)
+                        .put("extendedLogs", extendedLogsEnabled()))
+                }
             }.exceptionOrNull()
             execute("backend_result") {
                 if (backendSetup === connected) backendSetup = null
@@ -338,7 +362,7 @@ class CameraViewingController private constructor(private val context: Context) 
                 backendError = if (failure == null) null else "camera_backend_unavailable"
                 if (failure != null) CameraViewingDiagnostics.failure("backend_setup", "shared", failure)
                 refresh()
-                if (backendResetRequested) {
+                if (backendResetRequested && CameraChargeSettings.isRemoteViewingEnabled(context)) {
                     backendResetRequested = false
                     prepareBackend(connected, true)
                 }
@@ -417,8 +441,7 @@ class CameraViewingController private constructor(private val context: Context) 
         configDeliveryGeneration++
         runtimeActive = false
         initialAttachRecoveryPending = false
-        try { (client ?: if (preferences.getBoolean("helper_provisioned", false)) ensureClient(false) else null)
-            ?.command("shutdown", JSONObject()) }
+        try { withRunningClient { it.command("shutdown", JSONObject()) } }
         finally { client?.close(); client = null; main.post(onComplete) }
     }
     fun workerReconfigured() = execute("worker_reconfigured") {

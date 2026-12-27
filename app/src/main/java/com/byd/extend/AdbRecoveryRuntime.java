@@ -72,7 +72,7 @@ public final class AdbRecoveryRuntime implements AutoCloseable {
             ThreadLocal.withInitial(() -> Boolean.FALSE);
     private final AtomicReference<Reason> pendingReason =
             new AtomicReference<>(Reason.RECONFIGURE);
-    private boolean networkRegistered;
+    private volatile boolean networkRegistered;
     private AdbTlsDiscovery discovery;
     private volatile long discoveryGeneration;
     private AdbAuthorizationSession.RecoveryOperation operation;
@@ -111,11 +111,11 @@ public final class AdbRecoveryRuntime implements AutoCloseable {
         connectivity = (ConnectivityManager) this.context
                 .getSystemService(Context.CONNECTIVITY_SERVICE);
         networkCallback = new ConnectivityManager.NetworkCallback() {
-            @Override public void onAvailable(Network network) { enqueue(Reason.NETWORK_CHANGE); }
-            @Override public void onLost(Network network) { enqueue(Reason.NETWORK_CHANGE); }
+            @Override public void onAvailable(Network network) { if (networkRegistered) enqueue(Reason.NETWORK_CHANGE); }
+            @Override public void onLost(Network network) { if (networkRegistered) enqueue(Reason.NETWORK_CHANGE); }
             @Override public void onCapabilitiesChanged(Network network,
                     NetworkCapabilities capabilities) {
-                if (!coordinator.snapshot().authenticated5555()) enqueue(Reason.NETWORK_CHANGE);
+                if (networkRegistered && !coordinator.snapshot().authenticated5555()) enqueue(Reason.NETWORK_CHANGE);
             }
         };
         LocalAdbClient.AUTHORIZATION.addListener(authorizationListener);
@@ -128,7 +128,7 @@ public final class AdbRecoveryRuntime implements AutoCloseable {
         if (reason == Reason.BOOT || reason == Reason.WAKE || reason == Reason.MANUAL) {
             oemRetryRequested.set(true);
         }
-        ensureNetworkCallback();
+
         enqueue(reason == null ? Reason.RECONFIGURE : reason);
     }
 
@@ -173,14 +173,19 @@ public final class AdbRecoveryRuntime implements AutoCloseable {
         LocalAdbClient.AUTHORIZATION.removeListener(authorizationListener);
         mainHandler.removeCallbacks(consentRetry);
         closeDiscovery();
+        removeNetworkCallback();
+        worker.shutdownNow();
+    }
+
+    private synchronized void removeNetworkCallback() {
         if (networkRegistered && connectivity != null) {
             try { connectivity.unregisterNetworkCallback(networkCallback); }
             catch (RuntimeException error) {
                 failure("adb_wifi_callback_cleanup_failed", "unregisterNetworkCallback", error);
+                return;
             }
         }
         networkRegistered = false;
-        worker.shutdownNow();
     }
 
     private void enqueue(Reason reason) {
@@ -209,6 +214,7 @@ public final class AdbRecoveryRuntime implements AutoCloseable {
             applyDisabled();
             return;
         }
+        ensureNetworkCallback();
         if (deferForPrerequisite(false)) return;
         OemAdbRecovery.Attempt pending = oemAttempt;
         if (pending != null && pending.waiting()) {
@@ -838,6 +844,8 @@ public final class AdbRecoveryRuntime implements AutoCloseable {
         oemAttempt = null;
         cancelConsentRetry();
         closeDiscovery();
+        if (tlsCleanupPending || state.getBoolean(TLS_OWNED, false)) ensureNetworkCallback();
+        else removeNetworkCallback();
         consentPaused = false;
         coordinator.configure(false);
         publish();

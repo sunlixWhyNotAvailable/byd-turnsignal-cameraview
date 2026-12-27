@@ -38,6 +38,16 @@ final class CameraMeshPreparation {
         }
     }
 
+    static boolean affectsMesh(String key) {
+        return key.startsWith("camera_dewarp_") || key.startsWith("camera_calibration_")
+                || key.startsWith("camera_left_") || key.startsWith("camera_right_")
+                || key.startsWith("camera_front_left_") || key.startsWith("camera_front_right_")
+                || key.startsWith("camera_overlay_") || CameraBufferQuality.PREF_QUALITY.equals(key)
+                || key.startsWith("direct_crop_") || key.startsWith("parking_direct_crop_")
+                || key.startsWith("parking_calibration_") || key.startsWith(ParkingCameraSettings.PREF_PREFIX)
+                || key.startsWith("reverse_") || key.startsWith("mirror_");
+    }
+
     static void warmSettings(Context context) {
         if (context == null) throw new IllegalArgumentException("camera context is required");
         try {

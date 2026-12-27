@@ -328,6 +328,25 @@ public final class AvasLockCycleTest {
         assertNull(reloadOff().reserve("unlock"));
     }
 
+    @Test public void cameraOnlyUsesPowerAndResumesWithASilentLockBaseline() {
+        Harness signals = new Harness(load(), false);
+        AvasTelemetryController.Listener retired = signals.listener;
+        signals.controller.activate(true, false);
+        assertTrue(signals.powerOnly);
+        assertTrue(signals.ready);
+        signals.power(0, 100);
+        assertTrue(signals.controller.cameraPowerStateSnapshot().off);
+        retired.onValue(AvasTelemetryController.POWER_DEVICE, AvasTelemetryController.POWER_FID, 1, 110);
+        assertTrue(signals.controller.cameraPowerStateSnapshot().off);
+        signals.controller.activate(false, true);
+        assertFalse(signals.powerOnly);
+        assertFalse(signals.controller.cameraPowerStateSnapshot().off);
+        assertTrue(signals.output.isEmpty());
+        signals.controller.deactivate();
+        signals.controller.activate(true, false);
+        assertTrue(signals.powerOnly);
+    }
+
     private static final class Harness implements AvasTelemetryController.Transport,
             AvasTelemetryController.Sink, AvasTelemetryController.Executor {
         final AvasLockCycle cycle;
@@ -335,11 +354,15 @@ public final class AvasLockCycleTest {
         final List<String> output = new ArrayList<>();
         AvasTelemetryController.Listener listener;
         boolean replaced;
+        boolean powerOnly, ready;
+        final AvasTelemetryController controller;
+        public void powerOnly(boolean enabled) { powerOnly = enabled; ready = false; }
 
         Harness(AvasLockCycle cycle, boolean defer) {
             this.cycle = cycle;
             this.defer = defer;
-            new AvasTelemetryController(() -> 0L, this, this, this, new AvasEventPolicy()).activate();
+            controller = new AvasTelemetryController(() -> 0L, this, this, this, new AvasEventPolicy());
+            controller.activate();
         }
 
         void power(int value, long now) {
@@ -354,7 +377,7 @@ public final class AvasLockCycleTest {
             listener = callback;
             return () -> {};
         }
-        public AvasTelemetryController.Snapshot read() { return new AvasTelemetryController.Snapshot(1, 1); }
+        public AvasTelemetryController.Snapshot read() { return new AvasTelemetryController.Snapshot(1, powerOnly ? -1 : 1); }
         public boolean powerOnSuppressionEligible() { return true; }
         public boolean powerOffSuppressionEligible() { return !defer; }
         public boolean lockTriggeredPowerOff() { return defer; }
@@ -369,6 +392,8 @@ public final class AvasLockCycleTest {
         public void onSuppressed(String id, String source, long delta) {
             cycle.powerPriority(limited(id), true, source);
         }
-        public void log(String name, Object... fields) {}
+        public void log(String name, Object... fields) {
+            if ("avas_telemetry_ready".equals(name)) ready = true;
+        }
     }
 }

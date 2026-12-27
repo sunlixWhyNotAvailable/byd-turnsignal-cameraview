@@ -215,6 +215,28 @@ public final class MotionConfig {
     public int height() { return width() * 9 / 16; }
     public int bitrate() { return quality == 0 ? 2_000_000 : quality == 1 ? 4_000_000 : 8_000_000; }
 
+    boolean sameSettings(MotionConfig other) {
+        return other != null
+                && warningSelected == other.warningSelected && warningWithRecording == other.warningWithRecording
+                && recordingEnabled == other.recordingEnabled && recordingAllowed == other.recordingAllowed
+                && recordingMode == other.recordingMode && recordingRevision == other.recordingRevision
+                && recordingSensitivity == other.recordingSensitivity && audioEnabled == other.audioEnabled
+                && cellularMode == other.cellularMode && restoreCellular == other.restoreCellular
+                && cellularGeneration == other.cellularGeneration && screenOffAfterCellular == other.screenOffAfterCellular
+                && remoteViewingEnabled == other.remoteViewingEnabled && lockCondition == other.lockCondition
+                && chargeSocEnabled == other.chargeSocEnabled && chargeSocThresholdPercent == other.chargeSocThresholdPercent
+                && chargeVoltageThresholdTenths == other.chargeVoltageThresholdTenths
+                && chargeVoltageSource == other.chargeVoltageSource
+                && chargeSupplyVoltageThresholdTenths == other.chargeSupplyVoltageThresholdTenths
+                && beforeSeconds == other.beforeSeconds && afterSeconds == other.afterSeconds && quality == other.quality
+                && primarySd == other.primarySd && fallbackEnabled == other.fallbackEnabled
+                && internalLimitGb == other.internalLimitGb && sdLimitGb == other.sdLimitGb
+                && internalKeepFree == other.internalKeepFree && sdKeepFree == other.sdKeepFree
+                && internalFreeGb == other.internalFreeGb && sdFreeGb == other.sdFreeGb
+                && oemCleanup == other.oemCleanup && oemLimitGb == other.oemLimitGb
+                && channels.equals(other.channels) && java.util.Arrays.equals(cameraOrder, other.cameraOrder);
+    }
+
     public String toJson() {
         try {
             return new JSONObject().put("warning", warningSelected).put("warningWithRecording", warningWithRecording).put("enabled", recordingEnabled)

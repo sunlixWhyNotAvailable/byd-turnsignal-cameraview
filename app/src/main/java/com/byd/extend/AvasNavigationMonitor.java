@@ -18,12 +18,7 @@ final class AvasNavigationMonitor implements AutoCloseable {
     private final Handler handler;
     private volatile boolean enabled;
     private volatile boolean closed;
-    private boolean registered;
-    private final AudioManager.AudioPlaybackCallback callback = new AudioManager.AudioPlaybackCallback() {
-        @Override public void onPlaybackConfigChanged(List<AudioPlaybackConfiguration> configs) {
-            if (enabled && !closed) inspect(configs);
-        }
-    };
+    private AudioManager.AudioPlaybackCallback callback;
 
     AvasNavigationMonitor(AudioManager manager, AvasNavStream nav, BiConsumer<Boolean, String> changed) {
         this.manager = manager;
@@ -33,27 +28,29 @@ final class AvasNavigationMonitor implements AutoCloseable {
         handler = new Handler(thread.getLooper());
     }
 
-    void configure(boolean enabled) {
+    synchronized void configure(boolean enabled) {
         if (closed || this.enabled == enabled) return;
         this.enabled = enabled;
-        changed.accept(enabled, enabled ? "checking_playback" : "disabled");
-        handler.post(() -> {
-            if (closed) return;
-            if (!this.enabled) {
-                unregister();
-                changed.accept(false, "disabled");
-                return;
-            }
-            try {
-                if (!registered) {
-                    manager.registerAudioPlaybackCallback(callback, handler);
-                    registered = true;
+        if (!enabled) {
+            unregister();
+            changed.accept(false, "disabled");
+            return;
+        }
+        try {
+            AudioManager.AudioPlaybackCallback next = new AudioManager.AudioPlaybackCallback() {
+                @Override public void onPlaybackConfigChanged(List<AudioPlaybackConfiguration> configs) {
+                    synchronized (AvasNavigationMonitor.this) {
+                        if (callback == this && !closed) inspect(configs);
+                    }
                 }
-                inspect(manager.getActivePlaybackConfigurations());
-            } catch (Exception failure) {
-                changed.accept(true, "observer_unavailable: " + failure);
-            }
-        });
+            };
+            manager.registerAudioPlaybackCallback(next, handler);
+            callback = next;
+            // Decide before the first exterior route/focus request.
+            inspect(manager.getActivePlaybackConfigurations());
+        } catch (Exception failure) {
+            changed.accept(true, "observer_unavailable: " + android.util.Log.getStackTraceString(failure));
+        }
     }
 
     void execute(Runnable action) { if (!closed) handler.post(action); }
@@ -74,7 +71,7 @@ final class AvasNavigationMonitor implements AutoCloseable {
             }
             changed.accept(foreign, foreign ? "foreign_navigation" : "navigation_finished");
         } catch (Exception failure) {
-            changed.accept(true, "classification_unavailable: " + failure);
+            changed.accept(true, "classification_unavailable: " + android.util.Log.getStackTraceString(failure));
         }
     }
 
@@ -85,12 +82,13 @@ final class AvasNavigationMonitor implements AutoCloseable {
     }
 
     private void unregister() {
-        if (!registered) return;
-        try { manager.unregisterAudioPlaybackCallback(callback); } catch (RuntimeException ignored) { }
-        registered = false;
+        if (callback == null) return;
+        try { manager.unregisterAudioPlaybackCallback(callback); }
+        catch (RuntimeException failure) { android.util.Log.w("AVAS", "unregisterAudioPlaybackCallback", failure); }
+        callback = null;
     }
 
-    @Override public void close() {
+    @Override public synchronized void close() {
         closed = true;
         unregister();
         thread.quitSafely();

@@ -22,6 +22,7 @@ final class AvasTelemetryController implements AutoCloseable {
     }
     interface Cancellable { void cancel(); }
     interface Transport {
+        default void powerOnly(boolean enabled) {}
         Subscription subscribe(Listener listener) throws Exception;
         Snapshot read();
     }
@@ -87,6 +88,7 @@ final class AvasTelemetryController implements AutoCloseable {
     private volatile long generation;
     private int power = -1;
     private int lock = -1;
+    private boolean powerOnly;
     private boolean initialized;
     private boolean rawPowerSeen;
     private volatile boolean active;
@@ -109,16 +111,28 @@ final class AvasTelemetryController implements AutoCloseable {
         this.policy = policy;
     }
 
-    void activate() { executor.execute(this::activateSerialized); }
+    void activate() { activate(false, false); }
     void deactivate() { executor.execute(this::deactivateSerialized); }
-    void activateForMotion() {
+
+    void activate(boolean onlyPower, boolean refresh) {
         executor.execute(() -> {
-            if (active) {
-                sink.onCameraPowerState(cameraPower.snapshot(), true);
-                readAndApply(true, "motion_request");
-                scheduleNext(nextDelay());
+            boolean changed = onlyPower != powerOnly;
+            powerOnly = onlyPower;
+            transport.powerOnly(onlyPower);
+            if (!active) {
+                activateSerialized();
+                return;
             }
-            else activateSerialized();
+            if (!changed && !refresh) return;
+            if (changed) {
+                // Subscribe before releasing the old listener so Power stays live.
+                telemetryHealthy = gapLogged = false;
+                resetBaseline();
+                trySubscribe();
+            }
+            sink.onCameraPowerState(cameraPower.snapshot(), true);
+            readAndApply(true, changed ? "demand_changed" : "motion_request");
+            scheduleNext(nextDelay());
         });
     }
     CameraSourceDemand.PowerGate.Snapshot cameraPowerStateSnapshot() {
@@ -192,8 +206,9 @@ final class AvasTelemetryController implements AutoCloseable {
             subscription = next;
             subscribed = true;
             sink.log("avas_telemetry_subscription", "registered", true,
-                    "mode", "callback", "reason", "fixed_power_lock_fids");
+                    "mode", "callback", "reason", powerOnly ? "fixed_power_fid" : "fixed_power_lock_fids");
         } catch (Exception failure) {
+            closeSubscription();
             subscribed = false;
             sink.log("avas_telemetry_subscription", "registered", false,
                     "mode", "fallback_250ms", "reason", failure.toString());
@@ -217,7 +232,7 @@ final class AvasTelemetryController implements AutoCloseable {
             if (AvasEventPolicy.normalizedPower(value) == 0) {
                 sink.onPowerOffObserved();
             }
-        } else if (device == LOCK_DEVICE && fid == LOCK_FID) {
+        } else if (!powerOnly && device == LOCK_DEVICE && fid == LOCK_FID) {
             if (sequence <= listenerArrivals.lockApplied) return;
             listenerArrivals.lockApplied = sequence;
             lock = value;
@@ -228,6 +243,10 @@ final class AvasTelemetryController implements AutoCloseable {
             }
         }
         else return;
+        if (powerOnly) {
+            powerReady("callback", receivedMs);
+            return;
+        }
         // A valid first half received while initial GET is racing waits for the queued other half.
         if (!initialized && (AvasEventPolicy.normalizedPower(power) < 0
                 || (lock != 1 && lock != 2))) return;
@@ -358,6 +377,13 @@ final class AvasTelemetryController implements AutoCloseable {
             if (snapshot.validPower() && AvasEventPolicy.normalizedPower(snapshot.power) == 0)
                 sink.onPowerOffObserved();
         }
+        if (powerOnly) {
+            if (applyPower) {
+                power = snapshot.power;
+                powerReady(source, clock.now());
+            }
+            return;
+        }
         if (applyLock) {
             if (snapshot.validLock()) lastLockReadFailure = "";
             else logReadFailure("lock", source, snapshot.lockFailure != null
@@ -385,6 +411,12 @@ final class AvasTelemetryController implements AutoCloseable {
             return;
         }
         reconcileSnapshot(snapshot, silent, source, oldPower, oldLock);
+    }
+
+    private void powerReady(String source, long now) {
+        initialized = AvasEventPolicy.normalizedPower(power) >= 0;
+        if (initialized) logReadyOnce(source, power, -1, now);
+        else logGapOnce(source, power, -1, now);
     }
 
     private void reconcileSnapshot(Snapshot snapshot, boolean silent, String source,

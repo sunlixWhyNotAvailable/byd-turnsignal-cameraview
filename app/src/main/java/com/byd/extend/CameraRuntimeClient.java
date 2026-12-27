@@ -24,6 +24,7 @@ final class CameraRuntimeClient {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Consumer<String> events;
     private final SharedPreferences settings;
+    private final java.util.function.BiConsumer<Boolean, Boolean> steeringDemand;
     private final String apkMarker;
     private volatile IBinder shell;
     private IBinder camera;
@@ -58,6 +59,7 @@ final class CameraRuntimeClient {
                 packageRefreshDeferred = false;
             }
             connect();
+            updateSteeringDemand(true);
         }
     };
     private boolean dashboardRegistered;
@@ -182,7 +184,7 @@ final class CameraRuntimeClient {
     }
     private java.util.Map<String, Object> lastSettings = new java.util.HashMap<>();
     private final SharedPreferences.OnSharedPreferenceChangeListener preferenceListener =
-            (prefs, key) -> scheduleSettingsSync();
+            (prefs, key) -> { if (!"service_heartbeat_ms".equals(key)) scheduleSettingsSync(); };
     private final Runnable preferenceSync = this::syncPreferenceEdits;
     private volatile Attachment callback;
 
@@ -246,7 +248,9 @@ final class CameraRuntimeClient {
         }
     }
 
-    CameraRuntimeClient(Context context, Handler handler, Consumer<String> events) {
+    CameraRuntimeClient(Context context, Handler handler, Consumer<String> events,
+            java.util.function.BiConsumer<Boolean, Boolean> steeringDemand) {
+        this.steeringDemand = steeringDemand;
         this.context = context.getApplicationContext();
         this.handler = handler;
         apkMarker = TurnSignalController.currentApkMarker(this.context);
@@ -276,6 +280,7 @@ final class CameraRuntimeClient {
     synchronized void requestDiscovery() {
         OemCameraApi.invalidateFailure();
         reconcilePackage = true; explicitDiscovery = true; packageRefreshDeferred = false;
+        updateSteeringDemand(true);
     }
 
     synchronized CameraHelperMain.DiscoveryResult connectionResult() {
@@ -453,15 +458,18 @@ final class CameraRuntimeClient {
         if (pending != null) {
             lastSettings = snapshot;
             applyRuntimeSettings(pending, snapshot);
+            if (!"sync".equals(scope) || !delta.isEmpty()) updateObservers(false, false);
         }
     }
 
     synchronized void visibility(boolean value) {
-        if (value && !visible) reconcilePackage = true;
+        boolean opened = value && !visible;
+        if (opened) reconcilePackage = true;
         visible = value;
         if (!value) preview = false;
         if (connect()) {
             command(CameraRuntimeHost.VISIBILITY, value, "", null);
+            updateObservers(false, opened);
             if (TabletAccess.guideActive() || (value && recordingWidgetEditing)) command(CameraRuntimeHost.RECORDING_WIDGET_EDITOR, true, "", null);
         }
     }
@@ -489,6 +497,7 @@ final class CameraRuntimeClient {
     synchronized void preview(boolean value) {
         preview = value;
         if (connect()) command(CameraRuntimeHost.PREVIEW, value, "", null);
+        updateObservers(false, false);
     }
 
     synchronized void distancePreview(boolean visible) {
@@ -579,7 +588,30 @@ final class CameraRuntimeClient {
         if (owner != attachment()) return;
         MotionDetectorClient.notifyCameraHostReady(context);
         com.byd.extend.remote.CameraViewingController.get(context).workerReconfigured();
-        nativePanorama.visibility(false, false);
+        updateObservers(true, true);
+    }
+
+    private void updateSteeringDemand(boolean force) {
+        boolean allowed = !(lastVehiclePowerKnown && lastVehiclePowerOff);
+        steeringDemand.accept(visible || preview || DiagnosticLogPolicy.extended()
+                || allowed && CameraSourceDemand.needsSteering(settings), force);
+    }
+
+    private void updateObservers(boolean attached, boolean refreshSteering) {
+        if (detached || camera == null) return;
+        updateSteeringDemand(refreshSteering);
+        boolean needed = !(lastVehiclePowerKnown && lastVehiclePowerOff)
+                && (preview || visible || CameraSourceDemand.needsPanorama(settings));
+        if (!needed) {
+            if (pano != null) {
+                pano.stop();
+                pano = null;
+                nativePanorama.visibility(false, false);
+                platformCommand(CameraRuntimeHost.PANO, -1, "idle");
+            }
+            return;
+        }
+        if (attached) nativePanorama.visibility(false, false);
         if (pano == null) {
             pano = new OemCameraVisibilityRuntime(context, handler,
                     (known, active, source) -> {
@@ -587,7 +619,7 @@ final class CameraRuntimeClient {
                         platformCommand(CameraRuntimeHost.PANO, known ? (active ? 1 : 0) : -1, source);
                     }, this::platformEvent);
             pano.start();
-        } else pano.reconcile();
+        } else if (attached) pano.reconcile();
     }
 
     private void reconcilePano() {
@@ -598,6 +630,7 @@ final class CameraRuntimeClient {
 
     synchronized void acceptPlatformEvent(String line, IBinder owner) {
         if (owner == null || owner != attachment() || line == null) return;
+        if ("vehicle_state".equals(DiagnosticLogPolicy.kind(line))) return;
         try {
             String kind = new JSONObject(line).optString("kind");
             if ("camera_vehicle_power_state".equals(kind)) {
@@ -637,6 +670,7 @@ final class CameraRuntimeClient {
                             "decision changed without a new revision");
                     return;
                 }
+                boolean wasOff = lastVehiclePowerKnown && lastVehiclePowerOff;
                 lastVehiclePowerSourceEpoch = sourceEpoch;
                 lastVehiclePowerRevision = revision;
                 lastVehiclePowerKnown = known;
@@ -644,6 +678,7 @@ final class CameraRuntimeClient {
                 lastVehiclePowerFailureCount = failures;
                 if (vehiclePowerListener != null) vehiclePowerListener.accept(known, off);
                 nativePanorama.power(!(known && off));
+                if (wasOff != (known && off)) updateObservers(false, false);
             } else if ("reverse_camera_start".equals(kind) || "reverse_camera_stopped".equals(kind)
                     || "reverse_camera_state".equals(kind)) {
                 DeveloperMailbox.reverseEvent(kind, new JSONObject(line).getInt("request_id"));
@@ -788,6 +823,7 @@ final class CameraRuntimeClient {
         java.util.Map<String, Object> delta = new java.util.HashMap<>();
         java.util.Set<String> keys = new java.util.HashSet<>(before.keySet());
         keys.addAll(after.keySet());
+        keys.remove("service_heartbeat_ms");
         for (String key : keys) if (!java.util.Objects.equals(before.get(key), after.get(key)))
             delta.put(key, after.get(key));
         return delta;
