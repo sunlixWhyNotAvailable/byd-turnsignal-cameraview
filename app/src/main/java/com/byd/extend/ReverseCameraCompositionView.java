@@ -232,6 +232,10 @@ final class ReverseCameraCompositionView extends FrameLayout {
     });
 
     ReverseCameraCompositionView(Context context) {
+        this(context, null);
+    }
+
+    ReverseCameraCompositionView(Context context, ReverseSideSelectorView.ShellFontLoader shellFonts) {
         super(context);
         PanoramaViewSizes.listen(baseSizeChanged);
         setBackgroundColor(Color.TRANSPARENT);
@@ -242,7 +246,7 @@ final class ReverseCameraCompositionView extends FrameLayout {
         panes[0] = addPane(ReverseCameraLayout.REAR_CAMERA_INDEX);
         panes[1] = addPane(ReverseCameraLayout.REAR_LEFT_CAMERA_INDEX);
         panes[2] = addPane(ReverseCameraLayout.REAR_RIGHT_CAMERA_INDEX);
-        sideSelector = new ReverseSideSelectorView(context);
+        sideSelector = new ReverseSideSelectorView(context, shellFonts);
         sideSelector.setListener(this::setSideMode);
         addView(sideSelector, new FrameLayout.LayoutParams(1, 1));
         sideSelector.setZ(5.0f);

@@ -355,6 +355,10 @@ final class CameraFramePump {
     }
 
     private void capture() {
+        if (!DiagnosticLogPolicy.extended()) {
+            captureFrame();
+            return;
+        }
         CriticalOperationTrace trace = CriticalOperationTrace.begin("camera_acquire", DiagnosticEvent::camera,
                 "source_index", index, "surface_identity", surface == null ? 0 : System.identityHashCode(surface));
         try { captureFrame(); } finally { CriticalOperationTrace.end(trace); }
@@ -463,11 +467,15 @@ final class CameraFramePump {
                     if (collectMetrics) sample.repeatedTimestamp = true;
                 } else if (failure == null) {
                     lastFrameTimestamp = timestamp;
-                    try {
-                        input.getTransformMatrix(matrix);
-                        reportMatrix = true;
-                    } catch (Throwable error) {
-                        failure = appendFailure(failure, "read camera SurfaceTexture transform", error);
+                    // A target can wake during updateTexImage. Use the same demand for matrix and copy.
+                    long size = outputSize;
+                    if (size != 0L || collectMetrics || sizeProgram != 0) {
+                        try {
+                            input.getTransformMatrix(matrix);
+                            reportMatrix = true;
+                        } catch (Throwable error) {
+                            failure = appendFailure(failure, "read camera SurfaceTexture transform", error);
+                        }
                     }
 
                     if (failure == null && sizeProgram != 0) {
@@ -478,7 +486,6 @@ final class CameraFramePump {
                             measurementError = error;
                         }
                     } else if (failure == null) {
-                        long size = outputSize;
                         int width = (int) (size >>> 32), height = (int) size;
                         if (width > 0 && height > 0) {
                             reserveOutputWidth = copyWidth = width;

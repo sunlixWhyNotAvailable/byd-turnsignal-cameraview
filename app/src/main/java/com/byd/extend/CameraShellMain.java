@@ -35,6 +35,10 @@ public final class CameraShellMain {
 
     private CameraShellMain() {}
 
+    static boolean usesSelectorOutlines() {
+        return android.os.Build.VERSION.SDK_INT > 29;
+    }
+
     static Map<String, Object> eventFieldMap(Object... fields) {
         Map<String, Object> values = new LinkedHashMap<>();
         for (int i = 0; i + 1 < fields.length; i += 2) {
@@ -60,9 +64,13 @@ public final class CameraShellMain {
                 startupStage("provider_ready");
                 int blastAdapter = Settings.Global.getInt(
                         context.getContentResolver(), "use_blast_adapter_sv", 1);
-                startupStage("fonts_begin");
-                initializeSystemFontsForShell();
-                startupStage("fonts_ready_windows_begin");
+                if (usesSelectorOutlines()) {
+                    startupStage("windows_begin");
+                } else {
+                    startupStage("fonts_begin");
+                    initializeSystemFontsForShell();
+                    startupStage("fonts_ready_windows_begin");
+                }
                 Handler handler = new Handler(Looper.getMainLooper());
                 ShellBinder binder = new ShellBinder(context, handler, appUid, versionCode);
                 startupStage("windows_ready_binder_begin");

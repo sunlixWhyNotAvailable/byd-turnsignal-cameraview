@@ -23,6 +23,10 @@ final class ReverseSideSelectorView extends View {
         void onModeChanged(int mode);
     }
 
+    interface ShellFontLoader {
+        void load() throws Exception;
+    }
+
     private static final float BUTTON_LEFT = 0.14f;
     private static final float BUTTON_RIGHT = 0.86f;
     private static final float FRONT_BUTTON_TOP = 0.04f;
@@ -40,7 +44,10 @@ final class ReverseSideSelectorView extends View {
 
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final ShellFontLoader shellFonts;
+    private Paint text;
+    private Paint outlineInk;
+    private ReverseSelectorOutline frontOutline, rearOutline;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private Listener listener;
     private int mode = MODE_REAR;
@@ -50,20 +57,45 @@ final class ReverseSideSelectorView extends View {
     private int pressedMode = -1;
     private long pendingGeneration;
     private Runnable pendingAction;
-    private String frontLabel = "Front";
-    private String rearLabel = "Rear";
+    private String frontLabel, rearLabel;
 
     ReverseSideSelectorView(Context context) {
+        this(context, null);
+    }
+
+    ReverseSideSelectorView(Context context, ShellFontLoader shellFonts) {
         super(context);
+        this.shellFonts = shellFonts;
         setWillNotDraw(false);
         setClickable(true);
         setFocusable(false);
         setBackgroundColor(Color.TRANSPARENT);
         stroke.setStyle(Paint.Style.STROKE);
-        text.setColor(Color.WHITE);
-        text.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-        text.setFakeBoldText(true);
-        text.setTextAlign(Paint.Align.CENTER);
+        if (shellFonts != null) {
+            outlineInk = new Paint(Paint.ANTI_ALIAS_FLAG);
+            outlineInk.setColor(Color.WHITE);
+            outlineInk.setStyle(Paint.Style.FILL_AND_STROKE);
+            outlineInk.setStrokeWidth(7f); // Match fake bold at the outline's 256 units/em.
+            outlineInk.setStrokeJoin(Paint.Join.ROUND);
+        }
+        setLabels("Front", "Rear");
+    }
+
+    private void prepareText() {
+        if (text != null) return;
+        if (shellFonts != null) {
+            try {
+                shellFonts.load();
+            } catch (Exception failure) {
+                throw new IllegalStateException("Initialize reverse selector fallback fonts", failure);
+            }
+        }
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(Color.WHITE);
+        paint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        paint.setFakeBoldText(true);
+        paint.setTextAlign(Paint.Align.CENTER);
+        text = paint;
     }
 
     void setListener(Listener value) {
@@ -72,6 +104,12 @@ final class ReverseSideSelectorView extends View {
 
     void setLabels(String front, String rear) {
         if (front.equals(frontLabel) && rear.equals(rearLabel)) return;
+        ReverseSelectorOutline nextFront = shellFonts == null ? null : ReverseSelectorOutline.find(front);
+        ReverseSelectorOutline nextRear = shellFonts == null ? null : ReverseSelectorOutline.find(rear);
+        // Prepare an unknown label before attaching the window, never during a draw.
+        if (nextFront == null || nextRear == null) prepareText();
+        frontOutline = nextFront;
+        rearOutline = nextRear;
         frontLabel = front;
         rearLabel = rear;
         invalidate();
@@ -216,9 +254,15 @@ final class ReverseSideSelectorView extends View {
         stroke.setStrokeWidth(Math.max(1.0f, dp(1.5f)));
         stroke.setColor(active ? ACTIVE_COLOR : 0x887F92A9);
         canvas.drawRoundRect(rect, rect.height() * 0.28f, rect.height() * 0.28f, stroke);
-        text.setTextSize(Math.max(dp(12), rect.height() * 0.46f));
-        canvas.drawText(labelForMode(buttonMode),
-                rect.centerX(), rect.centerY() - (text.ascent() + text.descent()) / 2.0f, text);
+        float textSize = Math.max(dp(12), rect.height() * 0.46f);
+        ReverseSelectorOutline outline = buttonMode == MODE_FRONT ? frontOutline : rearOutline;
+        if (outline != null) {
+            outline.draw(canvas, rect.centerX(), rect.centerY(), textSize, outlineInk);
+        } else {
+            text.setTextSize(textSize);
+            canvas.drawText(labelForMode(buttonMode),
+                    rect.centerX(), rect.centerY() - (text.ascent() + text.descent()) / 2.0f, text);
+        }
         if (pressed) canvas.restore();
     }
 

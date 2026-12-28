@@ -597,7 +597,8 @@ final class ShellReverseCameraOverlay implements ReverseCameraCompositionView.Ca
         long[] timing = phaseStart();
         Context windowContext = context.createDisplayContext(display);
 
-        ReverseCameraCompositionView nextRoot = new ReverseCameraCompositionView(windowContext);
+        ReverseCameraCompositionView nextRoot = new ReverseCameraCompositionView(windowContext,
+                CameraShellMain.usesSelectorOutlines() ? CameraShellMain::initializeSystemFontsForShell : null);
         nextRoot.setDisplayTarget(displayTarget);
         nextRoot.setCallback(this);
         nextRoot.setDewarpPipelineRequirements(
