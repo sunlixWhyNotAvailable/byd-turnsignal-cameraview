@@ -86,19 +86,30 @@ final class OemAdbBridge {
             attempt.before("ivi_write:" + key, true);
             boolean handled = ivi.transact(1, data, reply, 0);
             if (!handled) {
-                attempt.replied(true);
-                throw new IOException("IVI setter unsupported: " + key);
+                throw rejected(new IOException("IVI setter unsupported: " + key));
             }
-            reply.readException();
+            try {
+                reply.readException();
+            } catch (SecurityException denied) {
+                // An explicit Binder refusal is terminal. A malformed reply is not.
+                throw rejected(denied);
+            }
             if (reply.dataAvail() < 4) throw new IOException("IVI setter reply missing: " + key);
             int result = reply.readInt();
-            attempt.replied(true);
             attempt.event("adb_oem_setter_result", "key", key, "result", result);
-            if (result != 1) throw new IOException("IVI setter rejected " + key + ": boolean=" + result);
+            if (result == 0) throw rejected(new IOException("IVI setter rejected " + key + ": boolean=0"));
+            if (result != 1) throw new IOException("Invalid IVI setter result for " + key + ": " + result);
+            attempt.replied(true);
         } finally { reply.recycle(); data.recycle(); }
         String actual = getIvi(key);
         attempt.event("adb_oem_readback", "key", key, "value", actual);
         if (!value.equals(actual)) throw new IOException("IVI readback mismatch: " + key + "=" + actual);
+    }
+
+    private <T extends Exception> T rejected(T failure) {
+        try { attempt.replied(true); }
+        catch (IOException | RuntimeException cleanup) { failure.addSuppressed(cleanup); }
+        return failure;
     }
 
     private String getIvi(String key) throws Exception {
@@ -135,8 +146,8 @@ final class OemAdbBridge {
                 attempt.before("host:" + operation, mutation);
                 boolean handled = host.transact(3, data, reply, 0);
                 if (!handled) {
-                    attempt.replied(mutation);
-                    throw new IOException("OEM host exec unsupported: " + operation);
+                    IOException failure = new IOException("OEM host exec unsupported: " + operation);
+                    throw mutation ? rejected(failure) : failure;
                 }
                 reply.readException();
                 if (reply.dataAvail() < 4) throw new IOException("OEM host wait status missing");
@@ -145,16 +156,24 @@ final class OemAdbBridge {
                     throw new IOException("OEM abnormal system wait_status=" + wait);
                 }
                 exit = wait >> 8;
-                // timeout/kill can leave an already accepted property operation unresolved.
-                if (exit != 124 && exit != 137 && exit != 143) attempt.replied(mutation);
                 attempt.event("adb_oem_host_result", "exit", exit, "wait_status", wait);
                 if (exit != (operation == Command.CONTROL ? 7 : 0)) {
-                    throw new IOException("OEM " + operation + " failed: exit=" + exit);
+                    IOException failure = new IOException("OEM " + operation + " failed: exit=" + exit);
+                    // A timeout or kill can leave the dispatched operation unresolved.
+                    throw mutation && terminalExit(exit) ? rejected(failure) : failure;
                 }
+                attempt.replied(mutation);
             } catch (Exception | LinkageError error) { primary = error; }
             finally { reply.recycle(); data.recycle(); }
             try {
                 String text = output.await(attempt.ticket.remaining(SystemClock.elapsedRealtime()));
+                // The framed callback can prove completion even if Binder lost its reply.
+                // Never overrule an explicit timeout or signal, or mask the original failure.
+                if (mutation && exit < 0 && attempt.mutationOutstanding
+                        && confirmsCompletion(text, attempt.ticket.id, operation.name())) {
+                    attempt.replied(true);
+                    attempt.event("adb_oem_completion_confirmed", "source", "output");
+                }
                 attempt.event("adb_oem_host_output", "output", AdbRecoveryDiagnostics.safeText(text));
             } catch (Exception error) {
                 if (primary == null) primary = error; else primary.addSuppressed(error);
@@ -164,6 +183,18 @@ final class OemAdbBridge {
             attempt.check();
             return exit;
         }
+    }
+
+    private static boolean terminalExit(int exit) {
+        return exit >= 0 && exit <= 255 && exit != 124 && exit != 137 && exit != 143;
+    }
+
+    static boolean confirmsCompletion(String text, String attempt, String operation) {
+        String prefix = "attempt=" + attempt + " operation=" + operation + " exit=";
+        int end = text.indexOf('\n');
+        if (!text.startsWith(prefix) || end <= prefix.length()) return false;
+        String code = text.substring(prefix.length(), end);
+        return code.matches("[0-9]{1,3}") && terminalExit(Integer.parseInt(code));
     }
 
     private String command(Command operation, Output output) {

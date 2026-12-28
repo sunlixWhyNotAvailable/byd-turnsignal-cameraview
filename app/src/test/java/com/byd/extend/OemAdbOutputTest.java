@@ -43,6 +43,19 @@ public class OemAdbOutputTest {
             assertFalse(failure.getCause().getMessage().contains(output.token));
         }
     }
+    @Test public void onlyTheMatchingTerminalReportConfirmsCompletion() throws Exception {
+        try (OemAdbBridge.Output output = new OemAdbBridge.Output(3000)) {
+            String header = "attempt=first operation=WRITE exit=";
+            send(output, output.token + "\n" + header + "1\nfailed\n" + output.token + "\n");
+            String report = output.await(2000);
+            assertTrue(OemAdbBridge.confirmsCompletion(report, "first", "WRITE"));
+            assertFalse(OemAdbBridge.confirmsCompletion(report, "second", "WRITE"));
+            assertFalse(OemAdbBridge.confirmsCompletion(report, "first", "OTHER"));
+            for (String invalid : new String[]{"", "-1", "124", "137", "143", "256", "0x00"}) {
+                assertFalse(OemAdbBridge.confirmsCompletion(header + invalid + "\n", "first", "WRITE"));
+            }
+        }
+    }
     @Test public void CloseCancelsReceiver() throws Exception {
         OemAdbBridge.Output output = new OemAdbBridge.Output(10000);
         output.close();

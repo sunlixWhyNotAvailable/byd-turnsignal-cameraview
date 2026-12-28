@@ -226,22 +226,23 @@ final class LocalAdbClient {
     }
 
     static Result executeRecoveryProof(Context context, String fixedCommand,
-            AdbAuthorizationSession.RecoveryOperation recovery, boolean requireNewConnection,
+            AdbAuthorizationSession.RecoveryOperation recovery, String requiredMarker,
             BiConsumer<String, Object[]> eventSink) {
         return executeShort(context, fixedCommand, NO_CANCELLATION, recoveryCancellation(recovery),
-                null, Long.MAX_VALUE, READ_TIMEOUT_MS, requireNewConnection, eventSink);
+                null, Long.MAX_VALUE, READ_TIMEOUT_MS, requiredMarker, eventSink);
     }
 
     private static Result executeAuthorized(Context context, String fixedCommand,
             long cancellationToken, AdbAuthorizationSession.RecoveryOperation recovery,
             BiConsumer<String, Object[]> eventSink) {
         return executeShort(context, fixedCommand, cancellationToken, recoveryCancellation(recovery),
-                null, Long.MAX_VALUE, READ_TIMEOUT_MS, false, eventSink);
+                null, Long.MAX_VALUE, READ_TIMEOUT_MS, null, eventSink);
     }
 
     private static Result executeShort(Context context, String command, long cancellationToken,
             OperationCancellation cancellation, ByteArrayOutputStream textOutput, long maxBytes,
-            int readTimeoutMs, boolean requireNewConnection, BiConsumer<String, Object[]> sink) {
+            int readTimeoutMs, String requiredMarker, BiConsumer<String, Object[]> sink) {
+        boolean requireNewConnection = requiredMarker != null;
         Context app = applicationContext(context);
         long stateVersion = accessStateVersion(), operationGeneration = beginAccessOperation();
         long started = elapsedRealtime(), acquired = started, connected = started;
@@ -275,7 +276,7 @@ final class LocalAdbClient {
             OpenResult open = sharedConnection;
             if (open == null) {
                 open = Connection.open(app, PromptMode.NEVER, cancellationToken,
-                        operationGeneration, deferred, scope);
+                        operationGeneration, deferred, scope, requireNewConnection);
                 if (open.connection != null) {
                     sharedConnection = open;
                     openedTransports++;
@@ -311,17 +312,24 @@ final class LocalAdbClient {
                 checkCommandAdmission(cancellationToken, scope, admission);
                 if (connection.authorizationPreempted()) throw new AuthorizationSupersededException();
                 reusable = exitCode >= 0;
-                if (reusable) {
-                    recordCommandSuccess(app, identity);
+                boolean markerMissing = requireNewConnection && exitCode == 0 && !output.contains(requiredMarker);
+                if (requireNewConnection && (exitCode != 0 || markerMissing)) {
+                    reusable = false;
+                    recordAccessError(app, identity, operationGeneration);
+                } else if (reusable) {
+                    if (requireNewConnection) recordAccessSuccess(app, identity);
+                    else recordCommandSuccess(app, identity);
                     completedCommands++;
                     if (reused) reusedCommands++;
                 }
-                result = exitCode == 0 ? Result.ok(output, exitCode, identity, false)
+                result = markerMissing ? Result.failed("proof_marker_missing", output, exitCode, identity)
+                        : exitCode == 0 ? Result.ok(output, exitCode, identity, false)
                         : Result.failed("shell_exit_" + exitCode, output, exitCode, identity);
-                if (exitCode != 0) deferred.accept("local_adb_command_failed", new Object[]{
+                if (!result.ok) deferred.accept("local_adb_command_failed", new Object[]{
                         "operation", "short_command", "command_id", commandId,
                         "transport_id", transportId, "exit_code", exitCode,
-                        "reason", exitCode < 0 ? "exit_marker_missing_or_invalid" : "shell_exit",
+                        "reason", markerMissing ? result.error
+                                : exitCode < 0 ? "exit_marker_missing_or_invalid" : "shell_exit",
                         "output", AdbRecoveryDiagnostics.safeText(output)});
             }
         } catch (Throwable error) {
@@ -477,7 +485,7 @@ final class LocalAdbClient {
             OpenResult open = Connection.open(
                     applicationContext, PromptMode.NEVER,
                     NO_CANCELLATION, operationGeneration,
-                    eventSink, cancellation);
+                    eventSink, cancellation, false);
             operationFingerprint = open.fingerprint;
             if (open.connection == null) {
                 result = Result.authorizationRequired(
@@ -541,7 +549,7 @@ final class LocalAdbClient {
         if (maxBytes < 0) return Result.failed("invalid_stream_limit", "", -1, "unavailable");
         if (readTimeoutMs <= 0) return Result.failed("invalid_read_timeout", "", -1, "unavailable");
         return executeShort(context, fixedCommand, NO_CANCELLATION, cancellation,
-                new ByteArrayOutputStream(), maxBytes, readTimeoutMs, false, eventSink);
+                new ByteArrayOutputStream(), maxBytes, readTimeoutMs, null, eventSink);
     }
 
     static Result executeDedicatedText(Context context, String command, long maxBytes,
@@ -560,7 +568,8 @@ final class LocalAdbClient {
         Connection connection = null;
         try {
             OpenResult open = Connection.open(
-                    context, mode, cancellationToken, operationGeneration, eventSink, null);
+                    context, mode, cancellationToken, operationGeneration, eventSink, null,
+                    mode == PromptMode.AUTO_ONCE && AUTHORIZATION.registeringFirstKey());
             connection = open.connection;
             return connection == null
                     ? Result.authorizationRequired(
@@ -745,7 +754,7 @@ final class LocalAdbClient {
                 long authGeneration,
                 long operationGeneration,
                 BiConsumer<String, Object[]> eventSink,
-                OperationCancellation cancellation) throws Exception {
+                OperationCancellation cancellation, boolean deferSuccess) throws Exception {
             KeyPair keys;
             String fingerprint = "unavailable";
             boolean publicKeySent = false;
@@ -817,7 +826,8 @@ final class LocalAdbClient {
                                 "public_key_sent", publicKeySent);
                         clearPending(socket);
                         socket.setTcpNoDelay(true);
-                        recordAccessSuccess(context, fingerprint);
+                        // An initial RSA approval can be valid for just this socket.
+                        if (!deferSuccess) recordAccessSuccess(context, fingerprint);
                         return OpenResult.connected(connection, publicKeySent, fingerprint);
                     }
                     if (packet.command != AdbPacket.A_AUTH

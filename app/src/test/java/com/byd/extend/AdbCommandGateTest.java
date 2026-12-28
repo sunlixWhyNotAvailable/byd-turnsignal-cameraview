@@ -6,8 +6,39 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Test;
 
-/** Real gate admission/thread interruption; no ADB or worker outcome is manufactured. */
+/** Process-local gate and foreground session ownership. */
 public final class AdbCommandGateTest {
+    @Test public void firstRegistrationKeepsItsOwnerUntilThePermissionPassFinishes() throws Exception {
+        AdbAuthorizationSession session = new AdbAuthorizationSession();
+        CountDownLatch accepted = new CountDownLatch(1);
+        CountDownLatch finished = new CountDownLatch(1);
+        session.addListener(() -> {
+            if (session.pendingFirstOpen() != null) finished.countDown();
+        });
+        AdbAuthorizationSession.Submission first = session.requestForeground(
+                LocalAdbClient.PromptMode.AUTO_ONCE, true, null, (id, mode, token) -> {
+                    accepted.await(3, TimeUnit.SECONDS);
+                    return LocalAdbClient.Result.ok("", 0, "key", true);
+                });
+        assertTrue(session.registeringFirstKey());
+        assertNull(session.beginRecovery());
+        accepted.countDown();
+        assertTrue(finished.await(3, TimeUnit.SECONDS));
+        assertFalse(session.pending());
+        assertNull(session.reuseAuthorizedTransport());
+        AdbAuthorizationSession.Submission duplicate = session.requestForeground(
+                LocalAdbClient.PromptMode.AUTO_ONCE, false, null, (id, mode, token) -> {
+                    throw new AssertionError("duplicate automatic request");
+                });
+        assertEquals(AdbAuthorizationSession.Disposition.COALESCED, duplicate.disposition);
+        assertSame(session.pendingFirstOpen(), duplicate.snapshot);
+        session.finishForegroundPermissions(first.snapshot.requestId + 1);
+        assertTrue(session.foregroundPermissionsPending());
+        session.finishForegroundPermissions(first.snapshot.requestId);
+        assertNull(session.pendingFirstOpen());
+        assertFalse(session.foregroundPermissionsPending());
+    }
+
     @Test public void coldStartCannotSkipAuthorizationOrCancelQueuedWorkByCheckingForProof() throws Exception {
         AdbAuthorizationSession authorization = new AdbAuthorizationSession();
         try (AdbCommandGate.Ticket command = new AdbCommandGate().enter(authorization)) {
@@ -15,6 +46,30 @@ public final class AdbCommandGateTest {
             assertNull(authorization.foregroundSnapshot());
             assertFalse(command.cancelled());
         }
+    }
+
+    @Test public void aSpentAutomaticPromptStillAllowsManualAuthorizationForTheSameKey() throws Exception {
+        AdbAuthorizationSession session = new AdbAuthorizationSession();
+        try (AdbAuthorizationSession.PromptReservation prompt = session.reservePrompt("key", false)) {
+            assertTrue(prompt.markWriteStarted());
+        }
+        assertNull(session.reservePrompt("key", false));
+        CountDownLatch finished = new CountDownLatch(1);
+        session.addListener(() -> {
+            if (session.foregroundPermissionsPending()) finished.countDown();
+        });
+        AdbAuthorizationSession.Submission manual = session.requestForeground(
+                LocalAdbClient.PromptMode.FORCE, false, null, (id, mode, token) -> {
+                    try (AdbAuthorizationSession.PromptReservation prompt = session.reservePrompt("key", true)) {
+                        assertNotNull(prompt);
+                        return LocalAdbClient.Result.ok("", 0, "key", false);
+                    }
+                });
+        assertTrue(finished.await(3, TimeUnit.SECONDS));
+        assertFalse(session.isFirstOpen(manual.snapshot.requestId));
+        assertNull(session.pendingFirstOpen());
+        session.finishForegroundPermissions(manual.snapshot.requestId);
+        assertFalse(session.foregroundPermissionsPending());
     }
 
     @Test public void serializesWaiterAndAdmitsItAfterTheOwnerFinishes() throws Exception {

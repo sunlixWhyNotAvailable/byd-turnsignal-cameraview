@@ -6,6 +6,7 @@ import android.content.pm.PackageManager;
 import android.os.Process;
 import android.os.Build;
 import android.provider.Settings;
+import java.util.EnumSet;
 import java.util.function.BooleanSupplier;
 import java.util.function.BiConsumer;
 
@@ -30,54 +31,86 @@ final class AppPermissionProvisioner {
     /** Native app-UID readback works even while ADB is unavailable. Binding is separate. */
     static boolean hasAccessibilityAccess(Context context) {
         try {
-            return Settings.Secure.getInt(context.getContentResolver(),
-                    Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1
-                    && WeatherAccessibilitySettings.hasOwnService(Settings.Secure.getString(
-                    context.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES));
+            return readAccessibilityAccess(context);
         } catch (RuntimeException failure) {
             return false;
         }
     }
 
-    static synchronized void ensure(Context context, String reason,
-            BiConsumer<String, Object[]> events) {
+    private static boolean readAccessibilityAccess(Context context) {
+        return Settings.Secure.getInt(context.getContentResolver(),
+                Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1
+                && WeatherAccessibilitySettings.hasOwnService(Settings.Secure.getString(
+                context.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES));
+    }
+
+    enum Access { WSS, NOTIFICATIONS, ACCESSIBILITY }
+
+    static void ensure(Context context, String reason, BiConsumer<String, Object[]> events) {
+        ensure(context, reason, events, EnumSet.allOf(Access.class),
+                () -> !LocalAdbClient.AUTHORIZATION.pending()
+                        && LocalAdbClient.AUTHORIZATION.pendingFirstOpen() == null);
+    }
+
+    /** Only a proven technical failure is eligible for a second read and repair. */
+    static synchronized EnumSet<Access> ensure(Context context, String reason,
+            BiConsumer<String, Object[]> events, EnumSet<Access> requested, BooleanSupplier current) {
         Context app = context.getApplicationContext();
         int user = AvasNotificationAccess.userIdForUid(Process.myUid());
-        boolean wssGranted = runProvisioning(
-                () -> hasWriteSecureSettings(app),
-                () -> applyAdbConnectionTimePolicy(app, reason, events),
-                () -> run(app, "pm grant --user " + user + " " + app.getPackageName()
-                        + " android.permission.WRITE_SECURE_SETTINGS", "wss", reason, events),
-                () -> AvasNotificationAccess.ensureGranted(app, reason, events),
-                () -> ensureAccessibility(app, user, reason, events));
-        event(events, "app_permission_readback", "permission", "wss", "reason", reason,
-                "granted", wssGranted);
+        EnumSet<Access> retry = EnumSet.noneOf(Access.class);
+        EnumSet<Access> rejected = EnumSet.noneOf(Access.class);
+        for (Access access : requested) {
+            if (!current.getAsBoolean()) break;
+            AvasNotificationAccess.CommandRunner command = value -> {
+                if (!current.getAsBoolean()) return LocalAdbClient.Result.cancelled();
+                LocalAdbClient.Result result = run(app, value, access, reason, events);
+                if (result.transportFailed()) retry.add(access);
+                else if (!result.ok) rejected.add(access);
+                return result;
+            };
+            try {
+                boolean granted;
+                switch (access) {
+                    case WSS:
+                        if (!hasWriteSecureSettings(app)) {
+                            command.run("pm grant --user " + user + " " + app.getPackageName()
+                                    + " android.permission.WRITE_SECURE_SETTINGS");
+                        }
+                        granted = hasWriteSecureSettings(app);
+                        event(events, "app_permission_readback", "permission", "wss",
+                                "reason", reason, "granted", granted);
+                        if (granted && current.getAsBoolean()) applyAdbConnectionTimePolicy(app, reason, events);
+                        break;
+                    case NOTIFICATIONS:
+                        granted = AvasNotificationAccess.ensureGranted(app, reason, events, command);
+                        break;
+                    case ACCESSIBILITY:
+                        granted = ensureAccessibility(app, user, reason, events, command, current);
+                        break;
+                    default: throw new AssertionError(access);
+                }
+                if (granted) retry.remove(access);
+            } catch (RuntimeException failure) {
+                AdbRecoveryDiagnostics.failure(events, "app_permission_readback_failed",
+                        "permission_provision", failure, "permission", access.name(), "reason", reason);
+                if (!rejected.contains(access) && temporaryReadFailure(failure)) retry.add(access);
+                else retry.remove(access);
+            }
+        }
         if (Build.VERSION.SDK_INT >= 31 && CallsRuntime.requiresBluetoothConnect(app)) {
             event(events, "app_permission_readback", "permission", "bluetooth_calls",
                     "reason", reason, "granted", hasBluetoothCallAccess(app));
         }
+        return retry;
     }
 
-    static boolean runProvisioning(BooleanSupplier hasWss, Runnable globalPolicy,
-            Runnable wssRepair, Runnable notificationRepair, Runnable accessibilityRepair) {
-        boolean granted = safeGet(hasWss);
-        if (granted) runIndependent(globalPolicy);
-        else runIndependent(wssRepair);
-        boolean readback = safeGet(hasWss);
-        if (!granted && readback) runIndependent(globalPolicy);
-        runIndependent(notificationRepair);
-        runIndependent(accessibilityRepair);
-        return readback;
-    }
-
-    private static boolean safeGet(BooleanSupplier value) {
-        try { return value.getAsBoolean(); }
-        catch (RuntimeException ignored) { return false; }
-    }
-
-    private static void runIndependent(Runnable action) {
-        try { action.run(); }
-        catch (RuntimeException ignored) { /* The remaining checks are independent. */ }
+    static boolean temporaryReadFailure(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof SecurityException) return false;
+            if (cause instanceof android.os.DeadObjectException
+                    || cause instanceof java.util.concurrent.TimeoutException) return true;
+        }
+        return false;
     }
 
     private static void applyAdbConnectionTimePolicy(Context app, String reason,
@@ -95,61 +128,55 @@ final class AppPermissionProvisioner {
         }
     }
 
-    private static void ensureAccessibility(Context app, int user, String reason,
-            BiConsumer<String, Object[]> events) {
-        try {
-            AccessibilitySettingsWriter.Result result = AccessibilitySettingsWriter.ensureEnabled(
-                    new AccessibilitySettingsWriter.Access() {
-                        @Override public String readServices() {
-                            return Settings.Secure.getString(app.getContentResolver(),
-                                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
-                        }
+    private static boolean ensureAccessibility(Context app, int user, String reason,
+            BiConsumer<String, Object[]> events, AvasNotificationAccess.CommandRunner command,
+            BooleanSupplier current) {
+        AccessibilitySettingsWriter.Result result = AccessibilitySettingsWriter.ensureEnabled(
+                new AccessibilitySettingsWriter.Access() {
+                    @Override public String readServices() {
+                        return Settings.Secure.getString(app.getContentResolver(),
+                                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+                    }
 
-                        @Override public boolean writeServices(String value) {
-                            return run(app, "settings --user " + user
-                                    + " put secure enabled_accessibility_services " + quote(value),
-                                    "accessibility", reason, events);
-                        }
+                    @Override public boolean writeServices(String value) {
+                        return command.run("settings --user " + user
+                                + " put secure enabled_accessibility_services " + quote(value)).ok;
+                    }
 
-                        @Override public boolean enableAccessibility() {
-                            if (Settings.Secure.getInt(app.getContentResolver(),
-                                    Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1) return true;
-                            if (!run(app, "settings --user " + user
-                                    + " put secure accessibility_enabled 1",
-                                    "accessibility", reason, events)) return false;
-                            return Settings.Secure.getInt(app.getContentResolver(),
-                                    Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1;
-                        }
-                    }, false, () -> false, () -> true,
-                    event -> event(events, event, "reason", reason));
-            event(events, "app_permission_readback", "permission", "accessibility",
-                    "reason", reason, "granted", hasAccessibilityAccess(app),
-                    "listed", result.listed, "ok", result.ok);
-            event(events, "app_accessibility_binding_readback", "reason", reason,
-                    "bound", WeatherRefreshAccessibilityService.isConnected());
-        } catch (RuntimeException failure) {
-            // A failed read must never turn into overwriting another app's service list.
-            AdbRecoveryDiagnostics.failure(events, "app_permission_readback_failed",
-                    "accessibility_readback", failure, "permission", "accessibility", "reason", reason);
-        }
+                    @Override public boolean enableAccessibility() {
+                        if (Settings.Secure.getInt(app.getContentResolver(),
+                                Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1) return true;
+                        if (!command.run("settings --user " + user
+                                + " put secure accessibility_enabled 1").ok) return false;
+                        return Settings.Secure.getInt(app.getContentResolver(),
+                                Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1;
+                    }
+                }, false, () -> !current.getAsBoolean(), () -> true,
+                event -> event(events, event, "reason", reason));
+        boolean granted = readAccessibilityAccess(app);
+        event(events, "app_permission_readback", "permission", "accessibility",
+                "reason", reason, "granted", granted, "listed", result.listed, "ok", result.ok);
+        event(events, "app_accessibility_binding_readback", "reason", reason,
+                "bound", WeatherRefreshAccessibilityService.isConnected());
+        return granted;
     }
 
     private static String quote(String value) { return "'" + value.replace("'", "'\\''") + "'"; }
 
-    private static boolean run(Context app, String command, String permission, String reason,
+    private static LocalAdbClient.Result run(Context app, String command, Access access, String reason,
             BiConsumer<String, Object[]> events) {
-        Runnable afterWrite = "accessibility".equals(permission)
+        String permission = access.name().toLowerCase(java.util.Locale.ROOT);
+        Runnable afterWrite = access == Access.ACCESSIBILITY
                 ? CameraHelperService.traceAccessibilityWrite("provision_" + reason) : null;
         try {
-            LocalAdbClient.Result result = LocalAdbClient.executeAuthorized(app, command, events);
-            boolean ok = result != null && result.ok;
+            LocalAdbClient.Result result = LocalAdbClient.executeAuthorized(app, command,
+                    events == null ? null : (kind, fields) -> events.accept(kind,
+                            "local_adb_stage".equals(kind)
+                                    ? AdbRecoveryDiagnostics.transportFields(kind, fields) : fields));
             event(events, "app_permission_command", "permission", permission, "reason", reason,
-                    "ok", ok);
-            return ok;
-        } catch (RuntimeException failure) {
-            AdbRecoveryDiagnostics.failure(events, "app_permission_command_failed",
-                    "permission_provision", failure, "permission", permission, "reason", reason);
-            return false;
+                    "ok", result.ok, "exit_code", result.exitCode, "error",
+                    AdbRecoveryDiagnostics.safeText(result.error));
+            return result;
         } finally {
             if (afterWrite != null) afterWrite.run();
         }

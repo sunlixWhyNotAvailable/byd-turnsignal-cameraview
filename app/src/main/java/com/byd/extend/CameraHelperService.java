@@ -469,7 +469,9 @@ public final class CameraHelperService extends Service {
 
     private void provisionAppPermissions(String reason, Runnable finished) {
         // The successful foreground RSA completion schedules this again after admission is released.
-        if (LocalAdbClient.AUTHORIZATION.pending() || !LocalAdbClient.hasAuthorizedIdentity(this)) {
+        if (LocalAdbClient.AUTHORIZATION.pending()
+                || LocalAdbClient.AUTHORIZATION.pendingFirstOpen() != null
+                || !LocalAdbClient.hasAuthorizedIdentity(this)) {
             finished.run();
             return;
         }
@@ -520,12 +522,21 @@ public final class CameraHelperService extends Service {
         boolean newlyReady = snapshot.authenticated5555() && !adbWasReady;
         adbWasReady = snapshot.authenticated5555();
         if (newlyReady) {
-            provisionAppPermissions("adb_recovery_ready");
+            AdbAuthorizationSession.RequestSnapshot opening = LocalAdbClient.AUTHORIZATION.pendingFirstOpen();
+            if (opening == null) provisionAppPermissions("adb_recovery_ready");
             postRuntime(() -> {
+                if (opening != null && (activeInstance != this || GuardRecovery.isUserShutdownActive(this)
+                        || LocalAdbClient.AUTHORIZATION.foregroundSnapshot() != opening
+                        || !LocalAdbClient.hasAuthorizedIdentity(this)
+                        || !getSharedPreferences("settings", MODE_PRIVATE)
+                                .getBoolean("adb_recovery_enabled", false))) return;
                 if (avasRecoveryDaemon != null) avasRecoveryDaemon.authenticatedTransportRestored();
                 handleStartCommand(ServiceRuntimeCommand.capture(
                         new Intent().setAction(ACTION_ADB_READY), 0, ACTION_START));
-                if (helper != null) helper.adbTransportRestored();
+                if (helper != null) {
+                    if (opening != null) helper.foregroundAdbFinished(true);
+                    else helper.adbTransportRestored();
+                }
                 if (motionRuntime != null) motionRuntime.requestPublish();
             });
         }
@@ -539,6 +550,8 @@ public final class CameraHelperService extends Service {
             permissionsFinished.run();
             return;
         }
+        // The recovery listener owns the fresh proof and the single post-RSA permission pass.
+        if (authorized && LocalAdbClient.AUTHORIZATION.isFirstOpen(requestId)) return;
         if (!service.postRuntime(() -> {
             AdbAuthorizationSession.RequestSnapshot snapshot =
                     LocalAdbClient.AUTHORIZATION.foregroundSnapshot();
@@ -1045,7 +1058,7 @@ public final class CameraHelperService extends Service {
         };
         serviceLog = new AsyncServiceLog(this::createLogFile, LOG_FLUSH_DELAY_MS);
         adbRecovery = new AdbRecoveryRuntime(this, this::onAdbRecoverySnapshot,
-                this::avasRecoveryEvent);
+                this::avasRecoveryEvent, weatherAccessibilityExecutor);
         adbReminder = new AdbReminderOverlayRuntime(this, new AdbReminderOverlayRuntime.Callback() {
             @Override public void onRetry() { adbRecovery.retryWifi(); }
             @Override public void onSuppressed() { adbRecovery.suppressHint(); }
@@ -1445,6 +1458,9 @@ public final class CameraHelperService extends Service {
         Boolean previous = weatherAccessibilityTarget;
         weatherAccessibilityTarget = enabled;
         if (enabled) {
+            // First registration already checks this grant on the same worker.
+            if (LocalAdbClient.AUTHORIZATION.registeringFirstKey()
+                    || LocalAdbClient.AUTHORIZATION.pendingFirstOpen() != null) return;
             if ((!Boolean.TRUE.equals(previous) || explicitTrigger)
                     && !WeatherRefreshAccessibilityService.isConnected()) {
                 requestWeatherAccessibilityRecovery(reason);

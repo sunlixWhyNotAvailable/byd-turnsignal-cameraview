@@ -7,6 +7,7 @@ import org.json.JSONObject;
 
 /** The foreground RSA owner is application-scoped, not a camera or Activity callback. */
 final class ForegroundAdbAuthorization {
+    static final String FIRST_OPEN = "adb_recovery_first_open";
     private static final java.util.concurrent.atomic.AtomicLong completedRequest =
             new java.util.concurrent.atomic.AtomicLong();
     private ForegroundAdbAuthorization() {}
@@ -27,11 +28,12 @@ final class ForegroundAdbAuthorization {
     static AdbAuthorizationSession.Submission request(
             Context context, LocalAdbClient.PromptMode mode, String reason) {
         Context app = context.getApplicationContext();
-        if (mode == LocalAdbClient.PromptMode.AUTO_ONCE && !GuardRecovery.isUserShutdownActive(app)) {
+        if (mode == LocalAdbClient.PromptMode.AUTO_ONCE && !FIRST_OPEN.equals(reason)
+                && !GuardRecovery.isUserShutdownActive(app)) {
             AdbAuthorizationSession.Submission reused = LocalAdbClient.AUTHORIZATION.reuseAuthorizedTransport();
             if (reused != null) return reused;
         }
-        return LocalAdbClient.AUTHORIZATION.requestForeground(mode,
+        return LocalAdbClient.AUTHORIZATION.requestForeground(mode, FIRST_OPEN.equals(reason),
                 LocalAdbClient::cancelPendingAuthorization,
                 (requestId, requestedMode, cancellationToken) -> {
                     AsyncServiceLog log = new AsyncServiceLog(

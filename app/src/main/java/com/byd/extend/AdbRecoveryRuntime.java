@@ -13,7 +13,9 @@ import android.os.SystemClock;
 import android.provider.Settings;
 
 import java.io.IOException;
+import java.util.EnumSet;
 import java.util.Objects;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -51,6 +53,8 @@ public final class AdbRecoveryRuntime implements AutoCloseable {
     private final SharedPreferences settings;
     private final SharedPreferences state;
     private final SnapshotListener listener;
+    private final Executor permissionWorker;
+    private AdbRecoveryPolicy.FirstOpen firstOpen;
     private final LogSink log;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
@@ -97,9 +101,11 @@ public final class AdbRecoveryRuntime implements AutoCloseable {
         if (!closed && !consentPaused) enqueue(Reason.RECONFIGURE);
     };
 
-    public AdbRecoveryRuntime(Context context, SnapshotListener listener, LogSink log) {
+    public AdbRecoveryRuntime(Context context, SnapshotListener listener, LogSink log,
+            Executor permissionWorker) {
         this.context = Objects.requireNonNull(context).getApplicationContext();
         this.listener = Objects.requireNonNull(listener);
+        this.permissionWorker = Objects.requireNonNull(permissionWorker);
         LogSink suppliedLog = log == null ? (event, fields) -> { } : log;
         this.log = (event, fields) -> {
             try { suppliedLog.log(event, fields); } catch (Throwable ignored) { }
@@ -254,6 +260,15 @@ public final class AdbRecoveryRuntime implements AutoCloseable {
     private void recoverAdmitted(Reason reason) {
         if (tlsCleanupPending || (state.getBoolean(TLS_OWNED, false) && !ownsCurrentTls()))
             clearTlsOwnership("reconcile_stale_ownership");
+        AdbAuthorizationSession.RequestSnapshot request = LocalAdbClient.AUTHORIZATION.pendingFirstOpen();
+        if (request != null) {
+            oemRetryRequested.set(false);
+            if (firstOpen == null || firstOpen.request != request)
+                firstOpen = new AdbRecoveryPolicy.FirstOpen(request);
+            if (!firstOpen.checkingPermissions) verifyFirstOpen(firstOpen, reason);
+            return;
+        }
+        firstOpen = null;
         boolean wasReady = coordinator.snapshot().authenticated5555();
         if (wasReady && !AdbRecoveryPolicy.shouldRevalidateReady(reason)
                 && !(state.getBoolean(TLS_OWNED, false)
@@ -315,6 +330,113 @@ public final class AdbRecoveryRuntime implements AutoCloseable {
         continueLegacyRecovery(reason);
     }
 
+    private boolean current(AdbRecoveryPolicy.FirstOpen opening) {
+        return !closed && settings.getBoolean(RECOVERY_ENABLED, false)
+                && LocalAdbClient.AUTHORIZATION.pendingFirstOpen() == opening.request
+                && !LocalAdbClient.AUTHORIZATION.pending()
+                && !GuardRecovery.isUserShutdownActive(context)
+                && opening.request.result.fingerprint.equals(LocalAdbClient.keyFingerprint(context));
+    }
+
+    private void verifyFirstOpen(AdbRecoveryPolicy.FirstOpen opening, Reason reason) {
+        boolean continuing = false;
+        try {
+            if (!current(opening)) return;
+            if (!coordinator.snapshot().authenticated5555()) {
+                coordinator.stage(AdbRecoverySnapshot.Stage.VERIFYING_5555);
+                publish();
+            }
+            AdbRecoveryPolicy.Proof proof = proveWithRetries(false, opening);
+            if (proof == null || !current(opening)) return;
+            if (proof == AdbRecoveryPolicy.Proof.AUTHORIZATION_REQUIRED) {
+                waitForPrerequisite(AdbRecoverySnapshot.Stage.WAITING_FOR_AUTHORIZATION);
+                return;
+            }
+            if (proof == AdbRecoveryPolicy.Proof.TRANSPORT_UNAVAILABLE) {
+                if (coordinator.snapshot().authenticated5555()) beginFailedRevalidation(reason, proof);
+                boolean hasWss;
+                try {
+                    hasWss = AppPermissionProvisioner.hasWriteSecureSettings(context);
+                } catch (RuntimeException error) {
+                    failure("app_permission_readback_failed", "first_open_transport_wss", error);
+                    blocked("wss_read_failed", false);
+                    return;
+                }
+                if (opening.takeRecovery(hasWss)) {
+                    coordinator.stage(AdbRecoverySnapshot.Stage.PREPARING);
+                    publish();
+                    try {
+                        oemAttempt = oem.start(coordinator.snapshot().cycleId(), true, this,
+                                (attempt, completed, late) -> execute(() -> {
+                                    if (oemAttempt != attempt) return;
+                                    oemAttempt = null;
+                                    if (current(opening)) enqueue(Reason.RECONFIGURE);
+                                    else LocalAdbClient.AUTHORIZATION.finishForegroundPermissions(
+                                            opening.request.requestId);
+                                }), log);
+                        continuing = oemAttempt != null;
+                        if (continuing) return;
+                    } catch (IOException | RuntimeException failure) {
+                        failure("adb_oem_start_failed", "first_open_recovery", failure);
+                    }
+                }
+                if (!hasWss) {
+                    waitForPrerequisite(AdbRecoverySnapshot.Stage.WAITING_FOR_PERMISSIONS);
+                    log.log("adb_first_open_incomplete", "reason", "transport_lost_before_wss",
+                            "request_id", opening.request.requestId);
+                    return;
+                }
+                continueLegacyRecovery(reason);
+            } else if (proof != AdbRecoveryPolicy.Proof.AVAILABLE) {
+                blocked("first_open_proof_failed", false);
+                return;
+            } else if (!coordinator.snapshot().authenticated5555()) {
+                finishClassicRecovery(false, reason);
+            }
+            if (!coordinator.snapshot().authenticated5555() || !current(opening)) return;
+            opening.checkingPermissions = true;
+            permissionWorker.execute(() -> checkFirstPermissions(opening));
+            continuing = true;
+        } finally {
+            if (!continuing) LocalAdbClient.AUTHORIZATION.finishForegroundPermissions(opening.request.requestId);
+        }
+    }
+
+    private void checkFirstPermissions(AdbRecoveryPolicy.FirstOpen opening) {
+        EnumSet<AppPermissionProvisioner.Access> retry = EnumSet.noneOf(AppPermissionProvisioner.Access.class);
+        try {
+            if (current(opening)) retry.addAll(AppPermissionProvisioner.ensure(context,
+                    "foreground_adb_authorized", log::log, opening.permissions,
+                    () -> current(opening) && LocalAdbClient.hasAuthorizedIdentity(context)));
+        } catch (RuntimeException error) {
+            failure("app_permission_readback_failed", "first_open_permissions", error);
+        } finally {
+            execute(() -> finishFirstPermissions(opening, retry));
+        }
+    }
+
+    private void finishFirstPermissions(AdbRecoveryPolicy.FirstOpen opening,
+            EnumSet<AppPermissionProvisioner.Access> retry) {
+        opening.checkingPermissions = false;
+        boolean continuing = false;
+        try {
+            if (!current(opening)) return;
+            if (!LocalAdbClient.hasAuthorizedIdentity(context, log::log)) {
+                waitForPrerequisite(AdbRecoverySnapshot.Stage.WAITING_FOR_AUTHORIZATION);
+            } else if (opening.retryMissing(retry)) {
+                log.log("adb_first_open_permission_retry", "permissions", retry.toString(),
+                        "request_id", opening.request.requestId);
+                enqueue(Reason.RECONFIGURE);
+                continuing = true;
+            } else if (LocalAdbClient.readAccessState(context).status == LocalAdbClient.AccessState.Status.ERROR) {
+                if (AppPermissionProvisioner.hasWriteSecureSettings(context)) enqueue(Reason.ADB_FAILURE);
+                else waitForPrerequisite(AdbRecoverySnapshot.Stage.WAITING_FOR_PERMISSIONS);
+            } else onPermissionsChecked();
+        } finally {
+            if (!continuing) LocalAdbClient.AUTHORIZATION.finishForegroundPermissions(opening.request.requestId);
+        }
+    }
+
     private void onOemFinished(OemAdbRecovery.Attempt attempt, Reason reason, boolean completed, boolean late) {
         execute(() -> {
             coordinator.configure(settings.getBoolean(RECOVERY_ENABLED, false));
@@ -331,6 +453,10 @@ public final class AdbRecoveryRuntime implements AutoCloseable {
             try (AdbAuthorizationSession.RecoveryOperation admitted = LocalAdbClient.AUTHORIZATION.beginRecovery()) {
                 if (admitted == null) return;
                 operation = admitted;
+                if (LocalAdbClient.AUTHORIZATION.pendingFirstOpen() != null) {
+                    enqueue(Reason.RECONFIGURE);
+                    return;
+                }
                 boolean wasReady = coordinator.snapshot().authenticated5555();
                 AdbRecoveryPolicy.Proof proof = completed && !late
                         ? proveAfterUsbEnableTransition(false) : freshClassicProof();
@@ -410,7 +536,16 @@ public final class AdbRecoveryRuntime implements AutoCloseable {
     private void finishClassicRecovery(boolean preserveReady, Reason revalidationReason) {
         if (deferForPrerequisite()) return;
         boolean tlsOwned = ownsCurrentTls();
-        if (AppPermissionProvisioner.hasWriteSecureSettings(context)) {
+        boolean canWrite;
+        try {
+            canWrite = AppPermissionProvisioner.hasWriteSecureSettings(context);
+        } catch (RuntimeException error) {
+            if (LocalAdbClient.AUTHORIZATION.pendingFirstOpen() == null) throw error;
+            // Defer settings writes to the independent permission pass after proof.
+            failure("app_permission_readback_failed", "first_open_ready_wss", error);
+            canWrite = false;
+        }
+        if (canWrite) {
             SettingResult adbEnabled = ensureGlobalSetting(ADB_ENABLED, 1, false);
             if (!adbEnabled.verified) {
                 blocked("adb_enabled_write_failed");
@@ -475,11 +610,17 @@ public final class AdbRecoveryRuntime implements AutoCloseable {
     }
 
     private AdbRecoveryPolicy.Proof proveAfterUsbEnableTransition(boolean requireAuthorizedIdentity) {
+        return proveWithRetries(requireAuthorizedIdentity, null);
+    }
+
+    private AdbRecoveryPolicy.Proof proveWithRetries(boolean requireAuthorizedIdentity,
+            AdbRecoveryPolicy.FirstOpen opening) {
         AdbRecoveryPolicy.Proof proof = AdbRecoveryPolicy.Proof.TRANSPORT_UNAVAILABLE;
         for (int attempt = 1; attempt <= AdbRecoveryPolicy.USB_ENABLE_PROOF_ATTEMPTS; attempt++) {
             if (closed || !settings.getBoolean(RECOVERY_ENABLED, false)
                     || deferForPrerequisite(requireAuthorizedIdentity)) return null;
-            proof = freshClassicProof();
+            if (opening != null && !current(opening)) return null;
+            proof = freshClassicProof(opening != null);
             if (deferForPrerequisite(requireAuthorizedIdentity)) return null;
             if (!AdbRecoveryPolicy.shouldRetryUsbEnableProof(proof, attempt)) return proof;
             SystemClock.sleep(AdbRecoveryPolicy.USB_ENABLE_PROOF_INTERVAL_MS);
@@ -620,11 +761,15 @@ public final class AdbRecoveryRuntime implements AutoCloseable {
     }
 
     private AdbRecoveryPolicy.Proof freshClassicProof() {
+        return freshClassicProof(false);
+    }
+
+    private AdbRecoveryPolicy.Proof freshClassicProof(boolean firstRegistration) {
         internalProof.set(Boolean.TRUE);
         try {
             LocalAdbClient.Result result = LocalAdbClient.executeRecoveryProof(
-                    context, PROOF_COMMAND, operation, true, noSecretsEventSink());
-            AdbRecoveryPolicy.Proof proof = AdbRecoveryPolicy.classifyProof(result, PROOF_MARKER);
+                    context, PROOF_COMMAND, operation, PROOF_MARKER, noSecretsEventSink());
+            AdbRecoveryPolicy.Proof proof = AdbRecoveryPolicy.classifyProof(result, PROOF_MARKER, firstRegistration);
             log.log("adb_5555_proof", "ok", proof == AdbRecoveryPolicy.Proof.AVAILABLE,
                     "category", proof,
                     "result", result.ok ? "ok" : AdbRecoveryDiagnostics.safeText(result.error),
@@ -827,7 +972,11 @@ public final class AdbRecoveryRuntime implements AutoCloseable {
     }
 
     private void blocked(String reason) {
-        if (deferForPrerequisite()) return;
+        blocked(reason, true);
+    }
+
+    private void blocked(String reason, boolean requireAuthorizedIdentity) {
+        if (deferForPrerequisite(requireAuthorizedIdentity)) return;
         cancelConsentRetry();
         closeDiscovery();
         if (coordinator.snapshot().authenticated5555()) {
@@ -839,6 +988,9 @@ public final class AdbRecoveryRuntime implements AutoCloseable {
     }
 
     private void applyDisabled() {
+        AdbAuthorizationSession.RequestSnapshot request = LocalAdbClient.AUTHORIZATION.pendingFirstOpen();
+        if (request != null) LocalAdbClient.AUTHORIZATION.finishForegroundPermissions(request.requestId);
+        firstOpen = null;
         if (tlsCleanupPending || state.getBoolean(TLS_OWNED, false)) clearTlsOwnership("recovery_disabled");
         oem.cancel(this, "disabled", false);
         oemAttempt = null;
@@ -914,10 +1066,12 @@ public final class AdbRecoveryRuntime implements AutoCloseable {
         registrationCycle = cycle;
         // Leave the held recovery admission first; the registration itself preempts background ADB.
         mainHandler.post(() -> {
-            if (closed || !settings.getBoolean(RECOVERY_ENABLED, false)) return;
+            if (closed || !settings.getBoolean(RECOVERY_ENABLED, false)
+                    || LocalAdbClient.AUTHORIZATION.foregroundSnapshot() != current
+                    || coordinator.snapshot().cycleId() != cycle) return;
             try {
                 AdbAuthorizationSession.Submission submission = ForegroundAdbAuthorization.request(
-                        context, LocalAdbClient.PromptMode.AUTO_ONCE, "adb_recovery_first_open");
+                        context, LocalAdbClient.PromptMode.AUTO_ONCE, ForegroundAdbAuthorization.FIRST_OPEN);
                 log.log("adb_recovery_registration_requested", "cycle", cycle,
                         "request_id", submission.snapshot.requestId,
                         "disposition", submission.disposition.name());

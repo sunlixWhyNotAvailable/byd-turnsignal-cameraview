@@ -25,6 +25,7 @@ final class AdbAuthorizationSession {
     private int requests;
     private long nextRequestId;
     private long permissionsCompletedRequestId;
+    private long firstOpenRequestId;
     private Request foregroundRequest;
     private RequestSnapshot foregroundSnapshot;
 
@@ -73,6 +74,19 @@ final class AdbAuthorizationSession {
 
     synchronized RequestSnapshot foregroundSnapshot() { return foregroundSnapshot; }
 
+    synchronized boolean isFirstOpen(long requestId) {
+        return requestId != 0 && requestId == firstOpenRequestId;
+    }
+
+    synchronized boolean registeringFirstKey() {
+        return foregroundRequest != null && isFirstOpen(foregroundRequest.id);
+    }
+
+    synchronized RequestSnapshot pendingFirstOpen() {
+        return foregroundPermissionsPending() && isFirstOpen(foregroundSnapshot.requestId)
+                ? foregroundSnapshot : null;
+    }
+
     synchronized boolean foregroundPermissionsPending() {
         RequestSnapshot snapshot = foregroundSnapshot;
         return snapshot != null && !snapshot.isActive()
@@ -106,7 +120,7 @@ final class AdbAuthorizationSession {
     Submission reuseAuthorizedTransport() {
         RequestSnapshot completed;
         synchronized (this) {
-            if (pending() || foregroundRequest != null) return null;
+            if (pending() || foregroundRequest != null || pendingFirstOpen() != null) return null;
             LocalAdbClient.Result proof = LocalAdbClient.currentTransportProof();
             if (proof == null) return null;
             completed = new RequestSnapshot(++nextRequestId, LocalAdbClient.PromptMode.AUTO_ONCE,
@@ -117,7 +131,7 @@ final class AdbAuthorizationSession {
         return new Submission(completed, Disposition.ACCEPTED);
     }
 
-    Submission requestForeground(LocalAdbClient.PromptMode mode,
+    Submission requestForeground(LocalAdbClient.PromptMode mode, boolean firstOpen,
             Runnable cancelAuthorization, ForegroundWork work) {
         if (mode == null || mode == LocalAdbClient.PromptMode.NEVER) {
             throw new IllegalArgumentException("Foreground authorization needs AUTO_ONCE or FORCE");
@@ -131,6 +145,9 @@ final class AdbAuthorizationSession {
         Disposition disposition;
         RuntimeException admissionError = null;
         synchronized (this) {
+            if (mode == LocalAdbClient.PromptMode.AUTO_ONCE && pendingFirstOpen() != null) {
+                return new Submission(foregroundSnapshot, Disposition.COALESCED);
+            }
             if (foregroundRequest != null) {
                 if (mode == LocalAdbClient.PromptMode.AUTO_ONCE) {
                     return new Submission(foregroundRequest.snapshot, Disposition.COALESCED);
@@ -159,6 +176,7 @@ final class AdbAuthorizationSession {
             foregroundSnapshot = queued;
             try {
                 foregroundExecutor.execute(() -> runForeground(request));
+                if (firstOpen && mode == LocalAdbClient.PromptMode.AUTO_ONCE) firstOpenRequestId = requestId;
             } catch (RuntimeException error) {
                 foregroundRequest = null;
                 foregroundSnapshot = previousSnapshot;

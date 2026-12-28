@@ -54,7 +54,7 @@ final class AvasNotificationAccess {
     }
 
     static boolean ensureGranted(
-            Context context, String reason, BiConsumer<String, Object[]> events) {
+            Context context, String reason, BiConsumer<String, Object[]> events, CommandRunner runner) {
         if (context == null) return false;
         Context app = context.getApplicationContext();
         ComponentName listener = listener(app);
@@ -62,7 +62,7 @@ final class AvasNotificationAccess {
         return ensureGranted(true, userId,
                 listener.flattenToString(), reason, events,
                 () -> readGranted(app),
-                command -> LocalAdbClient.executeAuthorized(app, command, events));
+                runner);
     }
 
     static boolean exactComponentEnabled(String enabledListeners, String exactComponent) {
@@ -98,7 +98,8 @@ final class AvasNotificationAccess {
         ComponentName listener = listener(context);
         if (Build.VERSION.SDK_INT >= 27) {
             NotificationManager manager = context.getSystemService(NotificationManager.class);
-            return manager != null && manager.isNotificationListenerAccessGranted(listener);
+            if (manager == null) throw new IllegalStateException("NotificationManager unavailable");
+            return manager.isNotificationListenerAccessGranted(listener);
         }
         String enabled = Settings.Secure.getString(
                 context.getContentResolver(), "enabled_notification_listeners");
@@ -118,41 +119,25 @@ final class AvasNotificationAccess {
             Readback readback,
             CommandRunner commandRunner) {
         if (!accessRequired) return true;
-        Boolean before = read(readback, reason, "before", events);
-        if (Boolean.TRUE.equals(before)) return true;
+        // A failed status read is not permission to write. The provisioning owner
+        // logs the original exception and handles each permission independently.
+        if (readback.read()) {
+            event(events, "avas_notification_access_readback", "reason", safe(reason), "granted", true);
+            return true;
+        }
 
         event(events, "avas_notification_access_requested",
                 "reason", safe(reason), "user", userId, "component", exactComponent);
-        LocalAdbClient.Result result = null;
-        String commandError = "";
-        try {
-            result = commandRunner.run(grantCommand(userId, exactComponent));
-            if (result == null) commandError = "missing_result";
-        } catch (Throwable error) {
-            commandError = error.getClass().getSimpleName();
-        }
+        LocalAdbClient.Result result = commandRunner.run(grantCommand(userId, exactComponent));
         event(events, "avas_notification_access_result",
                 "reason", safe(reason), "command_ok", result != null && result.ok,
                 "exit_code", result == null ? -1 : result.exitCode,
-                "error", result == null ? commandError : safe(result.error));
+                "error", result == null ? "missing_result" : AdbRecoveryDiagnostics.safeText(result.error));
 
-        Boolean after = read(readback, reason, "after", events);
-        boolean granted = Boolean.TRUE.equals(after);
+        boolean granted = readback.read();
         event(events, "avas_notification_access_readback",
                 "reason", safe(reason), "granted", granted);
         return granted;
-    }
-
-    private static Boolean read(Readback readback, String reason, String stage,
-            BiConsumer<String, Object[]> events) {
-        try {
-            return readback.read();
-        } catch (Throwable error) {
-            event(events, "avas_notification_access_readback_error",
-                    "reason", safe(reason), "stage", stage,
-                    "error", error.getClass().getSimpleName());
-            return null;
-        }
     }
 
     private static void event(BiConsumer<String, Object[]> events, String name, Object... fields) {

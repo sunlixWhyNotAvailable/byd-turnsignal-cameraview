@@ -35,8 +35,10 @@ public final class OemAdbRecoveryStateTest {
         assertFalse(state.eligible(8, true, "", -1));
         state.completed("obsolete");
         assertFalse(state.eligible(8, true, "boot-a", 12));
+        assertEquals("mutation_unresolved", state.skipReason());
         state.restored();
         assertFalse(state.eligible(8, true, "boot-a", 12));
+        assertEquals("mutation_unresolved", state.skipReason());
         state.completed("first");
         state = open(file);
         assertTrue(state.eligible(8, false, "boot-a", 12));
@@ -51,6 +53,7 @@ public final class OemAdbRecoveryStateTest {
         state.attempted(41);
         state = open(file);
         assertFalse(state.eligible(41, false, "boot-a", 1));
+        assertEquals("attempt_consumed", state.skipReason());
         assertTrue(state.eligible(41, true, "boot-a", 1));
         state.restored();
         assertTrue(open(file).eligible(41, false, "boot-a", 1));

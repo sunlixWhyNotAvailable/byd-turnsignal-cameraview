@@ -49,6 +49,10 @@ final class OemAdbRecoveryState {
 
     synchronized String pendingStage() { return preferences.getString(STAGE, "none"); }
 
+    synchronized String skipReason() {
+        return preferences.contains(PENDING) ? "mutation_unresolved" : "attempt_consumed";
+    }
+
     private static void save(SharedPreferences.Editor edit, String operation) throws IOException {
         if (!edit.commit()) throw new IOException("OEM recovery persistence failed: " + operation);
     }

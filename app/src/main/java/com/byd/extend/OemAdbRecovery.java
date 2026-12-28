@@ -77,7 +77,7 @@ final class OemAdbRecovery {
             AdbRecoveryDiagnostics.failure(log::log, "adb_oem_boot_identity_failed", "read_boot_count", error);
         }
         if (!state.eligible(cycle, explicitRetry, boot, bootCount)) {
-            log.log("adb_oem_skipped", "reason", "attempt_consumed_or_mutation_unresolved",
+            log.log("adb_oem_skipped", "reason", state.skipReason(),
                     "pending_stage", state.pendingStage(), "cycle", cycle);
             return null;
         }
@@ -130,7 +130,7 @@ final class OemAdbRecovery {
             // An intent written before cancellation but never dispatched can be retired safely.
             if (!attempt.mutationOutstanding) {
                 try { state.completed(attempt.ticket.id); }
-                catch (IOException error) {
+                catch (IOException | RuntimeException error) {
                     if (failure != null) failure.addSuppressed(error); else failure = error;
                 }
             }
