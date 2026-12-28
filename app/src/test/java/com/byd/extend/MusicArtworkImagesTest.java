@@ -18,6 +18,23 @@ import static org.junit.Assert.*;
 @Config(sdk = 35, application = Application.class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class MusicArtworkImagesTest {
+    @Test @Config(sdk = {29, 35})
+    public void sameUserArtworkReachesProviderLookupAndFallsBackToThePackageIcon() {
+        Application app = org.robolectric.RuntimeEnvironment.getApplication();
+        java.util.List<String> errors = new java.util.ArrayList<>();
+        MusicArtworkImages images = new MusicArtworkImages(app,
+                (operation, failure) -> errors.add(operation + ": " + failure.getMessage()));
+        android.media.MediaMetadata metadata = new android.media.MediaMetadata.Builder()
+                .putString(android.media.MediaMetadata.METADATA_KEY_ART_URI,
+                        "content://missing.artwork.provider/cover").build();
+        Bitmap icon = images.image(app.getPackageName(), metadata, app.getApplicationInfo().uid, true, true);
+        assertEquals(errors.toString(), 1, errors.size());
+        assertTrue(errors.toString(), errors.get(0).contains("Artwork provider unavailable"));
+        assertTrue(images.iconFallback);
+        assertNotNull(icon);
+        assertEquals(MusicArtworkImages.SIDE, icon.getWidth());
+    }
+
     @Test public void artworkReadsOnlyTheAssetSliceAndDownsamplesLargeCovers() throws Exception {
         File file = File.createTempFile("artwork", ".bin", org.robolectric.RuntimeEnvironment.getApplication().getCacheDir());
         try {

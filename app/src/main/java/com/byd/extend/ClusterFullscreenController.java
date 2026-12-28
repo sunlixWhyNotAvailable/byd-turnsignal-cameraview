@@ -190,8 +190,22 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
     }
 
     private Display cluster() {
-        Display display = CameraDisplayTarget.resolve(shell, CameraDisplayTarget.CLUSTER);
+        try {
+            return activeDisplay(Display.INVALID_DISPLAY);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+            displayError("resolve", Display.INVALID_DISPLAY, failure);
+            return null;
+        }
+    }
+
+    private Display activeDisplay(int id) throws ReflectiveOperationException {
+        Display display = CameraDisplayTarget.clusterDisplay(shell, id);
         return display == null || display.getState() == Display.STATE_OFF ? null : display;
+    }
+
+    private void displayError(String operation, int id, Throwable failure) {
+        events.log("cluster_switch_error", "operation", operation, "display", id,
+                "error", com.byd.extend.remote.CameraViewingDiagnostics.describe(failure));
     }
 
     void prepare(Object key, boolean reverse) { prepare(key, reverse, null); }
@@ -976,16 +990,22 @@ final class ClusterFullscreenController implements DisplayManager.DisplayListene
     }
 
     @Override public void onDisplayAdded(int id) {}
-    @Override public void onDisplayRemoved(int id) {
-        if (run != null) {
-            if (run.display == id && !run.poweringOff) displayLost();
-        } else if (cluster() == null) displayLost();
-    }
-    @Override public void onDisplayChanged(int id) {
-        if (run != null) {
-            if (run.display != id || run.poweringOff) return;
-            Display current = displays.getDisplay(id);
-            if (current == null || current.getState() == Display.STATE_OFF) displayLost();
-        } else if (cluster() == null) displayLost();
+    @Override public void onDisplayRemoved(int id) { displayEvent(id, true); }
+    @Override public void onDisplayChanged(int id) { displayEvent(id, false); }
+
+    private void displayEvent(int id, boolean removed) {
+        if (stopped) return;
+        Run r = run;
+        if (r != null) {
+            if (r.display != id || r.poweringOff) return;
+        } else if (layers.isEmpty() && show == null && !hud.leftFull
+                && hud.container() == 0 && hud.nativeMode() == 0) return;
+        try {
+            if (r != null && removed || activeDisplay(r == null ? Display.INVALID_DISPLAY : id) == null)
+                displayLost();
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+            // A failed lookup is not confirmation that the projection ended.
+            displayError(removed ? "display_removed" : "display_changed", id, failure);
+        }
     }
 }

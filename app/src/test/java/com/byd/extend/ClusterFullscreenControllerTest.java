@@ -29,6 +29,60 @@ public final class ClusterFullscreenControllerTest {
         protected static Context shellContext(Context system) { return system; }
     }
 
+    @Test @Config(sdk = 29)
+    public void androidTenShellFindsThePreferredProjectionAndTracksItsId() throws Exception {
+        Context app = RuntimeEnvironment.getApplication();
+        int uid = android.os.Process.myUid();
+        int secondary = ShadowDisplayManager.addDisplay("w1920dp-h720dp-land-mdpi", "XDJAScreenProjection_0");
+        int primary = ShadowDisplayManager.addDisplay("w1920dp-h720dp-land-mdpi", "XDJAScreenProjection_1");
+        try {
+            org.robolectric.shadows.ShadowProcess.setUid(2000);
+            assertEquals(primary, CameraDisplayTarget.resolve(app, CameraDisplayTarget.CLUSTER).getDisplayId());
+            assertEquals(secondary, CameraDisplayTarget.clusterDisplay(app, secondary).getDisplayId());
+            ShadowDisplayManager.removeDisplay(primary);
+            assertNull(CameraDisplayTarget.clusterDisplay(app, primary));
+            assertEquals(secondary, CameraDisplayTarget.resolve(app, CameraDisplayTarget.CLUSTER).getDisplayId());
+        } finally {
+            org.robolectric.shadows.ShadowProcess.setUid(uid);
+            ShadowDisplayManager.removeDisplay(secondary);
+        }
+    }
+
+    @Test public void idleDisplayEventsSkipLookupAndFailureDoesNotEndHudProjection() {
+        Context app = RuntimeEnvironment.getApplication();
+        boolean[] unavailable = {false};
+        Context context = new android.content.ContextWrapper(app) {
+            @Override public Object getSystemService(String name) {
+                if (unavailable[0] && Context.DISPLAY_SERVICE.equals(name))
+                    throw new NullPointerException("missing display resources");
+                return super.getSystemService(name);
+            }
+        };
+        Handler main = new Handler(Looper.getMainLooper());
+        DashboardLink hud = new DashboardLink(main, (kind, fields) -> {});
+        AtomicReference<String> failure = new AtomicReference<>();
+        ClusterFullscreenController controller = new ClusterFullscreenController(context,
+                app.getSharedPreferences("display-events", Context.MODE_PRIVATE), hud, main,
+                Binder.getCallingUid(), () -> null, (kind, fields) -> {
+                    if ("cluster_switch_error".equals(kind)) failure.set(java.util.Arrays.toString(fields));
+                });
+        try {
+            unavailable[0] = true;
+            controller.onDisplayChanged(7);
+            controller.onDisplayRemoved(7);
+            assertNull(failure.get());
+            hud.leftFull = true;
+            controller.onDisplayChanged(7);
+            assertTrue(failure.get().contains("NullPointerException: missing display resources"));
+            assertTrue(hud.leftFull);
+            unavailable[0] = false;
+            controller.onDisplayRemoved(7);
+            assertFalse(hud.leftFull);
+        } finally {
+            controller.shutdown();
+        }
+    }
+
     @Config(shadows = ShellContext.class)
     @Test public void missingClusterServiceLeavesTabletTargetAndCauseIntact() throws Exception {
         Context app = RuntimeEnvironment.getApplication();

@@ -211,7 +211,16 @@ final class MusicArtworkImages {
 
     private Context userContext(int uid) throws Exception {
         if (uid < 0) throw new SecurityException("MediaSession UID unavailable");
-        return (Context) Context.class.getMethod("createContextAsUser", UserHandle.class, int.class)
-                .invoke(context, UserHandle.getUserHandleForUid(uid), 0);
+        UserHandle user = UserHandle.getUserHandleForUid(uid);
+        if (user.equals(android.os.Process.myUserHandle())) return context;
+        Method create;
+        try {
+            create = Context.class.getMethod("createContextAsUser", UserHandle.class, int.class);
+        } catch (NoSuchMethodException legacy) {
+            // Android 10 can scope the shell package to a user without changing the caller UID.
+            return (Context) invoke(Context.class.getMethod("createPackageContextAsUser",
+                    String.class, int.class, UserHandle.class), context, context.getPackageName(), 0, user);
+        }
+        return (Context) invoke(create, context, user, 0);
     }
 }
