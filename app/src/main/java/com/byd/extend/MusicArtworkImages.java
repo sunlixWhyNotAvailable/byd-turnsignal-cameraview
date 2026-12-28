@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
+import android.content.res.AssetFileDescriptor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
@@ -13,11 +14,19 @@ import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.media.MediaMetadata;
 import android.net.Uri;
+import android.os.Binder;
+import android.os.Bundle;
+import android.os.IBinder;
 import android.os.UserHandle;
 import com.byd.extend.artwork.MusicArtworkPolicy;
 import com.byd.extend.remote.CameraViewingDiagnostics;
+import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Method;
+import java.util.concurrent.Callable;
 import java.util.function.BiConsumer;
+
+import static com.byd.extend.MotionMediaProvider.invoke;
 
 /** Image work stays on the artwork broker, never the metadata/lighting handler. */
 final class MusicArtworkImages {
@@ -88,44 +97,109 @@ final class MusicArtworkImages {
         }
         for (String key : new String[]{MediaMetadata.METADATA_KEY_ALBUM_ART_URI,
                 MediaMetadata.METADATA_KEY_ART_URI, MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI}) {
-            String value = null;
+            Uri uri = null;
             try {
-                value = metadata.getString(key);
+                String value = metadata.getString(key);
                 if (value == null || value.isEmpty()) continue;
-                Uri uri = Uri.parse(value);
+                uri = Uri.parse(value);
                 validateUri(uri);
                 Context reader = userContext(sessionUid);
                 ApplicationInfo player = reader.getPackageManager().getApplicationInfo(packageName, 0);
                 if (player.uid != sessionUid) throw new SecurityException("MediaSession/package UID mismatch");
                 ProviderInfo provider = reader.getPackageManager().resolveContentProvider(uri.getAuthority(), 0);
                 if (provider == null || provider.applicationInfo == null)
-                    throw new java.io.IOException("Artwork provider unavailable");
+                    throw new IOException("Artwork provider unavailable");
                 if (!UserHandle.getUserHandleForUid(provider.applicationInfo.uid).equals(UserHandle.getUserHandleForUid(sessionUid)))
                     throw new SecurityException("Artwork provider belongs to another Android user");
                 // This deliberately excludes access based solely on general provider permissions.
                 if (provider.applicationInfo.uid != sessionUid && reader.checkUriPermission(uri, -1, sessionUid,
                         Intent.FLAG_GRANT_READ_URI_PERMISSION) != PackageManager.PERMISSION_GRANTED)
                     throw new SecurityException("Player has neither provider ownership nor explicit URI read grant");
-                BitmapFactory.Options options = new BitmapFactory.Options();
-                options.inJustDecodeBounds = true;
-                try (InputStream input = reader.getContentResolver().openInputStream(uri)) {
-                    BitmapFactory.decodeStream(input, null, options);
-                }
-                options.inJustDecodeBounds = false;
-                while (Math.max(options.outWidth, options.outHeight) / Math.max(1, options.inSampleSize) > SIDE * 2)
-                    options.inSampleSize = Math.max(1, options.inSampleSize) * 2;
-                try (InputStream input = reader.getContentResolver().openInputStream(uri)) {
-                    Bitmap decoded = BitmapFactory.decodeStream(input, null, options);
-                    if (decoded != null) return decoded;
-                    throw new java.io.IOException("Local artwork decode returned null: " + key);
-                }
+                return readCover(uri, provider.applicationInfo.uid);
             } catch (Throwable failure) {
-                // Retain the full diagnostic chain, but never persist a private URI path/query.
-                errors.accept("artwork_uri_" + key, new java.io.IOException(
-                        CameraViewingDiagnostics.describe(failure, value == null ? "" : value)));
+                // Some providers report only the cache path in FileNotFoundException.
+                errors.accept("artwork_uri_" + key, new IOException("player=" + packageName
+                        + " session_uid=" + sessionUid + " " + CameraViewingDiagnostics.describe(failure,
+                        uri == null ? null : uri.toString(), uri == null ? null : uri.getPath(),
+                        uri == null ? null : uri.getQuery())));
             }
         }
         return null;
+    }
+
+    // app_process has no registered application thread. Keep one external reference for both reads.
+    private Bitmap readCover(Uri uri, int providerUid) throws Exception {
+        ShellProviderCaller caller = new ShellProviderCaller(context);
+        ProviderApi api = new ProviderApi(caller.type, caller.tagged);
+        int user = providerUid / 100_000;
+        if (api.release.getParameterCount() == 2 && user != android.os.Process.myUid() / 100_000)
+            throw new SecurityException("Cannot release artwork provider for another user on this platform");
+        Object manager = invoke(Class.forName("android.app.ActivityManager").getMethod("getService"), null);
+        String authority = uri.getAuthority();
+        IBinder token = new Binder();
+        Object holder = api.acquire.getParameterCount() == 3
+                ? invoke(api.acquire, manager, authority, user, token)
+                : invoke(api.acquire, manager, authority, user, token, "byd-extend-artwork");
+        if (holder == null) throw new IOException("getContentProviderExternal returned no artwork provider");
+        try (AutoCloseable lease = () -> {
+            if (api.release.getParameterCount() == 2) invoke(api.release, manager, authority, token);
+            else invoke(api.release, manager, authority, token, user);
+        }) {
+            ProviderInfo info = (ProviderInfo) holder.getClass().getField("info").get(holder);
+            if (info == null || info.applicationInfo == null || info.applicationInfo.uid != providerUid)
+                throw new SecurityException("Artwork provider UID changed after validation");
+            Object provider = holder.getClass().getField("provider").get(holder);
+            if (provider == null) throw new IOException("Artwork provider has no Binder");
+            // Match ContentResolver.openInputStream for content URIs.
+            Object[] args = ShellProviderCaller.arguments(caller.tagged, caller.value, uri, "*/*", null, null);
+            return decodeCover(() -> (AssetFileDescriptor) invoke(api.open, provider, args));
+        }
+    }
+
+    // Reopen for the second pass. A player may return a pipe or a slice of a larger file.
+    static Bitmap decodeCover(Callable<AssetFileDescriptor> open) throws Exception {
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inJustDecodeBounds = true;
+        decodePass(open.call(), options);
+        options.inJustDecodeBounds = false;
+        options.inSampleSize = 1;
+        while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > SIDE * 2)
+            options.inSampleSize *= 2;
+        Bitmap decoded = decodePass(open.call(), options);
+        if (decoded == null) throw new IOException("Local artwork decode returned null");
+        return decoded;
+    }
+
+    private static Bitmap decodePass(AssetFileDescriptor asset, BitmapFactory.Options options) throws IOException {
+        if (asset == null) throw new IOException("openTypedAssetFile returned no artwork asset");
+        try (asset; InputStream input = asset.createInputStream()) {
+            return BitmapFactory.decodeStream(input, null, options);
+        }
+    }
+
+    static final class ProviderApi {
+        final Method acquire, release, open;
+
+        ProviderApi(Class<?> callerType, boolean tagged) throws ReflectiveOperationException {
+            Class<?> manager = Class.forName("android.app.IActivityManager");
+            Method get, remove;
+            try {
+                get = manager.getMethod("getContentProviderExternal", String.class, int.class,
+                        IBinder.class, String.class);
+            } catch (NoSuchMethodException legacy) {
+                get = manager.getMethod("getContentProviderExternal", String.class, int.class, IBinder.class);
+            }
+            try {
+                remove = manager.getMethod("removeContentProviderExternalAsUser", String.class, IBinder.class, int.class);
+            } catch (NoSuchMethodException legacy) {
+                remove = manager.getMethod("removeContentProviderExternal", String.class, IBinder.class);
+            }
+            acquire = get;
+            release = remove;
+            open = ShellProviderCaller.method(Class.forName("android.content.IContentProvider"),
+                    "openTypedAssetFile", callerType, tagged, Uri.class, String.class, Bundle.class,
+                    Class.forName("android.os.ICancellationSignal"));
+        }
     }
 
     static void validateUri(Uri uri) {

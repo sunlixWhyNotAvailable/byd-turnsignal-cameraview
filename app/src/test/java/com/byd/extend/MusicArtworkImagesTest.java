@@ -1,8 +1,12 @@
 package com.byd.extend;
 
 import android.app.Application;
+import android.content.res.AssetFileDescriptor;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.os.ParcelFileDescriptor;
+import java.io.File;
+import java.io.FileOutputStream;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -14,6 +18,25 @@ import static org.junit.Assert.*;
 @Config(sdk = 35, application = Application.class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class MusicArtworkImagesTest {
+    @Test public void artworkReadsOnlyTheAssetSliceAndDownsamplesLargeCovers() throws Exception {
+        File file = File.createTempFile("artwork", ".bin", org.robolectric.RuntimeEnvironment.getApplication().getCacheDir());
+        try {
+            Bitmap source = Bitmap.createBitmap(1280, 640, Bitmap.Config.ARGB_8888);
+            source.eraseColor(Color.GREEN);
+            try (FileOutputStream output = new FileOutputStream(file)) {
+                output.write(new byte[32]);
+                assertTrue(source.compress(Bitmap.CompressFormat.PNG, 100, output));
+            }
+            Bitmap cover = MusicArtworkImages.decodeCover(() -> new AssetFileDescriptor(
+                    ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY), 32, file.length() - 32));
+            assertEquals(640, cover.getWidth());
+            assertEquals(320, cover.getHeight());
+            assertEquals(Color.GREEN, cover.getPixel(10, 10));
+        } finally {
+            file.delete();
+        }
+    }
+
     @Test public void disabledOutputsDoNotReadImagesAndArtworkOnlyDoesNotLookUpPlayerIcon() {
         Bitmap cover = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888);
         android.media.MediaMetadata metadata = new android.media.MediaMetadata.Builder()

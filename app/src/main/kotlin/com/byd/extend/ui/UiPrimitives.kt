@@ -292,7 +292,7 @@ internal fun FormScope.FormSection(
 }
 
 /** Retains the old single-section outline while allowing each body row to recycle independently. */
-private fun Modifier.formSegment(
+internal fun Modifier.formSegment(
     colors: UiPalette,
     fill: Color,
     top: Boolean,

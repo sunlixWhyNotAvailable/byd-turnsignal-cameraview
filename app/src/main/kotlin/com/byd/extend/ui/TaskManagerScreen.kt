@@ -3,6 +3,7 @@ package com.byd.extend.ui
 import android.content.Context
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,7 +12,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -58,7 +59,7 @@ import kotlin.math.roundToInt
 
 private val taskShape = RoundedCornerShape(8.dp)
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun TaskManagerScreen(p: UiPalette, s: UiStrings, adbReady: Boolean) {
     val context = LocalContext.current
@@ -146,7 +147,7 @@ internal fun TaskManagerScreen(p: UiPalette, s: UiStrings, adbReady: Boolean) {
         val guide = LocalGuideFocus.current
         val surface = if (guide == null) Modifier.fillMaxSize()
             else Modifier.fillMaxWidth().guideScroll(guide).height(maxOf(400.dp, maxHeight))
-        Column(surface, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        val controls = @Composable {
             FlowRow(Modifier.fillMaxWidth().guideAnchor("task-controls"), horizontalArrangement = Arrangement.SpaceBetween,
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -169,29 +170,50 @@ internal fun TaskManagerScreen(p: UiPalette, s: UiStrings, adbReady: Boolean) {
                         primary = paused, enabled = paused || (adbReady && sample != null), height = 42.dp) { paused = !paused }
                 }
             }
-            if (!adbReady || failed || sample == null) {
-                val message = when {
-                    !adbReady -> R.string.tasks_adb
-                    failed -> R.string.tasks_disconnected
-                    else -> R.string.tasks_waiting
-                }
+        }
+        if (!adbReady || failed || sample == null) {
+            val message = when {
+                !adbReady -> R.string.tasks_adb
+                failed -> R.string.tasks_disconnected
+                else -> R.string.tasks_waiting
+            }
+            Column(surface, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                controls()
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(s.resource(message), color = p.muted, fontSize = 16.sp)
                 }
-                return@Column
             }
-            val history = sample.history
-            Row(Modifier.fillMaxWidth().guideAnchor("task-metrics"), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                TaskMetric(if (sample.cores > 0) s.resource(R.string.tasks_cores, sample.cores) else "CPU", history, TaskPoint::cpu, 1000, p.accent,
-                    p, s, ::percent)
-                TaskMetric(if (sample.totalRam > 0) "RAM · " + gb(sample.totalRam) else "RAM",
-                    history, TaskPoint::ram, sample.totalRam.coerceAtLeast(1),
-                    if (p.dark) p.green else Color(0xFF12875C), p, s, ::gb)
-                TaskMetric(s.resource(R.string.tasks_temp), history, TaskPoint::temperature, 100,
-                    if (p.dark) p.yellow else Color(0xFFAF6511), p, s) { "$it °C" }
+            return@BoxWithConstraints
+        }
+        LazyColumn(surface.pointerInput(Unit) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                touching = true
+                try {
+                    while (awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }) Unit
+                } finally {
+                    touching = false
+                }
             }
-            Column(Modifier.weight(1f).clip(taskShape).background(p.panel).border(1.dp, p.border, taskShape)) {
-                Row(Modifier.fillMaxWidth().guideAnchor("task-table").height(40.dp).background(p.panelAlt)) {
+        }, state = list) {
+            item(key = "summary") {
+                Column(Modifier.padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    controls()
+                    val history = sample.history
+                    Row(Modifier.fillMaxWidth().guideAnchor("task-metrics"), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TaskMetric(if (sample.cores > 0) s.resource(R.string.tasks_cores, sample.cores) else "CPU",
+                            history, TaskPoint::cpu, 1000, p.accent, p, s, ::percent)
+                        TaskMetric(if (sample.totalRam > 0) "RAM · " + gb(sample.totalRam) else "RAM",
+                            history, TaskPoint::ram, sample.totalRam.coerceAtLeast(1),
+                            if (p.dark) p.green else Color(0xFF12875C), p, s, ::gb)
+                        TaskMetric(s.resource(R.string.tasks_temp), history, TaskPoint::temperature, 100,
+                            if (p.dark) p.yellow else Color(0xFFAF6511), p, s) { "$it °C" }
+                    }
+                }
+            }
+            stickyHeader(key = "columns") {
+                Row(Modifier.fillMaxWidth().guideAnchor("task-table").height(40.dp).background(p.surface)
+                    .formSegment(p, p.panelAlt, top = true, bottom = rows.isEmpty() && apps.isNotEmpty())) {
                     val labels = listOf(s.resource(R.string.tasks_name), "PID", "CPU", "RAM")
                     TaskColumn.entries.forEach { column ->
                         val active = sort == column
@@ -202,7 +224,8 @@ internal fun TaskManagerScreen(p: UiPalette, s: UiStrings, adbReady: Boolean) {
                                 descending = if (active) !descending else column != TaskColumn.Name
                                 sort = column
                                 orderedAt = apps
-                                list.requestScrollToItem(0)
+                                // Return to the first task without pulling a hidden summary back into view.
+                                if (list.firstVisibleItemIndex > 0) list.requestScrollToItem(1)
                             }.padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = if (column == TaskColumn.Name) Arrangement.Start else Arrangement.End) {
@@ -216,25 +239,15 @@ internal fun TaskManagerScreen(p: UiPalette, s: UiStrings, adbReady: Boolean) {
                         }
                     }
                 }
-                if (apps.isEmpty()) Text(s.resource(R.string.tasks_processes_unavailable),
-                    Modifier.padding(16.dp), color = p.muted)
-                LazyColumn(Modifier.fillMaxSize().pointerInput(Unit) {
-                    awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        touching = true
-                        try {
-                            while (awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }) Unit
-                        } finally {
-                            touching = false
-                        }
-                    }
-                }, state = list) {
-                    items(rows, key = { it.second.key }) { (app, row) ->
-                        val open = app.key in expanded
-                        TaskLine(app, row, packages, open, row.cpuText, row.ramText, p, s) {
-                            expanded = if (open) expanded - app.key else expanded + app.key
-                        }
-                    }
+            }
+            if (apps.isEmpty()) item {
+                Text(s.resource(R.string.tasks_processes_unavailable),
+                    Modifier.fillMaxWidth().formSegment(p, p.panel, top = false, bottom = true).padding(16.dp), color = p.muted)
+            }
+            itemsIndexed(rows, key = { _, pair -> pair.second.key }) { index, (app, row) ->
+                val open = app.key in expanded
+                TaskLine(app, row, packages, open, index == rows.lastIndex, p, s) {
+                    expanded = if (open) expanded - app.key else expanded + app.key
                 }
             }
         }
@@ -327,7 +340,7 @@ private fun RowScope.TaskMetric(
 
 @Composable
 private fun TaskLine(
-    app: TaskRow, row: TaskRow, packages: TaskPackages, open: Boolean, cpu: String, ram: String,
+    app: TaskRow, row: TaskRow, packages: TaskPackages, open: Boolean, last: Boolean,
     p: UiPalette, s: UiStrings, toggle: () -> Unit
 ) {
     val child = row !== app
@@ -339,7 +352,7 @@ private fun TaskLine(
         else -> Color.Transparent
     }
     val action = s.resource(if (open) R.string.tasks_collapse else R.string.tasks_expand)
-    Column {
+    Column(Modifier.formSegment(p, p.panel, top = false, bottom = last)) {
         Spacer(Modifier.fillMaxWidth().height(1.dp).background(p.border.copy(alpha = .55f)))
         Row(Modifier.fillMaxWidth().height(if (child) 39.dp else 48.dp).background(fill)
             .then(if (group) Modifier.clickable(role = Role.Button, onClickLabel = action, onClick = toggle)
@@ -363,8 +376,8 @@ private fun TaskLine(
                     fontSize = if (child) 13.sp else 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             TaskCell(TaskColumn.Pid, if (row.pid < 0) "—" else row.pid.toString(), 0f, p)
-            TaskCell(TaskColumn.Cpu, cpu, row.cpu / 350f, p)
-            TaskCell(TaskColumn.Ram, ram, row.ram / (2048f * 1024), p)
+            TaskCell(TaskColumn.Cpu, row.cpuText, row.cpu / 350f, p)
+            TaskCell(TaskColumn.Ram, row.ramText, row.ram / (2048f * 1024), p)
         }
     }
 }

@@ -1,14 +1,30 @@
 package com.byd.extend
 
+import android.app.Application
+import android.os.Binder
+import android.os.Looper
 import android.os.Parcel
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.*
 import com.byd.extend.ui.TaskApp
 import com.byd.extend.ui.TaskColumn
+import com.byd.extend.ui.TaskManagerScreen
+import com.byd.extend.ui.UiLanguage
+import com.byd.extend.ui.UiStrings
+import com.byd.extend.ui.UiTheme
+import com.byd.extend.ui.palette
 import com.byd.extend.ui.taskGroups
 import com.byd.extend.ui.taskRows
+import java.time.Duration
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 class TaskManagerTest {
@@ -72,6 +88,73 @@ class TaskManagerTest {
         history.add(120000, 104000, 442, 10724240, NO_READING)
         assertEquals(listOf(true, false, true), history.snapshot().takeLast(3).map { it.startsLine })
         assertEquals(NO_READING, history.snapshot().last().cpu)
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33], application = Application::class, qualifiers = "w1024dp-h480dp-land")
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+class TaskManagerScrollTest {
+    @Test fun summaryScrollsAwayAndColumnsStayPinnedThroughScrollingAndSorting() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = controller.get()
+        val strings = UiStrings(UiLanguage.English, activity)
+        val sample = TaskSnapshot(8, 8388608, listOf(TaskPoint(0, 250, 3000000, 42, true)),
+            List(40) { TaskProcess(100 + it, 1000, 1, "process-$it", null, 40 - it, 1234) })
+        val helper = object : Binder() {
+            override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+                data.enforceInterface(TurnSignalShellProtocol.DESCRIPTOR)
+                if (data.readInt() == 1) (data.readStrongBinder() as TaskReceiver).snapshots.trySend(sample)
+                reply!!.writeNoException()
+                return true
+            }
+        }
+        lateinit var root: ViewRootForTest
+        fun settle() {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            root.measureAndLayoutForTest()
+        }
+        fun nodes() = root.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
+        fun text(value: String) = nodes().firstOrNull { node ->
+            node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == value } == true
+        }
+        fun scroll(index: Int) {
+            val list = nodes().single { it.config.contains(SemanticsActions.ScrollToIndex) }
+            assertTrue(list.config[SemanticsActions.ScrollToIndex].action!!.invoke(index))
+            settle()
+        }
+        val previous = TaskMonitorLink.attached.value
+        try {
+            TaskMonitorLink.attached.value = helper
+            activity.setContent {
+                root = LocalView.current as ViewRootForTest
+                TaskManagerScreen(palette(UiTheme.Dark), strings, adbReady = true)
+            }
+            for (attempt in 1..50) {
+                settle()
+                if (text("PID") != null) break
+                Thread.sleep(10)
+            }
+            val initial = requireNotNull(text("PID")).boundsInRoot
+            scroll(1)
+            val pinned = requireNotNull(text("PID")).boundsInRoot
+            assertTrue(pinned.top < initial.top)
+            assertEquals(0f, pinned.top, 1f)
+            assertNotNull(text("process-0"))
+            scroll(12)
+            assertEquals(pinned, text("PID")?.boundsInRoot)
+            assertNull(text("process-0"))
+            assertTrue(text("PID")!!.config[SemanticsActions.OnClick].action!!.invoke())
+            settle()
+            assertEquals(pinned, text("PID")?.boundsInRoot)
+            assertNotNull(text("process-39"))
+            scroll(0)
+            assertEquals(initial, text("PID")?.boundsInRoot)
+        } finally {
+            controller.pause().stop().destroy()
+            TaskMonitorLink.attached.value = previous
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(350))
+        }
     }
 }
 
