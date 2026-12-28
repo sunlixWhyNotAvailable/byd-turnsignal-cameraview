@@ -63,13 +63,13 @@ class TaskManagerTest {
         assertEquals(463625, app.ram)
         assertEquals(6750, groups.single { !it.own }.pid)
         val expanded = listOf(app.key)
-        val rows = taskRows(groups, groups, 1, TaskColumn.Ram, true, expanded)
+        val rows = taskRows(groups, 1, TaskColumn.Ram, true, expanded)
         assertEquals(listOf(9101, 9309, 9287, 9277, 9295), rows.drop(1).map { it.second.pid })
         val next = taskGroups(processes.drop(1) + processes.first().copy(ram = NO_READING), extend) { emptyList() }
         assertEquals(NO_READING, next.single { it.own }.ram)
-        assertEquals(rows.map { it.second.pid },
-            taskRows(next, groups, 1, TaskColumn.Ram, true, expanded).map { it.second.pid })
-        assertEquals(6750, taskRows(next, next, 2, TaskColumn.Cpu, false, expanded).single().second.pid)
+        assertEquals(listOf(9309, 9287, 9277, 9295, 9101),
+            taskRows(next, 1, TaskColumn.Ram, true, expanded).drop(1).map { it.second.pid })
+        assertEquals(6750, taskRows(next, 2, TaskColumn.Cpu, false, expanded).single().second.pid)
     }
 
     @Test fun keepsOneMinuteWithoutFillingDisabledIntervalsOrSleep() {
@@ -95,16 +95,20 @@ class TaskManagerTest {
 @Config(sdk = [33], application = Application::class, qualifiers = "w1024dp-h480dp-land")
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 class TaskManagerScrollTest {
-    @Test fun summaryScrollsAwayAndColumnsStayPinnedThroughScrollingAndSorting() {
+    @Test fun liveAndManualSortingKeepTheViewportAtTheTopAndMidTable() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()
         val strings = UiStrings(UiLanguage.English, activity)
         val sample = TaskSnapshot(8, 8388608, listOf(TaskPoint(0, 250, 3000000, 42, true)),
             List(40) { TaskProcess(100 + it, 1000, 1, "process-$it", null, 40 - it, 1234) })
         val helper = object : Binder() {
+            lateinit var receiver: TaskReceiver
             override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
                 data.enforceInterface(TurnSignalShellProtocol.DESCRIPTOR)
-                if (data.readInt() == 1) (data.readStrongBinder() as TaskReceiver).snapshots.trySend(sample)
+                if (data.readInt() == 1) {
+                    receiver = data.readStrongBinder() as TaskReceiver
+                    receiver.snapshots.trySend(sample)
+                }
                 reply!!.writeNoException()
                 return true
             }
@@ -118,6 +122,14 @@ class TaskManagerScrollTest {
         fun text(value: String) = nodes().firstOrNull { node ->
             node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == value } == true
         }
+        fun awaitRow(name: String): Float {
+            for (attempt in 1..50) {
+                settle()
+                text(name)?.let { return it.boundsInRoot.top }
+                Thread.sleep(10)
+            }
+            error("Missing task row $name")
+        }
         fun scroll(index: Int) {
             val list = nodes().single { it.config.contains(SemanticsActions.ScrollToIndex) }
             assertTrue(list.config[SemanticsActions.ScrollToIndex].action!!.invoke(index))
@@ -130,24 +142,31 @@ class TaskManagerScrollTest {
                 root = LocalView.current as ViewRootForTest
                 TaskManagerScreen(palette(UiTheme.Dark), strings, adbReady = true)
             }
-            for (attempt in 1..50) {
-                settle()
-                if (text("PID") != null) break
-                Thread.sleep(10)
-            }
+            val first = awaitRow("process-0")
             val initial = requireNotNull(text("PID")).boundsInRoot
+            val reversed = sample.copy(processes = sample.processes.mapIndexed { i, row -> row.copy(cpu = i + 1) })
+            assertTrue(helper.receiver.snapshots.trySend(reversed).isSuccess)
+            assertEquals(first, awaitRow("process-39"), 0f)
+            assertEquals(initial, text("PID")?.boundsInRoot)
             scroll(1)
             val pinned = requireNotNull(text("PID")).boundsInRoot
             assertTrue(pinned.top < initial.top)
             assertEquals(0f, pinned.top, 1f)
-            assertNotNull(text("process-0"))
+            assertNotNull(text("process-39"))
             scroll(12)
+            val list = nodes().single { it.config.contains(SemanticsActions.ScrollBy) }
+            assertTrue(list.config[SemanticsActions.ScrollBy].action!!.invoke(0f, 13f))
+            repeat(5) { settle() }
+            val middle = requireNotNull(text("process-27")).boundsInRoot.top
+            assertTrue(helper.receiver.snapshots.trySend(sample).isSuccess)
+            assertEquals(middle, awaitRow("process-12"), 0f)
             assertEquals(pinned, text("PID")?.boundsInRoot)
             assertNull(text("process-0"))
             assertTrue(text("PID")!!.config[SemanticsActions.OnClick].action!!.invoke())
             settle()
             assertEquals(pinned, text("PID")?.boundsInRoot)
-            assertNotNull(text("process-39"))
+            assertEquals(middle, awaitRow("process-27"), 0f)
+            assertNull(text("process-39"))
             scroll(0)
             assertEquals(initial, text("PID")?.boundsInRoot)
         } finally {

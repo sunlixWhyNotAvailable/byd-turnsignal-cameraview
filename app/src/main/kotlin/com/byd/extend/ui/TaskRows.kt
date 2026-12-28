@@ -53,8 +53,7 @@ internal fun taskGroups(processes: List<TaskProcess>, own: TaskApp, lookup: (Int
     return result
 }
 
-// Sort by a frozen snapshot while the user is inspecting a group. Values still come from live rows.
-internal fun taskRows(apps: List<TaskRow>, order: List<TaskRow>, filter: Int, column: TaskColumn,
+internal fun taskRows(apps: List<TaskRow>, filter: Int, column: TaskColumn,
                       descending: Boolean, expanded: List<String>): List<Pair<TaskRow, TaskRow>> {
     val byValue = when (column) {
         TaskColumn.Name -> compareBy<TaskRow, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
@@ -70,18 +69,12 @@ internal fun taskRows(apps: List<TaskRow>, order: List<TaskRow>, filter: Int, co
             TaskColumn.Ram -> it.ram < 0
         }
     }.then(if (descending) byValue.reversed() else byValue).thenBy { it.key }
-    fun sorted(current: List<TaskRow>, frozen: List<TaskRow>): List<TaskRow> {
-        if (current === frozen) return current.sortedWith(comparator)
-        val indices = frozen.sortedWith(comparator).mapIndexed { i, row -> row.key to i }.toMap()
-        return current.sortedWith(compareBy<TaskRow> { indices[it.key] ?: Int.MAX_VALUE }.thenBy { it.key })
-    }
     return buildList {
-        for (app in sorted(apps, order)) {
+        for (app in apps.sortedWith(comparator)) {
             if (!app.visibleIn(filter)) continue
             add(app to app)
             if (app.key in expanded) {
-                val original = order.firstOrNull { it.key == app.key }
-                for (child in sorted(app.children, original?.children.orEmpty())) add(app to child)
+                for (child in app.children.sortedWith(comparator)) add(app to child)
             }
         }
     }

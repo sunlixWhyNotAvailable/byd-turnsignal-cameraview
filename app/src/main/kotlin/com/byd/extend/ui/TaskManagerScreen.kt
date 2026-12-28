@@ -8,8 +8,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -30,8 +28,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -71,7 +67,6 @@ internal fun TaskManagerScreen(p: UiPalette, s: UiStrings, adbReady: Boolean) {
     var sort by rememberSaveable { mutableStateOf(TaskColumn.Cpu) }
     var descending by rememberSaveable { mutableStateOf(true) }
     var expanded by rememberSaveable { mutableStateOf(emptyList<String>()) }
-    var touching by remember { mutableStateOf(false) }
     val list = rememberLazyListState()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val packages = remember(context, s) { TaskPackages(context) }
@@ -81,7 +76,6 @@ internal fun TaskManagerScreen(p: UiPalette, s: UiStrings, adbReady: Boolean) {
     val mb = s.resource(R.string.tasks_mb)
     var received by remember { mutableStateOf(snapshot) }
     var apps by remember { mutableStateOf(emptyList<TaskRow>()) }
-    var orderedAt by remember { mutableStateOf(emptyList<TaskRow>()) }
     var failed by remember { mutableStateOf(false) }
 
     LaunchedEffect(received, packages, s.locale, mb) {
@@ -97,8 +91,6 @@ internal fun TaskManagerScreen(p: UiPalette, s: UiStrings, adbReady: Boolean) {
             if (received !== sample) return@LaunchedEffect
             snapshot = sample
             apps = updated
-            if (orderedAt.isEmpty() || (!touching && !list.isScrollInProgress && !list.canScrollBackward &&
-                    apps.none { it.key in expanded && it.visibleIn(filter) })) orderedAt = apps
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -138,8 +130,8 @@ internal fun TaskManagerScreen(p: UiPalette, s: UiStrings, adbReady: Boolean) {
     fun decimal(value: Double) = String.format(s.locale, "%.1f", value)
     fun percent(tenths: Int) = if (tenths < 0) "—" else decimal(tenths / 10.0) + "%"
     fun gb(kib: Int) = decimal(kib / 1048576.0) + " " + s.resource(R.string.motion_gb)
-    val rows = remember(apps, orderedAt, filter, sort, descending, expanded) {
-        taskRows(apps, orderedAt, filter, sort, descending, expanded)
+    val rows = remember(apps, filter, sort, descending, expanded) {
+        taskRows(apps, filter, sort, descending, expanded)
     }
     val sample = snapshot
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -156,7 +148,6 @@ internal fun TaskManagerScreen(p: UiPalette, s: UiStrings, adbReady: Boolean) {
                     Segmented(listOf(s.resource(R.string.tasks_all), s.resource(R.string.tasks_user),
                         s.resource(R.string.tasks_system)), filter, p, Modifier.width(404.dp)) {
                         filter = it
-                        orderedAt = apps
                         list.requestScrollToItem(0)
                     }
                 }
@@ -185,17 +176,7 @@ internal fun TaskManagerScreen(p: UiPalette, s: UiStrings, adbReady: Boolean) {
             }
             return@BoxWithConstraints
         }
-        LazyColumn(surface.pointerInput(Unit) {
-            awaitEachGesture {
-                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                touching = true
-                try {
-                    while (awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }) Unit
-                } finally {
-                    touching = false
-                }
-            }
-        }, state = list) {
+        LazyColumn(surface, state = list) {
             item(key = "summary") {
                 Column(Modifier.padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     controls()
@@ -223,9 +204,6 @@ internal fun TaskManagerScreen(p: UiPalette, s: UiStrings, adbReady: Boolean) {
                             .clickable(role = Role.Button) {
                                 descending = if (active) !descending else column != TaskColumn.Name
                                 sort = column
-                                orderedAt = apps
-                                // Return to the first task without pulling a hidden summary back into view.
-                                if (list.firstVisibleItemIndex > 0) list.requestScrollToItem(1)
                             }.padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = if (column == TaskColumn.Name) Arrangement.Start else Arrangement.End) {
@@ -244,10 +222,13 @@ internal fun TaskManagerScreen(p: UiPalette, s: UiStrings, adbReady: Boolean) {
                 Text(s.resource(R.string.tasks_processes_unavailable),
                     Modifier.fillMaxWidth().formSegment(p, p.panel, top = false, bottom = true).padding(16.dp), color = p.muted)
             }
-            itemsIndexed(rows, key = { _, pair -> pair.second.key }) { index, (app, row) ->
-                val open = app.key in expanded
-                TaskLine(app, row, packages, open, index == rows.lastIndex, p, s) {
-                    expanded = if (open) expanded - app.key else expanded + app.key
+            // Anchor scrolling to the index and offset, but keep icons and gestures tied to the task.
+            itemsIndexed(rows) { index, (app, row) ->
+                key(row.key) {
+                    val open = app.key in expanded
+                    TaskLine(app, row, packages, open, index == rows.lastIndex, p, s) {
+                        expanded = if (open) expanded - app.key else expanded + app.key
+                    }
                 }
             }
         }
