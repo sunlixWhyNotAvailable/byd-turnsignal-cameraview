@@ -9,6 +9,7 @@ import androidx.annotation.RequiresApi
 import com.byd.extend.sr.SrWire
 import java.io.Closeable
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
@@ -19,6 +20,7 @@ internal class SrTransport(
     private val shell: Context,
     private val notify: (Long, Int, String) -> Unit,
     private val disconnected: (SrTransport, Long) -> Unit,
+    private val report: (String, Exception) -> Unit = { operation, error -> android.util.Log.e("SrTransport", operation, error) },
 ) : Closeable {
     private var lease: Provider? = null
     private var scene: IBinder? = null
@@ -26,6 +28,9 @@ internal class SrTransport(
     private var supportsLightBackground = false
     private var supportsDelta = false
     private var supportsLogging = false
+    private var supportsDetach = false
+    private val textures = ConcurrentHashMap<Long, IBinder>()
+    private var attached = 0L
     private val contour = SrWire.Contour()
     private var sentTheme: SrTheme? = null
     @Volatile private var uid = -1
@@ -41,9 +46,23 @@ internal class SrTransport(
             val epoch = data.readLong()
             val state = data.readInt()
             val evidence = data.readString().orEmpty()
-            if (epoch == current && !retiring) notify(epoch, state, evidence)
+            // A previous surface can finish after a new ATTACH or while retiring.
+            if (state == SrWire.DETACHED) dropTexture(epoch)
+            else if (epoch == current && !retiring) notify(epoch, state, evidence)
             return true
         }
+    }
+
+    private fun dropTexture(epoch: Long, timeout: Boolean = false) {
+        val owner = textures.remove(epoch) ?: return
+        if (timeout) report("sr_texture_release epoch=$epoch", IllegalStateException("SR detach acknowledgement missing"))
+        try { SrTextureOwner.update(owner, epoch, false) }
+        catch (e: Exception) { report("sr_texture_release epoch=$epoch", e) }
+    }
+
+    private fun awaitDetach(epoch: Long) {
+        if (textures.containsKey(epoch)) Handler(Looper.myLooper()!!).postDelayed(
+            { dropTexture(epoch, timeout = true) }, SrWire.STALL_MS.toLong())
     }
 
     private class Provider(private val authority: String) : Closeable {
@@ -206,9 +225,11 @@ internal class SrTransport(
         supportsLightBackground = info.getBoolean(SrWire.LIGHT_BACKGROUND)
         supportsDelta = info.getBoolean(SrWire.CONTOUR_DELTA)
         supportsLogging = info.getBoolean(SrWire.LOG_MODE)
+        supportsDetach = info.getBoolean(SrWire.DETACH_ACK)
         scene = renderer
         renderer.linkToDeath({
             ended.countDown()
+            textures.keys.forEach(::dropTexture)
             if (!retiring) disconnected(this, current)
         }, 0)
     }
@@ -226,7 +247,8 @@ internal class SrTransport(
     }
 
     fun attach(epoch: Long, settings: SrSceneSettings, surface: Surface,
-               viewport: SrWire.Viewport?, cancelled: () -> Boolean, currentTarget: (Boolean) -> Boolean) {
+               viewport: SrWire.Viewport?, cancelled: () -> Boolean, textureOwner: IBinder? = null,
+               currentTarget: (Boolean) -> Boolean) {
         contour.reset()
         current = epoch
         if (scene == null) open(epoch, cancelled)
@@ -236,7 +258,7 @@ internal class SrTransport(
         val requested = viewport.takeIf { supportsViewport }
         if (!currentTarget(requested != null)) return
         check(surface.isValid) { "SR target was destroyed before attachment epoch=$epoch" }
-        send(SrWire.ATTACH, request.apply {
+        request.apply {
             if (supportsLogging) putBoolean(SrWire.LOG_MODE, DiagnosticLogPolicy.extended())
             putParcelable("surface", surface)
             requested?.put(this)
@@ -246,12 +268,26 @@ internal class SrTransport(
                 SrPaint.StoneGrey -> "stone_grey"
                 else -> settings.paint.name.lowercase()
             })
-        })
+        }
+        if (supportsDetach && textureOwner != null) {
+            if (!SrTextureOwner.update(textureOwner, epoch, true)) return
+            textures[epoch] = textureOwner
+            request.putBoolean(SrWire.DETACH_ACK, true)
+        }
+        try {
+            send(SrWire.ATTACH, request)
+        } catch (e: Exception) {
+            // A lost reply does not establish whether the renderer accepted the surface.
+            if (scene?.isBinderAlive == true) awaitDetach(epoch) else dropTexture(epoch)
+            throw e
+        }
+        awaitDetach(attached)
+        attached = epoch
         sentTheme = settings.theme
     }
 
     fun frame(epoch: Long, settings: SrSceneSettings, samples: FloatArray, expiry: Long) {
-        if (current != epoch) return
+        if (attached != epoch) return
         // Lighting is independent of the geometry revision, including SKIP and RENEW.
         if (settings.theme != sentTheme) {
             send(SrWire.THEME, SrWire.lighting(epoch, settings.theme.name))
@@ -286,7 +322,7 @@ internal class SrTransport(
     }
 
     fun loggingChanged(epoch: Long) {
-        if (supportsLogging && current == epoch && !retiring) {
+        if (supportsLogging && attached == epoch && !retiring) {
             send(SrWire.LOGGING, SrWire.identify(epoch).apply {
                 putBoolean(SrWire.LOG_MODE, DiagnosticLogPolicy.extended())
             })
@@ -296,6 +332,8 @@ internal class SrTransport(
     fun park() {
         contour.reset()
         if (scene != null) send(SrWire.PARK, SrWire.identify(current))
+        awaitDetach(attached)
+        attached = 0L
     }
 
     override fun close() {
@@ -303,6 +341,7 @@ internal class SrTransport(
         retiring = true
         val renderer = scene
         var primary: Exception? = null
+        awaitDetach(attached)
         try {
             if (renderer?.isBinderAlive == true) send(SrWire.RELEASE, SrWire.identify(current))
         } catch (e: Exception) { primary = e }

@@ -12,6 +12,9 @@ public final class SrWire {
     // Optional. Only send LOGGING to owners advertising LOG_MODE in open().
     public static final int LOGGING=8;
     public static final String LOG_MODE="srExtendedLogsV1";
+    // Advertised in open(), opted into per ATTACH. STATUS reports the outgoing epoch.
+    public static final String DETACH_ACK="srDetachAckV1";
+    public static final int DETACHED=6;
     public static final int MAX_STROKE_DP=24;
     public static final String THEME_MODE="theme";
     public static final int WIDTH=1920, HEIGHT=1080;

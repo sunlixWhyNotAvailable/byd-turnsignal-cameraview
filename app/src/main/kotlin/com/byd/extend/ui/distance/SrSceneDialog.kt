@@ -166,6 +166,7 @@ internal fun SrLiveView(settings: DistanceWidgetSettings, radius: Float, modifie
                     DistanceWidgetUiFeed.previewTarget(Bundle().apply {
                         putLong("target", id)
                         putParcelable("surface", surface)
+                        if (surface != null) putBinder(SrWire.DETACH_ACK, view.textureOwner)
                         putString("settings", sr.encode().toString())
                     })
                 }

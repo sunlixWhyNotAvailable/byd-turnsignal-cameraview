@@ -37,6 +37,8 @@ internal class SrWidgetSurface @JvmOverloads constructor(context: Context, priva
     private var scene = SrSceneSettings()
     private var output: Surface? = null
     private var consumer: SurfaceTexture? = null
+    lateinit var textureOwner: SrTextureOwner
+        private set
     private var bufferWidth = 0
     private var bufferHeight = 0
     private var nativeBuffer = false
@@ -166,6 +168,7 @@ internal class SrWidgetSurface @JvmOverloads constructor(context: Context, priva
     }
 
     override fun onSurfaceTextureAvailable(buffer: SurfaceTexture, width: Int, height: Int) {
+        textureOwner = SrTextureOwner()
         consumer = buffer
         nativeBuffer = floating
         bufferWidth = width
@@ -188,12 +191,12 @@ internal class SrWidgetSurface @JvmOverloads constructor(context: Context, priva
         if (buffer !== consumer) return true
         removeCallbacks(checkFrames)
         consumer = null
+        val release = textureOwner.close(buffer, output)
         target(ticket, null, scene)
-        output?.release()
         output = null
         stage = SrWire.HIDDEN
         ticket = 0
-        return true
+        return release
     }
     fun request() {
         if (output == null) return

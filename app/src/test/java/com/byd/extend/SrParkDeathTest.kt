@@ -51,9 +51,15 @@ class SrParkDeathTest {
             field("installation").set(session, stamp)
             link.attach(1L, SrSceneSettings(), surface, null, { false }) { false }
             assertTrue(calls.isEmpty())
-            session.show(SrSession.Target(2, surface, SrSceneSettings()),
+            val lease = SrTextureOwner()
+            SrTransport::class.java.getDeclaredField("supportsDetach").apply { isAccessible = true }.setBoolean(link, true)
+            session.show(SrSession.Target(2, surface, SrSceneSettings(), textureOwner = lease),
                 DistanceFrame.unavailable(0, 0, "test"), DistanceWidgetSettings(tabletSr = true))
             assertEquals(SrWire.ATTACH, calls.poll(5, TimeUnit.SECONDS))
+            val settled = CountDownLatch(1)
+            (field("worker").get(session) as Handler).post { settled.countDown() }
+            assertTrue(settled.await(5, TimeUnit.SECONDS))
+            assertFalse(SrTextureOwner.update(lease, session.attachment, true))
             val released = java.util.concurrent.CompletableFuture<Exception?>()
             val replacing = AdasHost::class.java.getDeclaredField("replacing").apply { isAccessible = true }
             replacing.setBoolean(null, true)
@@ -96,12 +102,15 @@ class SrParkDeathTest {
             shadowOf(Looper.getMainLooper()).idle()
         }
         val calls = mutableListOf<Int>()
+        val tabletOwner = SrTextureOwner()
+        val detachRequests = mutableListOf<Long>()
         val owner = object : Binder() {
             override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
                 data.enforceInterface(SrWire.TOKEN)
                 val packet = data.readBundle(Surface::class.java.classLoader)!!
                 SrWire.check(packet)
                 if (code == SrWire.ATTACH) check(packet.getBoolean(SrWire.LIGHT_BACKGROUND))
+                if (packet.getBoolean(SrWire.DETACH_ACK)) detachRequests += packet.getLong("epoch")
                 if (code == SrWire.RELEASE) (linkField("ended").get(link) as CountDownLatch).countDown()
                 calls += code
                 reply!!.writeNoException()
@@ -116,7 +125,8 @@ class SrParkDeathTest {
         val light = dark.copy(background = SrBackground.Light)
         fun show(id: Long, scene: SrSceneSettings, display: DistanceTarget = DistanceTarget.Tablet) {
             val output = if (display == DistanceTarget.Cluster) clusterSurface else surface
-            session.show(SrSession.Target(id, output, scene, displayId = display.ordinal), DistanceFrame.unavailable(0, 0, "test"),
+            session.show(SrSession.Target(id, output, scene, displayId = display.ordinal,
+                textureOwner = tabletOwner.takeIf { display == DistanceTarget.Tablet }), DistanceFrame.unavailable(0, 0, "test"),
                 DistanceWidgetSettings(target = display, tabletSr = true, clusterSr = true).withScene(scene))
             drain()
         }
@@ -129,6 +139,8 @@ class SrParkDeathTest {
         try {
             linkField("scene").set(link, owner)
             linkField("supportsLightBackground").setBoolean(link, true)
+            linkField("supportsDetach").setBoolean(link, true)
+            linkField("uid").setInt(link, Binder.getCallingUid())
             field("transport").set(session, link)
             field("rendererScene").set(session, dark)
             show(1, light)
@@ -139,6 +151,19 @@ class SrParkDeathTest {
             show(2, light, DistanceTarget.Cluster)
             val second = session.attachment
             assertNotEquals(first, second)
+            assertEquals(listOf(first), detachRequests)
+            // The tablet is no longer current. Its completion still has to reach its owner.
+            assertFalse(SrTextureOwner.update(tabletOwner, first, true))
+            val done = Parcel.obtain()
+            try {
+                done.writeInterfaceToken(SrWire.TOKEN)
+                done.writeLong(first)
+                done.writeInt(SrWire.DETACHED)
+                done.writeString("detached")
+                assertTrue((linkField("callback").get(link) as Binder).transact(SrWire.STATUS, done, null, Binder.FLAG_ONEWAY))
+            } finally { done.recycle() }
+            assertFalse(SrTextureOwner.update(tabletOwner, first, false))
+            linkField("supportsDetach").setBoolean(link, false)
             assertEquals(listOf(1L to SrWire.HIDDEN, 2L to SrWire.LOADING), states.takeLast(2))
             ready(first)
             session.stalled(1, first, "stale tablet")
@@ -165,6 +190,7 @@ class SrParkDeathTest {
             session.hide(false)
             drain()
             assertTrue(errors.toString(), errors.isEmpty())
+            assertEquals(listOf(first), detachRequests)
             assertSame(link, field("transport").get(session))
             assertEquals(listOf(SrWire.ATTACH, SrWire.THEME, SrWire.ATTACH, SrWire.PARK,
                 SrWire.ATTACH, SrWire.ATTACH, SrWire.PARK),

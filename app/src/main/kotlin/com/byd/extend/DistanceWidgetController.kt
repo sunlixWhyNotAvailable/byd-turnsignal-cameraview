@@ -193,7 +193,7 @@ class DistanceWidgetController internal constructor(
                     // A slider update can arrive while the renderer is still acquiring the original Surface.
                     surface.release()
                     old.copy(settings = scene)
-                } else SrSession.Target(id, surface, scene)
+                } else SrSession.Target(id, surface, scene, textureOwner = bundle.getBinder(SrWire.DETACH_ACK))
             } else null
         } catch (e: Exception) {
             surface?.release()

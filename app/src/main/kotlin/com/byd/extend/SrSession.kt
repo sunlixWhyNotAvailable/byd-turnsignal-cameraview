@@ -20,7 +20,8 @@ internal class SrSession(
     private val event: BiConsumer<String, Array<Any>>? = null,
 ) {
     data class Target(val id: Long, val surface: Surface, val settings: SrSceneSettings,
-        private val widget: SrWidgetSurface? = null, val displayId: Int? = null) {
+        private val widget: SrWidgetSurface? = null, val displayId: Int? = null,
+        val textureOwner: IBinder? = widget?.textureOwner) {
         val viewport = widget?.viewport
 
         // Called by the SR worker after capability negotiation. Only the worker waits.
@@ -147,7 +148,7 @@ internal class SrSession(
             check(retiringRenderer?.isBinderAlive != true) { "Previous SR renderer is still retiring" }
             retiringRenderer = null
         }
-        val link = transport ?: SrTransport(shell, ::receive, ::disconnected).also {
+        val link = transport ?: SrTransport(shell, ::receive, ::disconnected, report).also {
             transport = it
             handler.post {
                 if (epoch == ticket && stage == SrWire.LOADING && budgetMs != SrWire.START_MS) {
@@ -160,7 +161,7 @@ internal class SrSession(
             }
         }
         link.attach(ticket, next.settings, next.surface, next.viewport,
-            cancelled = { ticket != epoch || stage != SrWire.LOADING }) { nativeCrop ->
+            cancelled = { ticket != epoch || stage != SrWire.LOADING }, textureOwner = next.textureOwner) { nativeCrop ->
             val ready = next.prepareBuffer(handler, nativeCrop) { ticket == epoch && stage == SrWire.LOADING }
             if (ready) {
                 // Record the request before transact, even if its reply is lost or superseded.

@@ -6,6 +6,7 @@ import android.graphics.SurfaceTexture
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.os.Parcel
 import android.view.TextureView
 import android.widget.FrameLayout
@@ -15,6 +16,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
@@ -26,12 +28,50 @@ class SrViewportTest {
     // Observe the actual call to the consumer. No renderer status or Binder reply is simulated.
     private class ObservedTexture : SurfaceTexture(0) {
         val changes = mutableListOf<Pair<Int, Int>>()
+        var releases = 0
+        override fun release() { releases++; super.release() }
         var writer: Thread? = null
         override fun setDefaultBufferSize(width: Int, height: Int) {
             super.setDefaultBufferSize(width, height)
             writer = Thread.currentThread()
             changes += width to height
         }
+    }
+
+    @Test fun closingEditorWaitsOnlyForItsOwnAttachmentsAndNeverReleasesTheReopenedView() {
+        val view = SrWidgetSurface(RuntimeEnvironment.getApplication(), editing = true)
+        val first = ObservedTexture()
+        view.onSurfaceTextureAvailable(first, 360, 200)
+        val old = view.textureOwner
+        assertTrue(SrTextureOwner.update(old, 10, true))
+        assertTrue(SrTextureOwner.update(old, 11, true))
+        assertFalse(view.onSurfaceTextureDestroyed(first))
+        assertFalse(SrTextureOwner.update(old, 12, true))
+        val second = ObservedTexture()
+        view.onSurfaceTextureAvailable(second, 360, 200)
+        val owner = view.textureOwner
+        assertTrue(SrTextureOwner.update(owner, 12, true))
+        assertFalse(SrTextureOwner.update(old, 12, false))
+        assertTrue(SrTextureOwner.update(old, 10, false))
+        val main = shadowOf(Looper.getMainLooper())
+        main.idle()
+        assertEquals(0, first.releases)
+        assertTrue(SrTextureOwner.update(old, 11, false))
+        main.idle()
+        assertEquals(1, first.releases)
+        assertEquals(0, second.releases)
+        assertFalse(view.onSurfaceTextureDestroyed(second))
+        main.idleFor(SrWire.STALL_MS.toLong(), TimeUnit.MILLISECONDS)
+        assertEquals(1, second.releases)
+        SrTextureOwner.update(owner, 12, false)
+        main.idle()
+        assertEquals(1, first.releases)
+        assertEquals(1, second.releases)
+        val legacy = ObservedTexture()
+        view.onSurfaceTextureAvailable(legacy, 360, 200)
+        assertTrue(view.onSurfaceTextureDestroyed(legacy))
+        assertEquals(0, legacy.releases)
+        legacy.release()
     }
 
     @Test fun floatingBufferIsSizedOnItsOwnerBeforeReadyAndRecheckedOnEachAttachment() {
