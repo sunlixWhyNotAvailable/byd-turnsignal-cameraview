@@ -13,6 +13,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import java.util.function.BiConsumer
 
 /** Only the existing shell helper owns the SR lease. All blocking work runs on its SR thread. */
 @RequiresApi(32)
@@ -21,6 +22,8 @@ internal class SrTransport(
     private val notify: (Long, Int, String) -> Unit,
     private val disconnected: (SrTransport, Long) -> Unit,
     private val report: (String, Exception) -> Unit = { operation, error -> android.util.Log.e("SrTransport", operation, error) },
+    private val event: BiConsumer<String, Array<Any>>? = null,
+    private val startup: SrStartup = SrStartup(SystemClock.elapsedRealtime()),
 ) : Closeable {
     private var lease: Provider? = null
     private var scene: IBinder? = null
@@ -95,13 +98,21 @@ internal class SrTransport(
         }
     }
 
-    private fun prepareSource(pm: PackageManager, cancelled: () -> Boolean) {
+    private fun prepareSource(pm: PackageManager, epoch: Long, cancelled: () -> Boolean) {
+        // The output reader can outlive this attachment. Keep the original epoch and clock.
+        val sink = event
+        val started = startup.started
+        fun trace(stage: String, vararg fields: Any) {
+            sink?.accept("distance_sr_startup", arrayOf("epoch", epoch, "stage", stage,
+                "elapsed_ms", SystemClock.elapsedRealtime() - started, *fields))
+        }
         val authority = "com.byd.sr.telemetry"
         verifyAuthority(pm, authority)
+        trace("broker_requested")
         Provider(authority).use { broker ->
             val brief = Bundle().apply { putBoolean("brief", true) }
             val initial = broker.call("status", brief)
-            var deadline = SystemClock.elapsedRealtime() + 7000
+            trace("broker_ready", "active", initial.getBoolean("active"), "pending", initial.getBoolean("launchPending"))
             var process: java.lang.Process? = null
             val output = StringBuilder()
             fun sourceLog() = synchronized(output) { output.toString() }
@@ -109,16 +120,15 @@ internal class SrTransport(
             val claim = Bundle().apply { putBinder("owner", Binder()) }
             val coordinated = initial.getBoolean(SrWire.SOURCE_CLAIM)
             if (coordinated) {
+                val claimDeadline = startup.publisherDeadline(SystemClock.elapsedRealtime())
                 while (!status.getBoolean("active")) {
                     if (cancelled()) return
+                    check(SystemClock.elapsedRealtime() < claimDeadline) { "SR telemetry launch reservation deadline" }
                     status = broker.call("source.claim", claim)
                     if (status.getLong("launchId") > 0 || status.getBoolean("active")) break
-                    check(SystemClock.elapsedRealtime() < deadline) { "SR telemetry launch already claimed for 7 s" }
                     SystemClock.sleep(50)
                 }
             }
-            // Reservation wait is separate from the new worker's startup budget.
-            deadline = SystemClock.elapsedRealtime() + 7000
             if (!status.getBoolean("active")) {
                 val release = if (coordinated) Closeable { broker.call("source.unclaim", claim) } else null
                 release.use {
@@ -129,47 +139,85 @@ internal class SrTransport(
                     val launcher = ProcessBuilder("/system/bin/app_process", "/system/bin", "SrTelemetryWorker")
                     if (coordinated) launcher.command().add(status.getLong("launchId").toString())
                     launcher.environment()["CLASSPATH"] = path
-                    process = launcher.redirectErrorStream(true).start()
+                    val spawning = SystemClock.elapsedRealtime()
+                    check(spawning < startup.deadline) { "SR startup deadline before publisher launch" }
+                    trace("publisher_requested", "launch_id", status.getLong("launchId"))
+                    val child = launcher.redirectErrorStream(true).start()
+                    process = child
+                    val spawned = SystemClock.elapsedRealtime()
+                    val registrationDeadline = startup.publisherDeadline(spawned)
+                    // shortcut: Android has no public Process.pid(). Prefer the broker PID after registration.
+                    val pid = Regex("""\bpid=(\d+)""").find(child.toString())?.groupValues?.get(1)?.toIntOrNull() ?: -1
+                    trace("publisher_spawned", "pid", pid, "spawn_ms", spawned - spawning)
                     Thread({
                         try {
-                            process.inputStream.bufferedReader().useLines { lines ->
-                                lines.forEach { line -> synchronized(output) {
-                                    output.appendLine(line)
-                                    if (output.length > 16384) output.delete(0, output.length - 16384)
-                                } }
+                            child.inputStream.bufferedReader().useLines { lines ->
+                                lines.forEach { line ->
+                                    synchronized(output) {
+                                        output.appendLine(line)
+                                        if (output.length > 16384) output.delete(0, output.length - 16384)
+                                    }
+                                    if (line.contains("source_launch_retired")) trace("publisher_retired", "pid", pid)
+                                    if (line.contains("publisher_ready")) trace("publisher_ready", "pid", pid)
+                                }
                             }
-                        } catch (e: java.io.IOException) {
+                            val exit = child.waitFor()
+                            trace("publisher_exit", "pid", pid, "exit", exit, "output", if (exit == 0) "" else sourceLog())
+                        } catch (e: Exception) {
                             synchronized(output) { output.appendLine(e.stackTraceToString()) }
+                            trace("publisher_output_error", "pid", pid, "error", e.stackTraceToString())
+                            if (e is InterruptedException) Thread.currentThread().interrupt()
                         }
                     }, "SrSourceOutput").apply { isDaemon = true; start() }
-                    while (!status.getBoolean("active") && SystemClock.elapsedRealtime() < deadline) {
+                    while (!status.getBoolean("active") && SystemClock.elapsedRealtime() < registrationDeadline) {
                         if (cancelled()) return
-                        if (!process.isAlive) {
+                        if (!child.isAlive) {
                             status = broker.call("status", brief)
-                            check(status.getBoolean("active")) { "SrTelemetryWorker exit=${process.exitValue()} ${sourceLog()}" }
+                            check(status.getBoolean("active")) { "SrTelemetryWorker pid=$pid exit=${child.exitValue()} ${sourceLog()}" }
                             break
                         }
                         SystemClock.sleep(50)
                         status = broker.call("status", brief)
                     }
-                    check(status.getBoolean("active")) { "SR publisher deadline ${sourceLog()}" }
+                    check(status.getBoolean("active")) { "SR publisher deadline epoch=$epoch pid=$pid ${sourceLog()}" }
                 }
             }
             if (cancelled()) return
+            trace("publisher_registered", "source_pid", status.getInt("source_pid", -1), "reused", process == null)
             if (!status.getBoolean("foreground")) {
-                check(SystemClock.elapsedRealtime() < deadline) { "SR foreground launch budget exhausted" }
+                val commandDeadline = startup.serviceDeadline(SystemClock.elapsedRealtime())
+                check(SystemClock.elapsedRealtime() < commandDeadline) { "SR foreground launch budget exhausted" }
+                trace("service_requested")
                 val service = ProcessBuilder("/system/bin/am", "start-foreground-service", "--user", "0", "-a", "com.byd.extend.SR_DISTANCE", "-n",
                     "com.byd.sr/.service.SRForegroundService").redirectErrorStream(true).start()
-                awaitForegroundCommand(service, deadline)
+                awaitForegroundCommand(service, commandDeadline)
+                trace("service_accepted")
             }
+            val snapshotDeadline = startup.serviceDeadline(SystemClock.elapsedRealtime())
+            var foregroundSeen = false
+            var delayed = false
             do {
                 if (cancelled()) return
                 status = broker.call("status", brief)
-                if (status.getBoolean("foreground") && status.getBoolean("client_active") && status.getBoolean("telemetry_ready")) return
                 check(status.getBoolean("active")) { "SR publisher disappeared, exit=${process?.takeUnless { it.isAlive }?.exitValue()} ${sourceLog()}" }
+                val foreground = status.getBoolean("foreground")
+                if (foreground && !foregroundSeen) {
+                    foregroundSeen = true
+                    trace("service_ready", "client_pid", status.getInt("client_pid", -1))
+                }
+                if (foreground && status.getBoolean("client_active") && status.getBoolean("telemetry_ready")) {
+                    trace("snapshot_ready", "sr_pid", status.getInt("telemetry_sr_pid", -1), "delayed", delayed)
+                    return
+                }
+                // An accepted service can still be starting. Do not tear down its live publisher.
+                if (!delayed && SystemClock.elapsedRealtime() >= snapshotDeadline) {
+                    delayed = true
+                    trace("snapshot_delayed", "foreground", foreground, "client_pid", status.getInt("client_pid", -1),
+                        "ready", status.getBoolean("telemetry_ready"))
+                }
                 SystemClock.sleep(60)
-            } while (SystemClock.elapsedRealtime() < deadline)
-            error("SR snapshot deadline, source=${status.getInt("source_pid")} client=${status.getInt("client_pid")} foreground=${status.getBoolean("foreground")} ready=${status.getBoolean("telemetry_ready")} ${sourceLog()}")
+            } while (SystemClock.elapsedRealtime() < startup.deadline)
+            error("SR snapshot deadline epoch=$epoch source=${status.getInt("source_pid")} client=${status.getInt("client_pid")} foreground=${status.getBoolean("foreground")} ready=${status.getBoolean("telemetry_ready")} ${sourceLog()}")
         }
     }
 
@@ -213,7 +261,7 @@ internal class SrTransport(
         uid = SrWire.requirePair(pm)
         check(uid / 100000 == 0) { "SR must be installed in the shell user's profile" }
         verifyAuthority(pm, SrWire.AUTH)
-        prepareSource(pm, cancelled)
+        prepareSource(pm, epoch, cancelled)
         if (cancelled()) return
         val provider = Provider(SrWire.AUTH)
         lease = provider

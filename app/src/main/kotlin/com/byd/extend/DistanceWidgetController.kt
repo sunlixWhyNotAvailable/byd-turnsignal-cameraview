@@ -63,7 +63,9 @@ internal class DistanceVisibility {
 
 internal fun SrSession?.hideForOverlay(release: Boolean, reason: String = "overlay_hidden") {
     // During a package change only the acknowledged RELEASE can consume the result.
-    if (!AdasHost.replacing) this?.hide(release, reason = reason)
+    if (this == null || AdasHost.replacing) return
+    if (!release && reason == "source_unavailable_or_stale" && holdLoadingOverlay()) return
+    hide(release, reason = reason)
 }
 
 /** Owned by the existing shell helper; Activity death only ends the live preview. */

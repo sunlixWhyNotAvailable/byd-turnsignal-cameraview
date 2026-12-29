@@ -74,8 +74,25 @@ internal class SrSession(
         fail(IllegalStateException("SR startup exceeded $budgetMs ms, epoch=$epoch target=${target?.id} " +
             "elapsed=${SystemClock.elapsedRealtime() - startedAt}ms firstBuffer=$firstBuffer. Last operation $detail"))
     }
+    private var waitingForSource = false
+    private val staleTimeout = Runnable { hide(false, reason = "source_unavailable_or_stale") }
+
+    // The overlay is already hidden. Keep only the in-flight launch across one short data gap.
+    fun holdLoadingOverlay(): Boolean {
+        val active = target ?: return false
+        if (stage != SrWire.LOADING || active.displayId == null || !active.surface.isValid) return false
+        if (!waitingForSource) waitingForSource = handler.postDelayed(staleTimeout, DistanceFrame.STALE_MS)
+        return waitingForSource
+    }
+
+    private fun cancelSourceWait() {
+        if (!waitingForSource) return
+        handler.removeCallbacks(staleTimeout)
+        waitingForSource = false
+    }
 
     fun show(next: Target, frame: DistanceFrame, settings: DistanceWidgetSettings) {
+        cancelSourceWait()
         if (target?.id != next.id) {
             recovery.demand(next.id)
             start(next)
@@ -92,7 +109,8 @@ internal class SrSession(
         val ticket = ++sequence
         epoch = ticket
         stage = SrWire.LOADING
-        startedAt = SystemClock.elapsedRealtime()
+        val startup = recovery.begin(SystemClock.elapsedRealtime())
+        startedAt = startup.started
         firstBuffer = 0L
         presentationConfirmed = false
         val appearance = next.settings.model to next.settings.paint
@@ -101,7 +119,12 @@ internal class SrSession(
         detail = "acquire SR ${next.settings.model}/${next.settings.paint} background=${next.settings.background}"
         state(next.id, stage, detail)
         handler.removeCallbacks(timeout)
-        handler.postDelayed(timeout, budgetMs.toLong())
+        val remaining = startup.remaining(SystemClock.elapsedRealtime())
+        if (remaining == 0L) {
+            timeout.run()
+            return
+        }
+        handler.postDelayed(timeout, minOf(budgetMs.toLong(), remaining))
         if (Build.VERSION.SDK_INT < 32) {
             fail(UnsupportedOperationException("SR103 requires API 32, actual=${Build.VERSION.SDK_INT}"))
             return
@@ -126,14 +149,14 @@ internal class SrSession(
                     retire()
                 }
                 try {
-                    attach(ticket, next)
+                    attach(ticket, next, startup)
                 } catch (death: DeadObjectException) {
                     // A parked process can disappear between isBinderAlive and transact.
                     if (!parked || transport !== previous || previous == null || previous.alive) throw death
                     attachReason = "renderer_death"
                     reportRetired(ticket, death)
                     retire()
-                    attach(ticket, next)
+                    attach(ticket, next, startup)
                 }
                 parked = false
             } catch (e: Exception) { failure(ticket, "acquire or attach", e, retryable = true) }
@@ -141,22 +164,21 @@ internal class SrSession(
     }
 
     @androidx.annotation.RequiresApi(32)
-    private fun attach(ticket: Long, next: Target) {
+    private fun attach(ticket: Long, next: Target, startup: SrStartup) {
         if (epoch != ticket) return
         if (transport == null) {
             installation = installedPackage()
             check(retiringRenderer?.isBinderAlive != true) { "Previous SR renderer is still retiring" }
             retiringRenderer = null
         }
-        val link = transport ?: SrTransport(shell, ::receive, ::disconnected, report).also {
+        val link = transport ?: SrTransport(shell, ::receive, ::disconnected, report, event, startup).also {
             transport = it
             handler.post {
                 if (epoch == ticket && stage == SrWire.LOADING && budgetMs != SrWire.START_MS) {
                     readyModel = null
                     budgetMs = SrWire.START_MS
                     handler.removeCallbacks(timeout)
-                    val elapsed = SystemClock.elapsedRealtime() - startedAt
-                    handler.postDelayed(timeout, (budgetMs - elapsed).coerceAtLeast(0))
+                    handler.postDelayed(timeout, startup.remaining(SystemClock.elapsedRealtime()))
                 }
             }
         }
@@ -256,15 +278,15 @@ internal class SrSession(
 
     private fun failure(ticket: Long, operation: String, e: Exception, retryable: Boolean = false) {
         handler.post {
-            if (ticket == epoch && target != null) {
-                if (e is DeadObjectException && stage != SrWire.ERROR && recovery.lost()) {
+            if (ticket == epoch && target != null && stage != SrWire.ERROR) {
+                if (e is DeadObjectException && recovery.lost(SystemClock.elapsedRealtime())) {
                     report("sr_active_$operation epoch=$ticket", e)
                     restart()
                 } else fail(e, operation, retryable)
             }
             else {
                 if (target == null && e is DeadObjectException) readyModel = null
-                report("sr_retired_$operation", e)
+                report("sr_retired_$operation epoch=$ticket", e)
             }
         }
     }
@@ -296,12 +318,14 @@ internal class SrSession(
             e.message?.contains("Expected signed SR provider") == true
         val ticket = epoch
         queue.control { clearMotion(); retire() }
-        if (!install && retryable && e !is SecurityException && e !is IllegalArgumentException && recovery.lost()) {
+        val retryDelay = 1000L
+        if (!install && retryable && e !is SecurityException && e !is IllegalArgumentException &&
+            recovery.lost(SystemClock.elapsedRealtime() + retryDelay)) {
             state(active.id, SrWire.LOADING, "retry")
             handler.postDelayed({
                 if (ticket == epoch && stage == SrWire.ERROR && target?.surface === active.surface &&
                     active.surface.isValid) restart()
-            }, 1000L)
+            }, retryDelay)
         } else state(active.id, stage, if (install) "install" else "ended")
     }
 
@@ -347,6 +371,7 @@ internal class SrSession(
 
     fun hide(release: Boolean, restarting: Boolean = false, reason: String = "hidden",
              onRelease: ((Exception?) -> Unit)? = null) {
+        cancelSourceWait()
         if (!restarting) recovery.hidden()
         if (target == null && (!release || suspended) && onRelease == null) return
         handler.removeCallbacks(timeout)
